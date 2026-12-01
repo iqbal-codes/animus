@@ -1,0 +1,121 @@
+# Green path: non-UI API-only slice (`has_api=true, needs_qa_plan=true`) -> qa-plan designs [API] flows -> live ux-verify + review-code pass -> auto-merge.
+fixture:
+  expect: completed
+  inputs:
+    issue: "14"
+    merge_mode: checkpoint
+
+fetch-contract:
+  source: issue
+  repo: owner/repo
+  issue_number: 14
+  title: "Webhook Signature Verification Endpoint"
+  slice_id: SL-L2-06
+  phase: L2
+  risk_tier: standard
+  review_mode: standard
+  contract_ok: true
+  contract_error: ""
+  has_ui: false
+  has_api: true
+  needs_qa_plan: true
+  run_ux: false
+  capture_before: false
+  preview_cmd: "./.archon/ui-preview.sh"
+  base_branch: main
+  base_sha: "1111111111111111111111111111111111111111"
+  branch_name: factory/issue-14-sl-l2-06
+  verification_command: "bun test"
+  allowed_folders: ["src/api/"]
+  forbidden_paths: ["package.json"]
+  blockers_ok: true
+  unmet_blockers: []
+  contract_path: "/tmp/contract.md"
+  before_summary: "Base main @ 1111111 (API-only slice)."
+
+qa-plan__design-cases:
+  code_only_reason: ""
+  flows:
+    - name: Webhook verification
+      surface: API
+      happy:
+        setup: "Preview server running with seeded webhook secret"
+        action: "POST /api/webhooks with valid HMAC signature"
+        expected: "Returns 200 and records event once"
+      negative:
+        - setup: "Preview server running with seeded webhook secret"
+          action: "POST /api/webhooks with tampered signature"
+          expected: "Returns 401 and records no event"
+qa-plan__write-ledger: { case_count: 2 }
+
+implement:
+  done: true
+  blocked: false
+  summary: "Implemented webhook signature verification and integration tests."
+
+publish-draft-pr:
+  pr_number: 30
+  pr_url: "https://github.com/owner/repo/pull/30"
+  head_sha: "7777777777777777777777777777777777777777"
+  diff_stat: "2 files changed, 95 insertions(+)"
+  is_draft: true
+  merge_action: pr-only
+  needs_human_merge_approval: false
+  approval_message: ""
+  summary: "Draft PR #30 opened; moved to factory:review."
+
+qa__mechanical-gate:
+  passed: true
+  boundary_ok: true
+  checks_ok: true
+  effective_has_ui: false
+  effective_run_ux: true
+  preview_cmd: "./.archon/ui-preview.sh"
+  diff_stat: "2 files changed, 95 insertions(+)"
+  summary: "boundary clean & checks passed"
+
+qa__ux-verify:
+  passed: true
+  screenshots: []
+  findings: []
+  summary: "Verified TC-01 and TC-02 against live preview API."
+
+qa__review-code:
+  lgtm: true
+  blocking_count: 0
+  summary: "Webhook verification and tests verified."
+
+qa__verdict:
+  round: 1
+  done: true
+  ready: true
+  effective_has_ui: false
+  reason: ready
+  diff_stat: "2 files changed, 95 insertions(+)"
+  summary: "Round 1 passed: mechanical gate green, API black-box verified, QA LGTM."
+
+rounds-gate:
+  finalize: true
+
+finalize-pr:
+  pr_number: 30
+  pr_url: "https://github.com/owner/repo/pull/30"
+  head_sha: "8888888888888888888888888888888888888888"
+  diff_stat: "2 files changed, 95 insertions(+)"
+  is_draft: false
+  merge_action: auto
+  needs_human_merge_approval: false
+  approval_message: ""
+  summary: "PR #30 ready (merge_action=auto)."
+
+ci-merge:
+  merged: true
+  ci_status: green
+  summary: "Squash-merged PR #30 pinned to 8888888."
+
+summary:
+  delivered: true
+  merged: true
+  pr_url: "https://github.com/owner/repo/pull/30"
+  status: merged
+  summary: "PR #30 merged."

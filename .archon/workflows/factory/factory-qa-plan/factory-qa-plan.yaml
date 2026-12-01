@@ -1,0 +1,58 @@
+name: factory-qa-plan
+description: Drafts a black-box QA plan in a fresh context before implementation, then validates and writes the run's baseline QA ledger. Included by factory-slice and factory-pr-revise.
+inputs:
+  contract_path: { description: Path to the accepted slice contract. }
+  feedback_path: { default: "", description: 'Path to trusted PR revision feedback, if any.' }
+  has_ui: { description: Whether the contract or issue labels declare a UI surface. }
+  has_api: { default: "false", description: Whether the contract or issue labels declare an API surface. }
+  risk_tier: { description: Risk tier used to control exploratory cases after planning. }
+returns: write-ledger
+nodes:
+  - id: design-cases
+    command: design-cases
+    model: medium
+    context: fresh
+    mutates_checkout: false
+    with:
+      contract_path: "$INPUTS.contract_path"
+      feedback_path: "$INPUTS.feedback_path"
+    output_format:
+      type: object
+      properties:
+        code_only_reason: { type: string }
+        flows:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              surface: { type: string, enum: [UI, API] }
+              happy: &scenario
+                type: object
+                properties:
+                  setup: { type: string }
+                  action: { type: string }
+                  expected: { type: string }
+                required: [setup, action, expected]
+              negative:
+                type: array
+                items: *scenario
+            required: [name, surface, happy, negative]
+      required: [code_only_reason, flows]
+
+  - id: write-ledger
+    script: write-ledger
+    runtime: bun
+    depends_on: [design-cases]
+    with:
+      contract_path: "$INPUTS.contract_path"
+      has_ui: "$INPUTS.has_ui"
+      has_api: "$INPUTS.has_api"
+      risk_tier: "$INPUTS.risk_tier"
+      flows: { from: "$design-cases.output.flows" }
+      code_only_reason: "$design-cases.output.code_only_reason"
+    output_format:
+      type: object
+      properties:
+        case_count: { type: integer }
+      required: [case_count]

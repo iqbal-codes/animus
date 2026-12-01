@@ -1,0 +1,155 @@
+# Escalation path: 3 rounds exhausted -> operator selects send-to-fixer with guidance -> extra-rounds passes -> finalize + merge.
+fixture:
+  expect: completed
+  inputs:
+    issue: "9"
+    merge_mode: auto
+
+fetch-contract:
+  source: issue
+  repo: owner/repo
+  issue_number: 9
+  title: "Realtime Event Stream"
+  slice_id: SL-L2-03
+  phase: L2
+  risk_tier: strict
+  review_mode: strict
+  contract_ok: true
+  contract_error: ""
+  has_ui: false
+  has_api: false
+  needs_qa_plan: false
+  run_ux: false
+  capture_before: false
+  preview_cmd: ""
+  base_branch: main
+  base_sha: "1111111111111111111111111111111111111111"
+  branch_name: factory/issue-9-sl-l2-03
+  verification_command: "npm test"
+  allowed_folders: ["src/stream/"]
+  forbidden_paths: ["package.json"]
+  blockers_ok: true
+  unmet_blockers: []
+  contract_path: "/tmp/contract.md"
+  before_summary: "Base main."
+
+implement:
+  done: true
+  blocked: false
+  summary: "Initial implementation."
+
+publish-draft-pr:
+  pr_number: 24
+  pr_url: "https://github.com/owner/repo/pull/24"
+  head_sha: "5555555555555555555555555555555555555555"
+  diff_stat: "4 files changed, 190 insertions(+)"
+  is_draft: true
+  merge_action: pr-only
+  needs_human_merge_approval: false
+  approval_message: ""
+  summary: "Draft PR #24 opened; moved to factory:review."
+
+qa__mechanical-gate:
+  passed: true
+  boundary_ok: true
+  checks_ok: true
+  effective_has_ui: false
+  effective_run_ux: false
+  preview_cmd: ""
+  diff_stat: "4 files changed, 205 insertions(+)"
+  summary: "boundary clean & checks passed"
+
+qa__review-code:
+  lgtm: false
+  blocking_count: 1
+  summary: "SSE reconnect still drops unacked event sequence."
+
+qa__verdict:
+  round: 3
+  done: false
+  ready: false
+  effective_has_ui: false
+  reason: review_findings
+  diff_stat: "4 files changed, 205 insertions(+)"
+  summary: "Round findings open."
+
+escalation-prompt:
+  posted: true
+  attention_note: "Read round-feedback.md before deciding."
+  summary: "escalation prompt posted to PR #24"
+
+escalate-rounds:
+  decision: send-to-fixer
+  text: "Preserve unacked sequence across reconnect."
+
+extra-fix:
+  done: true
+  blocked: false
+  summary: "Preserved unacked sequence."
+
+extra-push-fix:
+  pr_number: 24
+  pr_url: "https://github.com/owner/repo/pull/24"
+  head_sha: "6666666666666666666666666666666666666666"
+  diff_stat: "4 files changed, 210 insertions(+)"
+  is_draft: true
+  merge_action: pr-only
+  needs_human_merge_approval: false
+  approval_message: ""
+  summary: "Pushed round 4 fix."
+
+extra-qa__mechanical-gate:
+  passed: true
+  boundary_ok: true
+  checks_ok: true
+  effective_has_ui: false
+  effective_run_ux: false
+  preview_cmd: ""
+  diff_stat: "4 files changed, 210 insertions(+)"
+  summary: "boundary clean & checks passed"
+
+extra-qa__review-code:
+  lgtm: true
+  blocking_count: 0
+  summary: "LGTM"
+
+extra-qa__verdict:
+  round: 4
+  done: true
+  ready: true
+  effective_has_ui: false
+  reason: ready
+  diff_stat: "4 files changed, 210 insertions(+)"
+  summary: "Round 4 passed."
+
+rounds-gate:
+  finalize: true
+  effective_ready: true
+  effective_reason: ready
+  effective_summary: "Round 4 passed."
+  effective_round: 4
+  effective_diff_stat: "4 files changed, 210 insertions(+)"
+  effective_has_ui: false
+
+finalize-pr:
+  pr_number: 24
+  pr_url: "https://github.com/owner/repo/pull/24"
+  head_sha: "6666666666666666666666666666666666666666"
+  diff_stat: "4 files changed, 210 insertions(+)"
+  is_draft: false
+  merge_action: auto
+  needs_human_merge_approval: false
+  approval_message: ""
+  summary: "PR #24 ready."
+
+ci-merge:
+  merged: true
+  ci_status: green
+  summary: "Squash-merged PR #24."
+
+summary:
+  delivered: true
+  merged: true
+  pr_url: "https://github.com/owner/repo/pull/24"
+  status: merged
+  summary: "PR #24 merged."

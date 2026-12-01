@@ -1,0 +1,33 @@
+# Red path: incomplete/vague ready ticket (`factory:ready`) fails readiness gate before implement with 0 LLM tokens.
+fixture:
+  expect: cancelled
+  inputs:
+    issue: "99"
+
+fetch-contract:
+  source: issue
+  repo: owner/repo
+  issue_number: 99
+  title: "Fix broken checkout button maybe?"
+  slice_id: ""
+  phase: ""
+  risk_tier: standard
+  review_mode: standard
+  contract_ok: false
+  contract_error: "Missing observable acceptance criteria. Describe the behavior that must be verified."
+  has_ui: false
+  has_api: false
+  needs_qa_plan: false
+  run_ux: false
+  capture_before: false
+  preview_cmd: ""
+  base_branch: main
+  base_sha: "1111111111111111111111111111111111111111"
+  branch_name: factory/issue-99-fix-broken-checkout-button-maybe
+  verification_command: ""
+  allowed_folders: []
+  forbidden_paths: []
+  blockers_ok: true
+  unmet_blockers: []
+  contract_path: "/tmp/contract.md"
+  before_summary: "Base main @ 1111111 (incomplete contract)."
