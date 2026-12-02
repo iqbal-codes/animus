@@ -11,6 +11,7 @@ import {
   PermissionEvaluator,
   readScopedSkillFile,
   resolveAgentExtensions,
+  resolveEffectiveMergePolicy,
 } from "../src/index.ts";
 
 describe("Factory Config, Credentials, Permissions, and Extensions", () => {
@@ -42,6 +43,80 @@ describe("Factory Config, Credentials, Permissions, and Extensions", () => {
       expect(Object.keys(loadedMin.agents).sort()).toEqual(["developer", "orchestrator"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("loads verification for a Factory without a QA agent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "animus-cfg-"));
+    try {
+      initFactoryScaffold({ repoPath: dir, preset: "minimal" });
+      writeFileSync(
+        join(dir, ".animus", "factory.yaml"),
+        `version: 1
+name: demo
+artifacts:
+  acceptance:
+    label: Acceptance
+    updatable: true
+guardrails:
+  merge_policy:
+    mode: auto_when_verified
+    verification_rules:
+      - kind: acceptance
+        metadata_equals: { accepted: true }
+`,
+      );
+      const { factory } = loadFactoryConfig(dir);
+      expect(factory.artifacts["acceptance"]?.updatable).toBe(true);
+      const merge = resolveEffectiveMergePolicy(factory.guardrails);
+      expect(merge.require_artifacts).toEqual([]);
+      expect(merge.verification_rules).toEqual([
+        { kind: "acceptance", metadata_equals: { accepted: true }, min_count: 1 },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("allows harness scratch reads and enforces Orchestrator tool restrictions", () => {
+    const directory = mkdtempSync(join(tmpdir(), "animus-perm-"));
+    const spill = join(directory, "harness", ".system_generated");
+    const location = { path: join(spill, "tasks", "task-1.log") };
+    try {
+      const evaluator = new PermissionEvaluator({
+        profile: "workspace_write",
+        overrides: {
+          allow_write: ["**"],
+          deny_write: [],
+          allow_commands: ["*"],
+          deny_commands: [],
+          ask_commands: [],
+          tools: { write: true, execute: true, mcp: true },
+        },
+        worktreePath: join(directory, "worktree"),
+        artifactCaptureDir: join(directory, "capture"),
+        allowedReadDirs: [spill],
+        strictOrchestratorMode: true,
+      });
+      expect(
+        evaluator.evaluate({ toolTitle: "read_file", toolKind: "read", locations: [location] })
+          .decision,
+      ).toBe("allow");
+      expect(
+        evaluator.evaluate({ toolTitle: "write_file", toolKind: "edit", locations: [location] })
+          .decision,
+      ).toBe("deny");
+      expect(evaluator.evaluate({ toolTitle: "terminal", toolKind: "execute" }).decision).toBe(
+        "deny",
+      );
+      expect(
+        evaluator.evaluate({ toolTitle: "mcp__external__write", toolKind: "other" }).decision,
+      ).toBe("deny");
+      expect(
+        evaluator.evaluate({ toolTitle: "mcp__animus__spawn_agent", toolKind: "other" }).decision,
+      ).toBe("allow");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 

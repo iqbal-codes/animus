@@ -3,10 +3,16 @@ id: bugfix
 name: Bug Fix Delivery
 description: Repro-first bug fix flow with black-box regression check and code review.
 when_to_use: Reported bugs from GitHub issues or operators.
+hooks:
+  after_agent:
+    fullstack: [ensure_draft_pr, sync_pr]
+    qa: [upload_evidence_to_pr]
+    reviewer: [post_pr_review, promote_pr_ready]
 ---
 
-1. If requirements or reproduction steps are unclear, delegate to `pm` for a crisp `ticket` Artifact.
-2. Delegate to `qa` to capture reproduction/regression cases in `test_plan`.
-3. Delegate to `fullstack` to fix the root cause, add regression tests, and publish `pr_ref`.
-4. Delegate to `qa` for black-box verification + evidence (`qa_report`).
-5. Delegate to `reviewer` for diff + QA review (`review_handoff`); run fix loop if needed.
+1. Start `pm` when reproduction or acceptance criteria need refinement. Ask the operator to resolve ambiguous requirements.
+2. Assign `qa` to capture reproduction and regression cases in `test_cases`.
+3. Send `fullstack` the reproduction details and test cases. The Factory syncs the draft PR after implementation.
+4. Send `qa` back to verify the fix, update `test_cases`, and attach screencaptures.
+5. Start the `reviewer` with the diff and verification results. Send any failed verdict back to `fullstack` and re-verify.
+6. Settle the Run when verification passes.

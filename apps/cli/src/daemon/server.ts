@@ -29,6 +29,7 @@ import {
   resolveAnimusPaths,
   RetrospectiveStore,
   RunEngine,
+  PullRequestWatchService,
   saveAgentConfig,
   saveFactoryYaml,
   savePlaybookConfig,
@@ -46,9 +47,11 @@ import {
   type LearningStatus,
   type RunEventRow,
 } from "@animus/core";
+import type { DeliveryCommand } from "@animus/core/delivery/commands";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
+import { z } from "zod";
 
 import { DaemonWsHub, mapMutationPathToInvalidation, type DaemonWsClientData } from "./ws-hub";
 
@@ -66,6 +69,7 @@ export interface StartDaemonOptions {
   cliEntryPath?: string;
   disableNotifications?: boolean;
   startTriggers?: boolean;
+  deliveryCommand?: DeliveryCommand;
 }
 
 export interface RunningDaemon {
@@ -123,6 +127,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     mcpRegistry,
     notifier,
     retroStore,
+    deliveryCommand: options.deliveryCommand,
     getDaemonBaseUrl: () => baseUrl,
     getMcpBridgeSpawn: () => ({
       command: process.execPath,
@@ -149,7 +154,11 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
   });
 
   const poller = new GitHubPoller(animusDb, credentials);
-  const scheduler = new TriggerScheduler(engine, poller);
+  const scheduler = new TriggerScheduler(
+    engine,
+    poller,
+    new PullRequestWatchService(animusDb, engine, engine.delivery),
+  );
   const startedAt = new Date().toISOString();
   const wsHub = new DaemonWsHub({
     engine,
@@ -323,10 +332,8 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
       });
       const allSkills = availableSkillItems.map((s) => s.name);
       const runs = engine.listRuns({ factoryId: factory.id });
-      const activeRuns = runs.filter((r) =>
-        ["queued", "running", "awaiting_approval", "awaiting_input"].includes(r.status),
-      ).length;
-      const completedRuns = runs.filter((r) => r.status === "completed");
+      const activeRuns = runs.filter((r) => ["open", "waiting_human"].includes(r.status)).length;
+      const completedRuns = runs.filter((r) => r.status === "settled");
       const firstPassRuns = completedRuns.filter((r) => r.fixLoopCount === 0).length;
       const hotlMergedCount = runs.filter((r) => Boolean(r.mergedAt)).length;
       const totalTokens = runs.reduce((acc, r) => acc + r.totalTokens, 0);
@@ -645,7 +652,10 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
       }
 
       const currentRun = engine.getRun(runId);
-      if (currentRun && ["completed", "failed", "cancelled"].includes(currentRun.status)) {
+      if (
+        currentRun &&
+        (["settled", "archived"].includes(currentRun.status) || currentRun.needsAttentionReason)
+      ) {
         return;
       }
 
@@ -677,7 +687,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
           while (queue.length > 0) {
             const ev = queue.shift()!;
             await sendEvent(ev);
-            if (["run_finished", "run_failed", "run_cancelled"].includes(ev.eventType)) {
+            if (["run_finished", "run_failed", "run_archived"].includes(ev.eventType)) {
               closed = true;
               break;
             }
@@ -742,13 +752,102 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     });
   });
 
+  const runMessageSchema = z.object({
+    message: z.string().trim().min(1),
+    agentId: z.string().min(1).optional(),
+    contextMode: z.enum(["resume", "fresh"]).optional(),
+  });
+  app.post("/api/v1/runs/:id/messages", async (c) => {
+    try {
+      const input = runMessageSchema.parse(await c.req.json());
+      return c.json({ run: engine.sendOperatorMessage({ runId: c.req.param("id"), ...input }) });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.post("/api/v1/runs/:id/sessions/:agentId/stop", (c) => {
+    try {
+      return c.json({ stopped: engine.stopAgent(c.req.param("id"), c.req.param("agentId")) });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.post("/api/v1/runs/:id/settle", async (c) => {
+    try {
+      const { summary } = z
+        .object({ summary: z.string().trim().min(1).optional() })
+        .parse(await c.req.json().catch(() => ({})));
+      return c.json({ run: engine.settleRun(c.req.param("id"), summary) });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.post("/api/v1/runs/:id/archive", async (c) => {
+    try {
+      return c.json({ run: await engine.archiveRun(c.req.param("id")) });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.post("/api/v1/runs/:id/unarchive", (c) => {
+    try {
+      return c.json({ run: engine.unarchiveRun(c.req.param("id")) });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.post("/api/v1/runs/:id/environment", async (c) => {
+    try {
+      const { action } = z
+        .object({ action: z.enum(["pause", "wake", "teardown"]) })
+        .parse(await c.req.json());
+      return c.json({ run: await engine.controlRunEnvironment(c.req.param("id"), action) });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.get("/api/v1/runs/:id/diff", (c) => {
+    try {
+      return c.json(engine.getRunDiff(c.req.param("id")));
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.post("/api/v1/runs/:id/delivery/:action", async (c) => {
+    try {
+      const action = z
+        .enum(["publish_pr", "upload_evidence", "post_review", "promote_ready"])
+        .parse(c.req.param("action"));
+      return c.json({ result: await engine.triggerDelivery(c.req.param("id"), action) });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
   app.post("/api/v1/runs/:id/approve", async (c) => {
     try {
-      const body = (await c.req.json().catch(() => ({}))) as {
-        approved?: boolean;
-        reason?: string;
-      };
-      const approval = engine.approveRun(c.req.param("id"), body.approved ?? true, body.reason);
+      const body = z
+        .object({
+          approved: z.boolean().default(true),
+          reason: z.string().optional(),
+          steer: z.boolean().default(false),
+          approvalId: z.string().min(1).optional(),
+        })
+        .parse(await c.req.json().catch(() => ({})));
+      const approval = engine.approveRun(
+        c.req.param("id"),
+        body.approved,
+        body.reason,
+        body.steer,
+        body.approvalId,
+      );
       return c.json({ approval });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
@@ -757,8 +856,10 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
 
   app.post("/api/v1/runs/:id/reply", async (c) => {
     try {
-      const body = (await c.req.json()) as { message: string };
-      const approval = engine.replyToRun(c.req.param("id"), body.message);
+      const body = z
+        .object({ message: z.string().min(1), approvalId: z.string().min(1).optional() })
+        .parse(await c.req.json());
+      const approval = engine.replyToRun(c.req.param("id"), body.message, body.approvalId);
       return c.json({ approval });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
@@ -775,9 +876,9 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     }
   });
 
-  app.post("/api/v1/runs/:id/cancel", (c) => {
+  app.post("/api/v1/runs/:id/cancel", async (c) => {
     try {
-      const run = engine.cancelRun(c.req.param("id"));
+      const run = await engine.cancelRun(c.req.param("id"));
       return c.json({ run });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
@@ -1088,7 +1189,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
       factory?: string;
       dryRun?: boolean;
     };
-    const result = engine.cleanFactory({
+    const result = await engine.cleanFactory({
       factoryIdOrName: body.factory,
       dryRun: body.dryRun,
     });
@@ -1154,12 +1255,15 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     // Ignore non-POSIX chmod errors
   }
 
+  engine.startPendingRuns();
   if (options.startTriggers !== false) {
     scheduler.startAll();
   }
 
   const stop = async () => {
     scheduler.stopAll();
+    await scheduler.waitForIdle();
+    await engine.stop();
     hooks.stopAll();
     wsHub.closeAll();
     server.stop(true);

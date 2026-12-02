@@ -1,5 +1,5 @@
-import { realpathSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { readlinkSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { AgentPermissionsOverride, PermissionProfileName } from "../config/schema.ts";
 
 export type PermissionDecisionKind = "allow" | "deny" | "ask";
@@ -48,23 +48,59 @@ function commandGlobMatches(command: string, pattern: string): boolean {
   return new RegExp(`^${escaped}$`, "i").test(command.trim());
 }
 
-function canonicalizeWithin(baseDir: string, candidatePath: string): string {
-  const resolved = isAbsolute(candidatePath)
-    ? resolve(candidatePath)
-    : resolve(baseDir, candidatePath);
+function canonicalPath(resolved: string, visited = new Set<string>()): string {
+  if (visited.has(resolved)) throw new Error("Cyclic path.");
+  visited.add(resolved);
   try {
     return realpathSync(resolved);
   } catch {
-    return resolved;
+    const parent = dirname(resolved);
+    if (parent === resolved) return resolved;
+    let link: string | undefined;
+    try {
+      link = readlinkSync(resolved);
+    } catch {
+      /* New file or directory. */
+    }
+    return link
+      ? canonicalPath(resolve(parent, link), visited)
+      : join(canonicalPath(parent, visited), basename(resolved));
   }
 }
 
 function isInsideDir(baseDir: string, targetPath: string): boolean {
-  const canonicalBase = canonicalizeWithin(baseDir, baseDir);
-  const canonicalTarget = canonicalizeWithin(canonicalBase, targetPath);
-  const rel = relative(canonicalBase, canonicalTarget);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  try {
+    const canonicalBase = canonicalPath(baseDir);
+    const canonicalTarget = canonicalPath(resolve(baseDir, targetPath));
+    const rel = relative(canonicalBase, canonicalTarget);
+    return rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
+  } catch {
+    return false;
+  }
 }
+
+const ORCHESTRATOR_MCP_TOOLS = new Set([
+  "publish_artifact",
+  "update_artifact",
+  "list_artifacts",
+  "read_artifact",
+  "load_skill",
+  "select_playbook",
+  "spawn_agent",
+  "send_agent",
+  "wait_agents",
+  "stop_agent",
+  "list_agents",
+  "escalate_to_operator",
+  "request_approval",
+  "settle_run",
+  "finish_run",
+  "delegate_agent",
+  "publish_pr",
+  "upload_evidence_to_pr",
+  "merge_pr",
+  "promote_pr_ready",
+]);
 
 function extractCommandString(rawInput?: Record<string, unknown>): string | null {
   if (!rawInput) return null;
@@ -101,6 +137,8 @@ export class PermissionEvaluator {
   readonly worktreePath: string;
   readonly artifactCaptureDir: string;
   readonly requireHumanMerge: boolean;
+  private readonly allowedReadDirs: string[];
+  private readonly strictOrchestratorMode: boolean;
 
   constructor(options: {
     profile: PermissionProfileName;
@@ -108,26 +146,55 @@ export class PermissionEvaluator {
     worktreePath: string;
     artifactCaptureDir: string;
     requireHumanMerge?: boolean;
+    allowedReadDirs?: string[];
+    strictOrchestratorMode?: boolean;
   }) {
     this.profile = options.profile;
     this.overrides = options.overrides;
     this.worktreePath = resolve(options.worktreePath);
     this.artifactCaptureDir = resolve(options.artifactCaptureDir);
     this.requireHumanMerge = options.requireHumanMerge ?? true;
+    this.allowedReadDirs = (options.allowedReadDirs ?? []).map((dir) => resolve(dir));
+    this.strictOrchestratorMode = options.strictOrchestratorMode ?? false;
+  }
+
+  allowHarnessSpillRead(directory: string): void {
+    const path = resolve(directory);
+    if (!this.allowedReadDirs.includes(path)) this.allowedReadDirs.push(path);
   }
 
   evaluate(ctx: PermissionRequestContext): PermissionEvaluation {
     const kind = (ctx.toolKind ?? "").toLowerCase();
     const titleLower = ctx.toolTitle.toLowerCase();
     const command = extractCommandString(ctx.rawInput);
-    const paths = extractCandidatePaths(ctx);
+    const paths = extractCandidatePaths(ctx).map((path) => resolve(this.worktreePath, path));
+    const animusTool = /^(?:animus:\s*|mcp__animus__)([a-z0-9_]+)$/.exec(titleLower)?.[1];
+    const isWriteOp =
+      kind === "edit" ||
+      kind === "delete" ||
+      kind === "move" ||
+      /\b(?:write|edit|delete|move)\b|^(?:write|edit|delete|move)_/.test(titleLower);
+    const isExecOp =
+      kind === "execute" || command !== null || /shell|bash|terminal|command/.test(titleLower);
+
+    if (
+      this.strictOrchestratorMode &&
+      (isWriteOp ||
+        isExecOp ||
+        (!["read", "search", "think"].includes(kind) &&
+          !(animusTool && ORCHESTRATOR_MCP_TOOLS.has(animusTool))))
+    ) {
+      return { decision: "deny", reason: "Tool is outside the Orchestrator's allowed set." };
+    }
+
+    const inHarnessReadDir = (path: string) =>
+      this.allowedReadDirs.some((dir) => isInsideDir(dir, path));
+    if ((kind !== "read" || isWriteOp || isExecOp) && paths.some(inHarnessReadDir)) {
+      return { decision: "deny", reason: "Harness scratch paths are read-only." };
+    }
 
     // 1. Built-in Animus Factory MCP tools are always allowed (already scoped per role at MCP server level)
-    if (
-      titleLower.startsWith("animus:") ||
-      titleLower.startsWith("mcp__animus") ||
-      kind === "think"
-    ) {
+    if (animusTool || kind === "think") {
       for (const p of paths) {
         if (!isInsideDir(this.worktreePath, p) && !isInsideDir(this.artifactCaptureDir, p)) {
           return {
@@ -140,7 +207,7 @@ export class PermissionEvaluator {
     }
 
     // 1b. Read & search tools (workspace-scoped, optionally overridden by tool policy)
-    if (kind === "read" || kind === "search") {
+    if ((kind === "read" || kind === "search") && !isWriteOp && !isExecOp) {
       if (this.overrides.tools?.read === false) {
         return {
           decision: "deny",
@@ -148,7 +215,11 @@ export class PermissionEvaluator {
         };
       }
       for (const p of paths) {
-        if (!isInsideDir(this.worktreePath, p) && !isInsideDir(this.artifactCaptureDir, p)) {
+        if (
+          !isInsideDir(this.worktreePath, p) &&
+          !isInsideDir(this.artifactCaptureDir, p) &&
+          !(kind === "read" && inHarnessReadDir(p))
+        ) {
           return {
             decision: "deny",
             reason: `Path "${p}" is outside Run Workspace and Artifact boundaries.`,
@@ -159,14 +230,6 @@ export class PermissionEvaluator {
     }
 
     // 2. Enforce strict path boundary for all file operations
-    const isWriteOp =
-      kind === "edit" ||
-      kind === "delete" ||
-      kind === "move" ||
-      titleLower.includes("write") ||
-      titleLower.includes("edit") ||
-      titleLower.includes("delete");
-
     if (isWriteOp) {
       let allExplicitlyAllowed = paths.length > 0;
       for (const p of paths) {
@@ -230,14 +293,6 @@ export class PermissionEvaluator {
     }
 
     // 3. Command / terminal execution rules
-    const isExecOp =
-      kind === "execute" ||
-      command !== null ||
-      titleLower.includes("shell") ||
-      titleLower.includes("bash") ||
-      titleLower.includes("terminal") ||
-      titleLower.includes("command");
-
     if (isExecOp) {
       const cmdText = command ?? ctx.toolTitle;
       if (this.requireHumanMerge && HUMAN_MERGE_GUARD_PATTERNS.some((re) => re.test(cmdText))) {

@@ -12,11 +12,13 @@ guardrails:
   merge_policy:
     mode: auto_when_verified # human_only | auto_when_verified (HOTL) | always_auto
     method: squash
-    require_artifacts:
-      - qa_report
-      - review_handoff
-    require_qa_pass: true
-    require_review_approved: true
+    verification_rules:
+      - kind: test_cases
+        metadata_equals: { passed: true }
+        min_confidence: 0.85
+      - kind: review
+        metadata_equals: { verdict: approve }
+        min_confidence: 0.85
     min_confidence: 0.85
     max_fix_loops_for_auto_merge: 2
     never_auto_merge_paths:
@@ -30,14 +32,36 @@ guardrails:
       - ".github/workflows/**"
   completion_rules: []
 
+artifacts:
+  ticket:
+    label: Tickets
+    updatable: true
+  test_cases:
+    label: Test cases
+    updatable: true
+  review:
+    label: Reviews
+    required_metadata: [verdict, confidence]
+
+delivery:
+  github_preflight: true
+  evidence_storage: orphan_branch
+  evidence_branch: pr-evidence
+  pr_watch_enabled: true
+  pr_watch_interval_seconds: 120
+  auto_draft_pr: true
+  auto_ready_pr: true
+
 workspace:
   hooks:
     setup: "bun run setup"
+    pause: 'docker compose --project-name "${ANIMUS_RUN_ID:?missing Run ID}" stop'
     teardown: 'docker compose --project-name "${ANIMUS_RUN_ID:?missing Run ID}" down --volumes'
     preview:
       command: "bun run dev:web"
       timeout_seconds: 60
   retention:
+    idle_sleep_minutes: 30
     worktree_grace_days: 7
     binary_artifact_days: 30
     max_binary_mb: 2048

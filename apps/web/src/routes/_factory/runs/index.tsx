@@ -5,16 +5,13 @@ import {
   ChevronDownIcon,
   CircleAlertIcon,
   CircleCheckIcon,
-  CircleXIcon,
+  ArchiveIcon,
   GitMergeIcon,
-  LayersIcon,
   PlayIcon,
   PlusIcon,
-  RotateCcwIcon,
   SearchIcon,
-  SquareIcon,
 } from "lucide-react";
-import { parseAsString, useQueryStates } from "nuqs";
+import { parseAsBoolean, parseAsString, useQueryStates } from "nuqs";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -75,55 +72,40 @@ const runGroups = [
     accent: "border-s-warning text-warning-subtle-foreground",
   },
   {
-    id: "active",
-    label: "Active",
-    emptyMessage: "No active runs.",
+    id: "open",
+    label: "Open",
+    emptyMessage: "No open runs.",
     icon: PlayIcon,
     accent: "border-s-info text-info-subtle-foreground",
   },
   {
-    id: "completed",
-    label: "Completed",
-    emptyMessage: "No completed runs.",
+    id: "settled",
+    label: "Settled",
+    emptyMessage: "No settled runs.",
     icon: CircleCheckIcon,
     accent: "border-s-success text-success-subtle-foreground",
   },
   {
-    id: "closed",
-    label: "Failed or cancelled",
-    emptyMessage: "No failed or cancelled runs.",
-    icon: CircleXIcon,
-    accent: "border-s-destructive text-destructive-subtle-foreground",
-  },
-  {
-    id: "other",
-    label: "Other runs",
-    emptyMessage: "No other runs.",
-    icon: LayersIcon,
+    id: "archived",
+    label: "Archived",
+    emptyMessage: "No archived runs.",
+    icon: ArchiveIcon,
     accent: "border-s-muted-foreground text-muted-foreground",
   },
 ] as const;
 
 const runStatuses = [
-  { value: "awaiting_input", label: "Needs clarification", group: "attention", tone: "warning" },
-  { value: "awaiting_approval", label: "Awaiting approval", group: "attention", tone: "warning" },
-  { value: "interrupted", label: "Interrupted", group: "attention", tone: "warning" },
-  { value: "running", label: "Running", group: "active", tone: "info" },
-  { value: "queued", label: "Queued", group: "active", tone: "info" },
-  { value: "completed", label: "Completed", group: "completed", tone: "success" },
-  { value: "failed", label: "Failed", group: "closed", tone: "danger" },
-  { value: "cancelled", label: "Cancelled", group: "closed", tone: "neutral" },
-] satisfies {
-  value: string;
-  label: string;
-  group: (typeof runGroups)[number]["id"];
-  tone: StatusBadgeTone;
-}[];
+  { value: "waiting_human", label: "Waiting for you", tone: "warning" },
+  { value: "open", label: "Open", tone: "info" },
+  { value: "settled", label: "Settled", tone: "success" },
+  { value: "archived", label: "Archived", tone: "neutral" },
+] satisfies { value: AnimusRun["status"]; label: string; tone: StatusBadgeTone }[];
 
 const runsFilters = {
   factory: parseAsString,
   status: parseAsString,
   q: parseAsString.withDefault(""),
+  archived: parseAsBoolean.withDefault(false),
 };
 
 function formatDuration(run: AnimusRun): string {
@@ -220,7 +202,7 @@ function RunsListPage() {
   useFactoryTopbarTitle("Runs");
   const navigate = useNavigate();
   const { data: factories = [] } = useFactories();
-  const [{ factory, status, q: search }, setFilters] = useQueryStates(runsFilters);
+  const [{ factory, status, q: search, archived }, setFilters] = useQueryStates(runsFilters);
   const [newRunOpen, setNewRunOpen] = useState(false);
   const {
     data: runs,
@@ -238,7 +220,9 @@ function RunsListPage() {
   const groupedRuns = new Map<(typeof runGroups)[number]["id"], AnimusRun[]>();
   let matchingCount = 0;
 
+  const showArchived = archived || status === "archived";
   for (const run of runs ?? []) {
+    if (run.status === "archived" && !showArchived) continue;
     if (
       query &&
       ![run.prompt, run.id, run.selectedPlaybook, factoriesById.get(run.factoryId)].some((text) =>
@@ -246,7 +230,12 @@ function RunsListPage() {
       )
     )
       continue;
-    const group = runStatuses.find(({ value }) => value === run.status)?.group ?? "other";
+    const group =
+      run.status === "archived"
+        ? "archived"
+        : run.status === "waiting_human" || run.needsAttentionReason
+          ? "attention"
+          : run.status;
     const entries = groupedRuns.get(group);
     if (entries) entries.push(run);
     else groupedRuns.set(group, [run]);
@@ -299,6 +288,23 @@ function RunsListPage() {
         />
       </div>
 
+      <div className="flex justify-end">
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-pressed={showArchived}
+          onClick={() =>
+            void setFilters({
+              archived: !showArchived,
+              status: status === "archived" ? null : status,
+            })
+          }
+        >
+          <ArchiveIcon aria-hidden="true" />
+          {showArchived ? "Hide archived" : "Show archived"}
+        </Button>
+      </div>
+
       {isError ? (
         <Alert variant="destructive">
           <CircleAlertIcon aria-hidden="true" />
@@ -335,7 +341,8 @@ function RunsListPage() {
         <div className="flex flex-col gap-3" aria-label="Runs by status" role="region">
           {runGroups.map((group) => {
             const entries = groupedRuns.get(group.id);
-            if (!entries && (hasFilters || group.id === "other")) return null;
+            if (group.id === "archived" && !showArchived) return null;
+            if (!entries && hasFilters) return null;
             return (
               <RunGroup
                 key={group.id}
@@ -478,27 +485,7 @@ function RunGroup({
 }
 
 function RunListItem({ run, factoryName }: { run: AnimusRun; factoryName: string }) {
-  const queryClient = useQueryClient();
-  const [actionPending, setActionPending] = useState(false);
   const status = runStatuses.find(({ value }) => value === run.status);
-  const canResume = run.status === "interrupted";
-  const canCancel =
-    status?.group === "active" || ["awaiting_input", "awaiting_approval"].includes(run.status);
-
-  async function updateRun() {
-    setActionPending(true);
-    try {
-      if (canResume) await animusClient.resumeRun(run.id);
-      else await animusClient.cancelRun(run.id);
-      await queryClient.invalidateQueries({ queryKey: ["animus", "runs"] });
-      toast.success(canResume ? `Resumed ${run.id}` : `Cancelled ${run.id}`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Couldn’t update the Run.");
-    } finally {
-      setActionPending(false);
-    }
-  }
-
   return (
     <Item render={<li />} size="xs" className="min-w-0">
       <ItemContent className="min-w-0 basis-full @min-[40rem]:basis-0">
@@ -537,27 +524,19 @@ function RunListItem({ run, factoryName }: { run: AnimusRun; factoryName: string
             <GitMergeIcon aria-hidden="true" /> Merged
           </StatusBadge>
         ) : run.prUrl ? (
-          <Badge variant="outline">PR open</Badge>
+          <Badge variant="outline">
+            {run.prState === "draft"
+              ? "Draft PR"
+              : run.prState === "closed"
+                ? "PR closed"
+                : "Pull request"}
+          </Badge>
         ) : null}
         <StatusBadge dot tone={status?.tone} className="max-w-full wrap-anywhere whitespace-normal">
-          {status?.label ?? run.status.replaceAll("_", " ")}
+          {run.needsAttentionReason && run.status === "open"
+            ? "Needs attention"
+            : (status?.label ?? run.status)}
         </StatusBadge>
-        {canResume || canCancel ? (
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={canResume ? `Resume Run ${run.id}` : `Cancel Run ${run.id}`}
-            title={canResume ? "Resume Run" : "Cancel Run"}
-            disabled={actionPending}
-            onClick={() => void updateRun()}
-          >
-            {canResume ? (
-              <RotateCcwIcon aria-hidden="true" />
-            ) : (
-              <SquareIcon className="text-destructive" aria-hidden="true" />
-            )}
-          </Button>
-        ) : null}
       </ItemActions>
     </Item>
   );

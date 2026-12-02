@@ -1,19 +1,25 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { loadFactoryConfig } from "../config/loader.ts";
 import {
+  normalizeArtifactKind,
   resolveEffectiveMergePolicy,
   type GuardrailsConfig,
   type LoadedAgentConfig,
   type LoadedFactoryConfig,
   type MergeMethod,
 } from "../config/schema.ts";
+import {
+  GitHubDeliveryService,
+  parseGitHubPrUrl,
+  type PullRequestSnapshot,
+} from "../delivery/github-delivery.ts";
+import { runDeliveryCommand, type DeliveryCommand } from "../delivery/commands.ts";
 import { buildAgentSessionPreamble, resolveAgentExtensions } from "../extensions/resolver.ts";
 import type {
   DelegateAgentArgs,
-  DelegateAgentOutcome,
   FactoryToolsCallbacks,
   McpSessionRegistry,
 } from "../mcp/factory-tools.ts";
@@ -24,7 +30,7 @@ import { recordDeterministicTelemetry, RetrospectiveStore } from "../retro/telem
 import { runAcpPrompt } from "../runtime/acp-client.ts";
 import type { AcpRuntimeRegistry } from "../runtime/registry.ts";
 import type { CredentialStore } from "../secrets/store.ts";
-import type { ArtifactStore } from "../storage/artifacts.ts";
+import { inferMimeType, type ArtifactStore } from "../storage/artifacts.ts";
 import type { AnimusDatabase } from "../storage/db.ts";
 import {
   agentSessionsTable,
@@ -32,6 +38,8 @@ import {
   factoriesTable,
   runEventsTable,
   runsTable,
+  runTurnsTable,
+  runWakeQueueTable,
   runTelemetryTable,
   type AgentSessionRow,
   type ApprovalRow,
@@ -40,9 +48,24 @@ import {
   type RunEventRow,
   type RunRow,
   type RunTelemetryRow,
+  type RunTurnRow,
 } from "../storage/schema.ts";
 import type { WorkspaceHookSupervisor } from "../workspace/hooks.ts";
 import type { GitWorktreeManager } from "../workspace/worktree.ts";
+
+import {
+  artifactMetadata,
+  globMatchesPath,
+  missingArtifactAssertions,
+} from "./artifact-assertions.ts";
+
+import {
+  AgentSessionCoordinator,
+  newId,
+  type AgentStatusSnapshot,
+  type TurnExecution,
+  type TurnResult,
+} from "./session-coordinator.ts";
 
 export type RunEventListener = (event: RunEventRow) => void;
 
@@ -62,16 +85,21 @@ export interface WebhookTriggerInput {
   providedSecret?: string;
 }
 
-interface PendingLatch {
-  approvalId: string;
-  resolve: (result: { approved: boolean; response?: string }) => void;
-  reject: (error: Error) => void;
+interface AgentTask extends DelegateAgentArgs {
+  contextMode?: RunTurnRow["contextMode"];
 }
-
-interface ActiveRunControl {
-  abortController: AbortController;
-  finishOutcome?: { status: "completed" | "failed"; summary: string; prUrl?: string };
-  budgetExceededReason?: string;
+interface RunContext {
+  run: RunRow;
+  factory: FactoryRow;
+  config: LoadedFactoryConfig;
+}
+interface TurnOutcome {
+  status: "settled" | "failed";
+  summary: string;
+}
+interface HumanGate {
+  pausedForHuman: true;
+  approvalId: string;
 }
 
 export interface RunTimelineItem {
@@ -101,6 +129,22 @@ export interface InboxItem {
 export interface RunInspection {
   run: RunRow;
   sessions: AgentSessionRow[];
+  turns: RunTurnRow[];
+  agents: Array<
+    AgentStatusSnapshot & {
+      displayTitle: string;
+      model: string;
+      harness: string;
+      thinkingLevel: string;
+      color?: string;
+      icon?: string;
+      artifacts: ArtifactRow[];
+    }
+  >;
+  orchestratorAgentId: string;
+  artifactKinds: LoadedFactoryConfig["factory"]["artifacts"];
+  prState: RunRow["prState"];
+  envState: RunRow["envState"];
   artifacts: ArtifactRow[];
   pendingApprovals: ApprovalRow[];
   telemetry: RunTelemetryRow | null;
@@ -122,11 +166,6 @@ function formatErrorMessage(error: unknown): string {
     }
   }
   return String(error);
-}
-
-function globMatchesPath(filePath: string, pattern: string): boolean {
-  const normalized = filePath.replace(/\\/g, "/");
-  return new Bun.Glob(pattern).match(normalized);
 }
 
 function safeStringEqual(a: string, b: string): boolean {
@@ -235,6 +274,7 @@ export interface RunEngineDependencies {
   notifier: OperatorNotifier;
   retroStore: RetrospectiveStore;
   getDaemonBaseUrl: () => string;
+  deliveryCommand?: DeliveryCommand;
   getMcpBridgeSpawn: () => { command: string; args: string[] };
 }
 
@@ -242,13 +282,41 @@ export class RunEngine {
   private readonly deps: RunEngineDependencies;
   private readonly listeners = new Map<string, Set<RunEventListener>>();
   private readonly globalListeners = new Set<RunEventListener>();
+  private readonly reservedRunSlots = new Map<string, string>();
   private readonly activeByFactory = new Map<string, number>();
   private readonly factoryQueues = new Map<string, Array<() => void>>();
-  private readonly activeRuns = new Map<string, ActiveRunControl>();
-  private readonly pendingLatches = new Map<string, PendingLatch>();
+  readonly delivery: GitHubDeliveryService;
+  private readonly sessions: AgentSessionCoordinator;
+  private readonly drains = new Map<string, Promise<void>>();
+  private readonly environmentOps = new Map<string, Promise<RunRow>>();
+  private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly emptyWaits = new Map<string, number>();
+  private readonly wakeChecksQueued = new Set<string>();
+  private readonly rerunDrains = new Set<string>();
+  private readonly cohortTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private stopping = false;
 
   constructor(deps: RunEngineDependencies) {
     this.deps = deps;
+    this.delivery = new GitHubDeliveryService(
+      deps.animusDb,
+      deps.artifacts,
+      deps.worktrees,
+      () => {
+        const env = deps.credentials.getAllResolved();
+        const token = deps.credentials.resolveGitHubToken();
+        if (token && !env["GH_TOKEN"]) env["GH_TOKEN"] = token;
+        return env;
+      },
+      (runId, type, payload) => this.emitRunEvent(runId, type, payload),
+      deps.deliveryCommand,
+    );
+
+    this.sessions = new AgentSessionCoordinator(
+      deps.animusDb,
+      deps.worktrees,
+      (runId, type, payload, sessionId) => this.emitRunEvent(runId, type, payload, sessionId),
+    );
   }
 
   // ---- Factory Registry ----
@@ -400,68 +468,75 @@ export class RunEngine {
   // ---- Crash Recovery ----
 
   recoverOnStartup(): { interruptedRunIds: string[]; preservedAwaitingRunIds: string[] } {
-    const interruptedRunIds: string[] = [];
-    const preservedAwaitingRunIds: string[] = [];
-
-    const awaiting = this.deps.animusDb.db
-      .select()
-      .from(runsTable)
-      .where(inArray(runsTable.status, ["awaiting_approval", "awaiting_input"]))
-      .all();
-    for (const r of awaiting) {
-      preservedAwaitingRunIds.push(r.id);
-    }
-
-    const staleRunning = this.deps.animusDb.db
-      .select()
-      .from(runsTable)
-      .where(inArray(runsTable.status, ["running", "queued"]))
-      .all();
-
+    const { db } = this.deps.animusDb;
     const now = new Date().toISOString();
-    for (const run of staleRunning) {
-      this.deps.animusDb.db
-        .update(agentSessionsTable)
-        .set({ status: "interrupted", finishedAt: now })
-        .where(and(eq(agentSessionsTable.runId, run.id), eq(agentSessionsTable.status, "running")))
-        .run();
-
-      this.deps.animusDb.db
-        .update(runsTable)
-        .set({
-          status: "interrupted",
-          errorMessage:
-            "Daemon restarted while Run was in progress. Run `animus resume` or `animus cancel`.",
-        })
-        .where(eq(runsTable.id, run.id))
-        .run();
-
-      this.deps.animusDb.db
-        .insert(approvalsTable)
-        .values({
-          id: `apr_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
-          runId: run.id,
-          sessionId: null,
-          type: "escalation",
-          title: "Run interrupted by daemon restart",
-          prompt:
-            "This Run was interrupted when the Animus daemon stopped. Use `animus resume` to continue from the last persisted Artifacts and Run Workspace, or `animus cancel` to abort.",
-          contextJson: JSON.stringify({ reason: "daemon_restart" }),
-          status: "pending",
-          createdAt: now,
-        })
-        .run();
-
-      this.emitRunEvent(run.id, "run_interrupted", {
-        reason: "daemon_restart",
-      });
-      interruptedRunIds.push(run.id);
-    }
-
-    return { interruptedRunIds, preservedAwaitingRunIds };
+    const interrupted = this.deps.animusDb.sqlite
+      .transaction(() => {
+        const stale = db
+          .update(runTurnsTable)
+          .set({
+            status: "interrupted",
+            finishedAt: now,
+            errorMessage: "Daemon stopped during this Turn.",
+          })
+          .where(inArray(runTurnsTable.status, ["queued", "running"]))
+          .returning({ runId: runTurnsTable.runId })
+          .all();
+        db.update(agentSessionsTable)
+          .set({ status: "interrupted", finishedAt: now, activeTurnId: null })
+          .where(eq(agentSessionsTable.status, "running"))
+          .run();
+        db.update(runWakeQueueTable)
+          .set({ status: "pending" })
+          .where(eq(runWakeQueueTable.status, "claimed"))
+          .run();
+        const ids = [...new Set(stale.map(({ runId }) => runId))];
+        if (ids.length) {
+          db.update(runsTable)
+            .set({
+              needsAttentionReason: "Daemon stopped during a Turn. Send a follow-up to continue.",
+            })
+            .where(and(inArray(runsTable.id, ids), eq(runsTable.status, "open")))
+            .run();
+        }
+        return ids;
+      })
+      .immediate();
+    for (const id of interrupted)
+      this.emitRunEvent(id, "run_interrupted", { reason: "daemon_restart" });
+    return {
+      interruptedRunIds: interrupted,
+      preservedAwaitingRunIds: this.listRuns({ status: "waiting_human" }).map((run) => run.id),
+    };
   }
 
-  // ---- Run Queries ----
+  startPendingRuns(): void {
+    for (const run of this.listRuns()) {
+      if (run.status === "archived" && run.envState !== "torn_down" && run.worktreePath) {
+        void this.controlRunEnvironment(run.id, "teardown").catch((error) =>
+          this.recordRunError(run.id, error),
+        );
+      } else if (run.status === "open" && this.sessions.pending(run.id).length) {
+        this.kick(run.id);
+      } else if (
+        run.status === "open" ||
+        run.status === "settled" ||
+        run.status === "waiting_human"
+      ) {
+        this.scheduleIdleCheck(run.id);
+      }
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    for (const timer of this.idleTimers.values()) clearTimeout(timer);
+    this.idleTimers.clear();
+    for (const timer of this.cohortTimers.values()) clearTimeout(timer);
+    this.cohortTimers.clear();
+    await this.sessions.stopAll();
+    await Promise.allSettled([...this.drains.values(), ...this.environmentOps.values()]);
+  }
 
   getRun(runId: string): RunRow | undefined {
     return this.deps.animusDb.db.select().from(runsTable).where(eq(runsTable.id, runId)).get();
@@ -594,10 +669,10 @@ export class RunEngine {
     if (!run) return undefined;
 
     const factory = this.getFactory(run.factoryId);
-    let guardrails: GuardrailsConfig | null = null;
+    let config: LoadedFactoryConfig | undefined;
     if (factory) {
       try {
-        guardrails = loadFactoryConfig(factory.repoPath).factory.guardrails;
+        config = loadFactoryConfig(factory.repoPath);
       } catch {
         // Ignore if repo was moved/deleted
       }
@@ -615,13 +690,35 @@ export class RunEngine {
         payload: JSON.parse(ev.payloadJson) as Record<string, unknown>,
       }));
 
+    const sessions = this.listRunSessions(runId);
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    const artifacts = this.deps.artifacts.listForRun(runId);
     return {
       run,
-      sessions: this.listRunSessions(runId),
-      artifacts: this.deps.artifacts.listForRun(runId),
+      sessions,
+      artifacts,
+      turns: this.sessions.turns(runId),
+      agents: this.sessions.list(runId).map((snapshot) => {
+        const session = byId.get(snapshot.sessionId)!;
+        const agent = config?.agents[snapshot.agentId];
+        return {
+          ...snapshot,
+          displayTitle: session.displayTitle ?? agent?.name ?? session.agentId,
+          model: session.model,
+          harness: session.harness,
+          thinkingLevel: session.thinkingLevel,
+          color: agent?.color,
+          icon: agent?.icon,
+          artifacts: artifacts.filter((artifact) => artifact.agentId === session.agentId),
+        };
+      }),
+      orchestratorAgentId: config?.factory.orchestrator_agent ?? "orchestrator",
+      artifactKinds: config?.factory.artifacts ?? {},
+      prState: run.prState,
+      envState: run.envState,
       pendingApprovals: this.getPendingApprovals(runId),
       telemetry: this.getRunTelemetry(runId),
-      guardrails,
+      guardrails: config?.factory.guardrails ?? null,
       timeline,
     };
   }
@@ -643,20 +740,30 @@ export class RunEngine {
     const runId = `run_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const now = new Date().toISOString();
 
-    this.deps.animusDb.db
-      .insert(runsTable)
-      .values({
-        id: runId,
-        factoryId: factory.id,
-        triggerId: input.triggerId ?? null,
-        triggerType: input.triggerType ?? "manual",
-        externalRef: input.externalRef ?? null,
-        prompt: input.prompt,
-        status: "queued",
-        selectedPlaybook: input.playbook ?? null,
-        createdAt: now,
+    this.deps.animusDb.sqlite
+      .transaction(() => {
+        this.deps.animusDb.db
+          .insert(runsTable)
+          .values({
+            id: runId,
+            factoryId: factory.id,
+            triggerId: input.triggerId ?? null,
+            triggerType: input.triggerType ?? "manual",
+            externalRef: input.externalRef ?? null,
+            prompt: input.prompt,
+            status: "open",
+            envState: "torn_down",
+            selectedPlaybook: input.playbook ?? null,
+            createdAt: now,
+            lastActivityAt: now,
+          })
+          .run();
+        this.sessions.enqueue(runId, config.factory.orchestrator_agent, "operator_followup", {
+          initial: true,
+          message: input.prompt,
+        });
       })
-      .run();
+      .immediate();
 
     this.emitRunEvent(runId, "run_queued", {
       factoryId: factory.id,
@@ -665,7 +772,7 @@ export class RunEngine {
       prompt: input.prompt,
     });
 
-    void this.scheduleRunExecution(factory, config, runId, false);
+    this.kick(runId);
     return this.getRun(runId)!;
   }
 
@@ -713,150 +820,272 @@ export class RunEngine {
     });
   }
 
-  resumeRun(runId: string, operatorMessage?: string): RunRow {
-    const run = this.getRun(runId);
-    if (!run) throw new Error(`Run "${runId}" not found.`);
-    if (run.status !== "interrupted" && run.status !== "awaiting_input") {
-      throw new Error(`Run "${runId}" cannot be resumed from status "${run.status}".`);
+  resumeRun(runId: string, operatorMessage = "Continue from the previous Turn."): RunRow {
+    const pending = this.getPendingApprovals(runId)[0];
+    if (pending?.type === "escalation") {
+      this.replyToRun(runId, operatorMessage);
+      return this.getRun(runId)!;
     }
-    const factory = this.getFactory(run.factoryId);
-    if (!factory) throw new Error(`Factory "${run.factoryId}" not found.`);
+    return this.sendOperatorMessage({ runId, message: operatorMessage });
+  }
 
-    // If there is a live latch in memory, resolve it directly instead of spawning a new loop
-    const pendingLatch = this.pendingLatches.get(runId);
-    if (pendingLatch) {
-      this.replyToRun(runId, operatorMessage ?? "Continue.");
+  sendOperatorMessage(input: {
+    runId: string;
+    message: string;
+    agentId?: string;
+    contextMode?: RunTurnRow["contextMode"];
+  }): RunRow {
+    const { runId } = input;
+    const { run, config } = this.getRunContext(runId);
+    if (run.status === "archived") throw new Error("Unarchive this Run to send a message.");
+    const message = input.message.trim();
+    if (!message) throw new Error("Message is required.");
+    const orchestrator = config.factory.orchestrator_agent;
+    const target = input.agentId ?? orchestrator;
+    if (!config.agents[target])
+      throw new Error(`Agent "${target}" does not exist in this Factory.`);
+    const pending = this.getPendingApprovals(runId)[0];
+    if (pending?.type === "escalation" && target === orchestrator) {
+      this.replyToRun(runId, message);
       return this.getRun(runId)!;
     }
 
-    // Mark any stale pending escalations resolved
-    const now = new Date().toISOString();
-    this.deps.animusDb.db
-      .update(approvalsTable)
-      .set({
-        status: "replied",
-        operatorResponse: operatorMessage ?? "Resumed by operator",
-        resolvedAt: now,
+    const direct = target !== orchestrator;
+    this.deps.animusDb.sqlite
+      .transaction(() => {
+        this.markRunOpen(runId);
+        this.sessions.enqueue(runId, target, direct ? "direct_steer" : "operator_followup", {
+          message,
+          contextMode: input.contextMode,
+        });
+        if (direct) {
+          this.sessions.enqueue(runId, orchestrator, "operator_direct_intervention", {
+            message: `The operator sent ${target} a direct message: ${message}`,
+            agentId: target,
+          });
+        }
       })
-      .where(and(eq(approvalsTable.runId, runId), eq(approvalsTable.status, "pending")))
-      .run();
-
-    this.deps.animusDb.db
-      .update(runsTable)
-      .set({ status: "queued", errorMessage: null })
-      .where(eq(runsTable.id, runId))
-      .run();
-
-    this.emitRunEvent(runId, "run_resumed", {
-      operatorMessage: operatorMessage ?? null,
-    });
-
-    const config = loadFactoryConfig(factory.repoPath);
-    void this.scheduleRunExecution(factory, config, runId, true, operatorMessage);
-    return this.getRun(runId)!;
-  }
-
-  approveRun(runId: string, approved: boolean, reason?: string): ApprovalRow {
-    const pending = this.getPendingApprovals(runId)[0];
-    if (!pending) {
-      throw new Error(`Run "${runId}" has no pending Approval Gate.`);
-    }
-    const now = new Date().toISOString();
-    const status = approved ? "approved" : "rejected";
-    this.deps.animusDb.db
-      .update(approvalsTable)
-      .set({ status, operatorResponse: reason ?? null, resolvedAt: now })
-      .where(eq(approvalsTable.id, pending.id))
-      .run();
-
-    this.emitRunEvent(runId, "approval_resolved", {
-      approvalId: pending.id,
-      approved,
-      reason: reason ?? null,
-    });
-
-    const latch = this.pendingLatches.get(runId);
-    if (latch && latch.approvalId === pending.id) {
-      this.pendingLatches.delete(runId);
-      this.deps.animusDb.db
-        .update(runsTable)
-        .set({ status: "running" })
-        .where(eq(runsTable.id, runId))
-        .run();
-      latch.resolve({ approved, response: reason });
-    }
-
-    return this.deps.animusDb.db
-      .select()
-      .from(approvalsTable)
-      .where(eq(approvalsTable.id, pending.id))
-      .get()!;
-  }
-
-  replyToRun(runId: string, message: string): ApprovalRow {
-    const pending = this.getPendingApprovals(runId)[0];
-    if (!pending) {
-      throw new Error(`Run "${runId}" has no pending Escalation awaiting input.`);
-    }
-    const now = new Date().toISOString();
-    this.deps.animusDb.db
-      .update(approvalsTable)
-      .set({ status: "replied", operatorResponse: message, resolvedAt: now })
-      .where(eq(approvalsTable.id, pending.id))
-      .run();
-
-    this.emitRunEvent(runId, "escalation_replied", {
-      approvalId: pending.id,
+      .immediate();
+    this.sessions.stop(runId, target);
+    // A direct steer queues an orchestrator wake; stop its wait_agents so it reads it now.
+    if (direct) this.sessions.stop(runId, orchestrator);
+    this.emitRunEvent(runId, direct ? "operator_direct_intervention" : "operator_message", {
+      agentId: target,
       message,
     });
-
-    const latch = this.pendingLatches.get(runId);
-    if (latch && latch.approvalId === pending.id) {
-      this.pendingLatches.delete(runId);
-      this.deps.animusDb.db
-        .update(runsTable)
-        .set({ status: "running" })
-        .where(eq(runsTable.id, runId))
-        .run();
-      latch.resolve({ approved: true, response: message });
-    } else {
-      // Daemon was restarted while awaiting_input; resume execution with the operator's reply
-      this.resumeRun(runId, message);
-    }
-
-    return this.deps.animusDb.db
-      .select()
-      .from(approvalsTable)
-      .where(eq(approvalsTable.id, pending.id))
-      .get()!;
+    this.kick(runId);
+    return this.getRun(runId)!;
   }
 
-  cancelRun(runId: string): RunRow {
+  approveRun(
+    runId: string,
+    approved: boolean,
+    reason?: string,
+    steer = false,
+    approvalId?: string,
+  ): ApprovalRow {
+    return this.resolveApproval(
+      runId,
+      approved ? "approved" : "rejected",
+      reason,
+      steer,
+      approvalId,
+    );
+  }
+
+  replyToRun(runId: string, message: string, approvalId?: string): ApprovalRow {
+    return this.resolveApproval(runId, "replied", message, false, approvalId);
+  }
+
+  private resolveApproval(
+    runId: string,
+    status: "approved" | "rejected" | "replied",
+    reason?: string,
+    steer = false,
+    approvalId?: string,
+  ): ApprovalRow {
+    const { run, config } = this.getRunContext(runId);
+    if (run.status === "archived") throw new Error("This Run is archived.");
+    if (run.status !== "open" && run.status !== "waiting_human" && run.status !== "settled") {
+      throw new Error("This Run cannot resolve an Approval Gate.");
+    }
+    const pendingGates = this.getPendingApprovals(runId);
+    const pending = approvalId
+      ? pendingGates.find((row) => row.id === approvalId)
+      : pendingGates[0];
+    if (!pending) {
+      if (approvalId && pendingGates.length)
+        throw new Error("That Approval Gate is no longer pending.");
+      if (!pendingGates.length) throw new Error("This Run has no pending Approval Gate.");
+      throw new Error("That Approval Gate is no longer pending.");
+    }
+    if (status === "replied" && pending.type !== "escalation") {
+      throw new Error("Approve or deny the pending gate.");
+    }
+    const details = JSON.parse(pending.contextJson) as Record<string, unknown>;
+    const orchestrator = config.factory.orchestrator_agent;
+    const message = [
+      `Operator ${status} "${pending.title}".`,
+      reason ? `${steer ? "Steer" : "Operator note"}: ${reason}` : "",
+      pending.prompt,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const approval = this.deps.animusDb.sqlite
+      .transaction(() => {
+        const row = this.deps.animusDb.db
+          .update(approvalsTable)
+          .set({ status, operatorResponse: reason ?? null, resolvedAt: new Date().toISOString() })
+          .where(and(eq(approvalsTable.id, pending.id), eq(approvalsTable.status, "pending")))
+          .returning()
+          .get();
+        if (!row) throw new Error("This gate was already resolved.");
+        this.markRunOpen(runId);
+        this.sessions.enqueue(runId, orchestrator, "approval_resolved", {
+          message,
+          approvalId: row.id,
+        });
+        if (
+          status === "approved" &&
+          typeof details["targetAgentId"] === "string" &&
+          details["delegate"] === true
+        ) {
+          this.sessions.enqueue(runId, details["targetAgentId"], "approval_resolved", {
+            message: pending.prompt,
+            artifactIds: details["artifactIds"],
+            contextMode: details["contextMode"],
+            parentSessionId: pending.sessionId,
+          });
+        } else if (
+          status === "approved" &&
+          pending.type === "permission_ask" &&
+          typeof details["agentId"] === "string" &&
+          details["agentId"] !== orchestrator
+        ) {
+          this.sessions.enqueue(runId, details["agentId"], "approval_resolved", {
+            message: [
+              details["task"],
+              message,
+              "Retry the approved tool operation if it is still required.",
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
+          });
+        }
+        return row;
+      })
+      .immediate();
+    this.emitRunEvent(runId, status === "replied" ? "escalation_replied" : "approval_resolved", {
+      approvalId: approval.id,
+      approved: status !== "rejected",
+      reason: reason ?? null,
+      steer,
+    });
+    // A resolved gate reopens the Run, so an orchestrator blocked inside wait_agents
+    // must stop waiting and read the queued wake instead of burning its timeout.
+    this.sessions.stop(runId, config.factory.orchestrator_agent);
+    this.kick(runId);
+    return approval;
+  }
+
+  stopAgent(runId: string, agentId: string): boolean {
+    this.requireRun(runId);
+    return this.sessions.stop(runId, agentId);
+  }
+
+  settleRun(runId: string, summary?: string): RunRow {
+    const { run, config } = this.getRunContext(runId);
+    if (run.status === "archived") throw new Error("This Run is archived.");
+    if (run.status === "settled") return run;
+    if (
+      this.sessions.hasActive(runId) ||
+      this.getPendingApprovals(runId).length ||
+      this.sessions.pending(runId).length
+    ) {
+      throw new Error("Wait for active Turns and resolve pending gates before settling.");
+    }
+    if (run.worktreePath) {
+      const check = this.checkCompletionGuardrails(config, runId, run.worktreePath);
+      if (!check.ok) throw new Error(check.reason);
+    }
+    return this.recordSettlement(runId, config, summary ?? run.summary ?? "Settled by operator.");
+  }
+
+  async archiveRun(runId: string): Promise<RunRow> {
+    const run = this.requireRun(runId);
+    if (run.status !== "archived") {
+      const now = new Date().toISOString();
+      this.deps.animusDb.sqlite
+        .transaction(() => {
+          this.deps.animusDb.db
+            .update(runsTable)
+            .set({ status: "archived", archivedAt: now, finishedAt: now })
+            .where(eq(runsTable.id, runId))
+            .run();
+          this.deps.animusDb.db
+            .update(approvalsTable)
+            .set({ status: "rejected", resolvedAt: now, operatorResponse: "Run archived." })
+            .where(and(eq(approvalsTable.runId, runId), eq(approvalsTable.status, "pending")))
+            .run();
+          this.sessions.markWakes(this.sessions.pending(runId), "dropped");
+        })
+        .immediate();
+      this.emitRunEvent(runId, "run_archived", {});
+    }
+    this.clearIdleCheck(runId);
+    await this.sessions.stopAll(runId);
+    await this.drains.get(runId);
+    await this.environmentOps.get(runId);
+    if (this.requireRun(runId).status === "archived")
+      await (this.environmentOps.get(runId) ?? this.controlRunEnvironment(runId, "teardown"));
+    return this.requireRun(runId);
+  }
+
+  unarchiveRun(runId: string): RunRow {
+    const run = this.requireRun(runId);
+    if (run.status !== "archived") return run;
+    if (
+      this.environmentOps.has(runId) ||
+      this.drains.has(runId) ||
+      this.sessions.hasActive(runId)
+    ) {
+      throw new Error("Wait for the environment to finish archiving.");
+    }
+    this.markRunOpen(runId);
+    this.emitRunEvent(runId, "run_unarchived", {});
+    return this.requireRun(runId);
+  }
+
+  cancelRun(runId: string): Promise<RunRow> {
+    return this.archiveRun(runId);
+  }
+
+  private requireRun(runId: string): RunRow {
     const run = this.getRun(runId);
     if (!run) throw new Error(`Run "${runId}" not found.`);
+    return run;
+  }
 
-    const active = this.activeRuns.get(runId);
-    if (active) {
-      active.abortController.abort();
-    }
+  private getRunContext(runId: string): RunContext {
+    const run = this.requireRun(runId);
+    const factory = this.getFactory(run.factoryId);
+    if (!factory) throw new Error(`Factory "${run.factoryId}" not found.`);
+    return { run, factory, config: loadFactoryConfig(factory.repoPath) };
+  }
 
-    const latch = this.pendingLatches.get(runId);
-    if (latch) {
-      this.pendingLatches.delete(runId);
-      latch.reject(new Error("Run cancelled by operator."));
-    }
-
-    this.deps.hooks.stopPreview(runId);
-
-    const now = new Date().toISOString();
+  private markRunOpen(runId: string): void {
     this.deps.animusDb.db
       .update(runsTable)
-      .set({ status: "cancelled", finishedAt: now, errorMessage: "Cancelled by operator." })
+      .set({
+        status: this.getPendingApprovals(runId).length ? "waiting_human" : "open",
+        needsAttentionReason: null,
+        errorMessage: null,
+        archivedAt: null,
+        finishedAt: null,
+        lastActivityAt: new Date().toISOString(),
+      })
       .where(eq(runsTable.id, runId))
       .run();
-
-    this.emitRunEvent(runId, "run_cancelled", {});
-    return this.getRun(runId)!;
   }
 
   // ---- Retrospective Execution ----
@@ -895,7 +1124,8 @@ export class RunEngine {
         factoryId: factory.id,
         triggerType: "retrospective",
         prompt: `Retrospective analysis for ${targetRuns.length} run(s): ${targetRuns.map((r) => r.id).join(", ")}`,
-        status: "running",
+        status: "open",
+        envState: "torn_down",
         createdAt: now,
         startedAt: now,
       })
@@ -1042,7 +1272,8 @@ export class RunEngine {
       this.deps.animusDb.db
         .update(runsTable)
         .set({
-          status: "completed",
+          status: "settled",
+          settledAt: new Date().toISOString(),
           summary: `Recorded ${learningsCreated} learning(s) and ${proposalsCreated} proposal(s).`,
           finishedAt: new Date().toISOString(),
         })
@@ -1055,7 +1286,8 @@ export class RunEngine {
       this.deps.animusDb.db
         .update(runsTable)
         .set({
-          status: "failed",
+          status: "open",
+          needsAttentionReason: msg,
           errorMessage: msg,
           finishedAt: new Date().toISOString(),
         })
@@ -1067,11 +1299,11 @@ export class RunEngine {
 
   // ---- Cleanup / Retention ----
 
-  cleanFactory(options: { factoryIdOrName?: string; dryRun?: boolean }): {
+  async cleanFactory(options: { factoryIdOrName?: string; dryRun?: boolean }): Promise<{
     removedWorktrees: string[];
     removedBinaryArtifacts: string[];
     freedBytes: number;
-  } {
+  }> {
     const factories = options.factoryIdOrName
       ? [this.getFactory(options.factoryIdOrName)].filter((f): f is FactoryRow => f !== undefined)
       : this.listFactories();
@@ -1095,14 +1327,29 @@ export class RunEngine {
       const runs = this.listRuns({ factoryId: factory.id });
       for (const run of runs) {
         if (!run.worktreePath || !existsSync(run.worktreePath)) continue;
-        if (!["completed", "failed", "cancelled"].includes(run.status)) continue;
-        const finishedMs = run.finishedAt ? Date.parse(run.finishedAt) : nowMs;
-        const ageDays = (nowMs - finishedMs) / 86_400_000;
-        if (ageDays >= graceDays) {
+        if (run.status !== "archived" && run.status !== "settled") continue;
+        if (
+          this.sessions.hasActive(run.id) ||
+          this.drains.has(run.id) ||
+          this.environmentOps.has(run.id) ||
+          this.deps.worktrees.isWriteLocked(run.worktreePath)
+        )
+          continue;
+        const date = run.archivedAt ?? run.settledAt ?? run.finishedAt;
+        if (!date || (nowMs - Date.parse(date)) / 86_400_000 < graceDays) continue;
+        if (options.dryRun) {
           removedWorktrees.push(run.worktreePath);
-          if (!options.dryRun) {
-            this.deps.worktrees.remove(factory.repoPath, run.worktreePath);
-          }
+          continue;
+        }
+        try {
+          await this.controlRunEnvironment(run.id, "teardown");
+          const current = this.getRun(run.id);
+          if (current?.status !== "archived" && current?.status !== "settled") continue;
+          if (this.sessions.hasActive(run.id) || this.drains.has(run.id)) continue;
+          this.deps.worktrees.remove(factory.repoPath, run.worktreePath);
+          removedWorktrees.push(run.worktreePath);
+        } catch (error) {
+          this.emitRunEvent(run.id, "workspace_gc_failed", { error: formatErrorMessage(error) });
         }
       }
 
@@ -1132,610 +1379,1286 @@ export class RunEngine {
       queue.push(resolveSlot);
       this.factoryQueues.set(factoryId, queue);
     });
-    this.activeByFactory.set(factoryId, (this.activeByFactory.get(factoryId) ?? 0) + 1);
   }
 
   private releaseConcurrencySlot(factoryId: string): void {
-    const current = Math.max(0, (this.activeByFactory.get(factoryId) ?? 1) - 1);
-    this.activeByFactory.set(factoryId, current);
     const queue = this.factoryQueues.get(factoryId);
     const next = queue?.shift();
     if (next) {
       next();
+      return;
+    }
+    const current = Math.max(0, (this.activeByFactory.get(factoryId) ?? 1) - 1);
+    this.activeByFactory.set(factoryId, current);
+  }
+
+  private releaseRunSlotIfIdle(runId: string): void {
+    const factoryId = this.reservedRunSlots.get(runId);
+    if (factoryId && !this.sessions.hasActive(runId) && !this.drains.has(runId)) {
+      this.reservedRunSlots.delete(runId);
+      this.releaseConcurrencySlot(factoryId);
     }
   }
 
-  private async scheduleRunExecution(
-    factory: FactoryRow,
-    config: LoadedFactoryConfig,
-    runId: string,
-    isResume: boolean,
-    resumeMessage?: string,
-  ): Promise<void> {
-    await this.acquireConcurrencySlot(factory.id, config.factory.concurrency);
-    const abortController = new AbortController();
-    const control: ActiveRunControl = { abortController };
-    this.activeRuns.set(runId, control);
-
-    try {
-      await this.executeRun(factory, config, runId, control, isResume, resumeMessage);
-    } catch (error) {
-      const current = this.getRun(runId);
-      if (current && current.status !== "cancelled") {
-        const msg = control.budgetExceededReason ?? formatErrorMessage(error);
-        this.deps.animusDb.db
-          .update(runsTable)
-          .set({
-            status: "failed",
-            errorMessage: msg,
-            finishedAt: new Date().toISOString(),
-          })
-          .where(eq(runsTable.id, runId))
-          .run();
-        this.emitRunEvent(runId, "run_failed", { error: msg });
+  private kick(runId: string): void {
+    if (this.stopping || this.wakeChecksQueued.has(runId)) return;
+    this.clearIdleCheck(runId);
+    this.wakeChecksQueued.add(runId);
+    queueMicrotask(() => {
+      this.wakeChecksQueued.delete(runId);
+      if (this.stopping || this.environmentOps.has(runId)) return;
+      if (this.drains.has(runId)) {
+        this.rerunDrains.add(runId);
+        return;
       }
-    } finally {
-      this.activeRuns.delete(runId);
-      const run = this.getRun(runId);
-      if (run?.worktreePath) {
-        await this.deps.hooks.runTeardownHook({
-          worktreePath: run.worktreePath,
-          runId,
-          workspace: config.factory.workspace,
-          env: this.deps.credentials.getAllResolved(),
-        });
-      }
-      this.releaseConcurrencySlot(factory.id);
-
-      // Record deterministic Layer-1 telemetry on terminal states
-      const finalRun = this.getRun(runId);
-      if (finalRun && ["completed", "failed", "cancelled"].includes(finalRun.status)) {
-        try {
-          const telemetry = recordDeterministicTelemetry(this.deps.animusDb, config, runId);
-          this.emitRunEvent(runId, "telemetry_recorded", {
-            isAnomalous: telemetry.isAnomalous,
-            durationMs: telemetry.durationMs,
-            delegationCount: telemetry.delegationCount,
-            fixLoopCount: telemetry.fixLoopCount,
-          });
-        } catch {
-          // Best-effort telemetry
-        }
-      }
-    }
+      const drain = this.drainWakes(runId).catch((error) => this.recordRunError(runId, error));
+      this.drains.set(runId, drain);
+      void drain.finally(() => {
+        this.drains.delete(runId);
+        this.releaseRunSlotIfIdle(runId);
+        if (this.rerunDrains.delete(runId)) this.kick(runId);
+        else this.scheduleIdleCheck(runId);
+      });
+    });
   }
 
-  private async executeRun(
-    factory: FactoryRow,
-    config: LoadedFactoryConfig,
-    runId: string,
-    control: ActiveRunControl,
-    isResume: boolean,
-    resumeMessage?: string,
-  ): Promise<void> {
+  private async drainWakes(runId: string): Promise<void> {
     const run = this.getRun(runId);
-    if (!run) return;
+    if (!run || run.status !== "open") return;
+    const pending = this.sessions.pending(runId);
+    if (!pending.length) return;
+    const context = this.getRunContext(runId);
+    const { config, factory } = context;
+    const orchestratorId = config.factory.orchestrator_agent;
+    const byAgent = Map.groupBy(pending, (item) => item.targetAgentId);
+    const targets = [...byAgent.keys()].sort(
+      (a, b) => Number(a === orchestratorId) - Number(b === orchestratorId),
+    );
+    if (targets.every((id) => this.sessions.hasActive(runId, id))) return;
 
-    let worktreePath = run.worktreePath;
-    let branchName = run.branchName;
+    if (!this.reservedRunSlots.has(runId)) {
+      await this.acquireConcurrencySlot(factory.id, config.factory.concurrency);
+      this.reservedRunSlots.set(runId, factory.id);
+    }
+    if (this.stopping || this.getRun(runId)?.status !== "open") return;
 
+    if (!run.startedAt && config.factory.delivery.github_preflight) {
+      try {
+        await this.delivery.checkGitHubPreflight(factory.repoPath);
+      } catch (error) {
+        if (this.getRun(runId)?.status === "open" && !this.stopping) {
+          this.createOperatorGate({
+            factory,
+            config,
+            runId,
+            sessionId: null,
+            type: "escalation",
+            title: "GitHub authentication required",
+            prompt: formatErrorMessage(error),
+            context: { category: "permission", source: "github_preflight" },
+          });
+        }
+        return;
+      }
+    }
+    const worktreePath = await this.ensureWorkspace(context);
+    if (this.stopping || this.getRun(runId)?.status !== "open") return;
+    for (const agentId of targets) {
+      if (this.sessions.hasActive(runId, agentId)) continue;
+      const items = byAgent.get(agentId)!;
+      const agent = config.agents[agentId];
+      if (!agent) {
+        this.sessions.markWakes(items, "dropped");
+        this.recordRunError(runId, new Error(`Agent "${agentId}" is no longer configured.`));
+        continue;
+      }
+      const payloads = items.map((item) => JSON.parse(item.payloadJson) as Record<string, unknown>);
+      const messages = payloads.map((payload) => String(payload["message"] ?? ""));
+      const contextMode = payloads.findLast((payload) => payload["contextMode"] !== undefined)?.[
+        "contextMode"
+      ];
+      const mode = contextMode === "fresh" || contextMode === "resume" ? contextMode : undefined;
+      const message = messages.filter(Boolean).join("\n\n");
+      if (agentId !== orchestratorId) {
+        if (
+          agent.permission_profile === "workspace_write" &&
+          this.deps.worktrees.isWriteLocked(worktreePath)
+        )
+          continue;
+        const payload = payloads.at(-1)!;
+        const artifactIds = Array.isArray(payload["artifactIds"])
+          ? payload["artifactIds"].filter((id): id is string => typeof id === "string")
+          : undefined;
+        this.sessions.markWakes(items, "claimed");
+        try {
+          const started = this.spawnAgent(
+            { ...context, worktreePath },
+            {
+              agentId,
+              task: message,
+              contextMode: mode,
+              artifactIds,
+            },
+            typeof payload["parentSessionId"] === "string" ? payload["parentSessionId"] : null,
+            {
+              trigger: items.some((item) => item.kind === "direct_steer")
+                ? "direct_steer"
+                : "delegation",
+              approved: true,
+              notify: true,
+            },
+          );
+          if ("done" in started) {
+            void started.done.then(() => this.sessions.markWakes(items, "processed"));
+          }
+        } catch (error) {
+          this.sessions.markWakes(items, "dropped");
+          this.recordRunError(runId, error);
+        }
+        continue;
+      }
+
+      if (this.stopping || this.getRun(runId)?.status !== "open") break;
+      try {
+        const trigger = items.some(
+          (item) => item.kind === "operator_followup" || item.kind === "approval_resolved",
+        )
+          ? "operator"
+          : items.some((item) => item.kind === "pr_feedback" || item.kind === "ci_failed")
+            ? "pr_event"
+            : "child_wake";
+        const first = payloads.some((payload) => payload["initial"] === true);
+        const prompt = first
+          ? `# Incoming Work (${run.triggerType}${run.externalRef ? ` · ${run.externalRef}` : ""})\n\n${message}`
+          : message;
+        this.sessions.markWakes(items, "claimed");
+        const started = this.sessions.start({
+          runId,
+          agent,
+          worktreePath,
+          writer: false,
+          trigger,
+          prompt,
+          parentSessionId: null,
+          contextMode: mode,
+          execute: (execution) =>
+            this.executeAgentSession({
+              ...context,
+              worktreePath,
+              agent,
+              role: "orchestrator",
+              execution,
+              prompt,
+              extraPreambleSections: this.orchestratorContext(config, runId),
+            }),
+        });
+        void started.done.then((result) => {
+          this.releaseRunSlotIfIdle(runId);
+          this.sessions.markWakes(items, this.stopping ? "pending" : "processed");
+          this.emptyWaits.delete(started.turn.id);
+          if (!this.stopping) {
+            if (result.errorMessage) this.recordRunError(runId, result.errorMessage);
+            else if (result.settlementSummary && this.getRun(runId)?.status === "open") {
+              this.recordSettlement(runId, config, result.settlementSummary);
+            }
+          }
+          this.kick(runId);
+        });
+      } catch (error) {
+        this.sessions.markWakes(items, "pending");
+        throw error;
+      }
+    }
+  }
+
+  private orchestratorContext(config: LoadedFactoryConfig, runId: string) {
+    const selected = this.getRun(runId)?.selectedPlaybook;
+    return [
+      {
+        title: "Orchestration",
+        body: [
+          "Use spawn_agent to start a specialist and send_agent to continue its session.",
+          "Use wait_agents for up to 30 seconds, or end your Turn so Animus can wake you when a specialist finishes.",
+          "Delegate any work that needs workspace writes or shell access.",
+          "A human gate pauses this Turn. Wait for the operator to resolve it.",
+          "Call settle_run with a summary once the Run is ready to settle.",
+        ].join("\n"),
+      },
+      {
+        title: "Specialist Agents",
+        body: Object.values(config.agents)
+          .filter((agent) => agent.id !== config.factory.orchestrator_agent)
+          .map(
+            (agent) =>
+              `- ${agent.id}: ${agent.name} (${agent.permission_profile}) — ${agent.description}`,
+          )
+          .join("\n"),
+      },
+      {
+        title: "Playbooks",
+        body: Object.values(config.playbooks)
+          .map(
+            (playbook) =>
+              `### ${playbook.id}${playbook.id === selected ? " (Selected)" : ""}\n${playbook.whenToUse}\n${playbook.body}`,
+          )
+          .join("\n\n"),
+      },
+      { title: "Guardrails", body: JSON.stringify(config.factory.guardrails, null, 2) },
+    ];
+  }
+
+  private async ensureWorkspace({ run, factory, config }: RunContext): Promise<string> {
+    let { worktreePath, branchName } = run;
+    let baseCommit = run.baseCommit;
     if (!worktreePath || !existsSync(worktreePath)) {
       const provisioned = this.deps.worktrees.provision({
         repoPath: factory.repoPath,
         factoryId: factory.id,
-        runId,
+        runId: run.id,
         defaultBranch: config.factory.default_branch,
       });
       worktreePath = provisioned.worktreePath;
       branchName = provisioned.branchName;
+      baseCommit = provisioned.baseCommit;
     }
-
+    if (!baseCommit)
+      baseCommit = this.deps.worktrees.pinBaseCommit(
+        factory.repoPath,
+        config.factory.default_branch,
+      );
     const now = new Date().toISOString();
     this.deps.animusDb.db
       .update(runsTable)
       .set({
-        status: "running",
         worktreePath,
         branchName,
+        baseCommit,
         startedAt: run.startedAt ?? now,
       })
-      .where(eq(runsTable.id, runId))
+      .where(eq(runsTable.id, run.id))
       .run();
-
-    this.emitRunEvent(runId, "run_started", {
-      worktreePath,
-      branchName,
-      isResume,
-    });
-
-    if (!isResume) {
-      const setup = await this.deps.hooks.runSetupHook({
-        worktreePath,
-        runId,
-        workspace: config.factory.workspace,
-        env: this.deps.credentials.getAllResolved(),
-      });
-      if (setup.ran) {
-        this.emitRunEvent(runId, "workspace_setup_completed", { output: setup.output });
+    if (!run.startedAt) this.emitRunEvent(run.id, "run_started", { worktreePath, branchName });
+    // A missing or recreated worktree needs the setup hook again even if the Run's recorded
+    // envState still says warm; only a warm environment on this exact path can skip it.
+    if (!run.startedAt || run.envState !== "warm" || run.worktreePath !== worktreePath) {
+      try {
+        const setup = await this.deps.hooks.runSetupHook(
+          this.hookOptions(run.id, worktreePath, config),
+        );
+        if (setup.ran)
+          this.emitRunEvent(run.id, "workspace_setup_completed", { output: setup.output });
+      } catch (error) {
+        const message = `Workspace setup failed: ${formatErrorMessage(error)}`;
+        this.deps.animusDb.db
+          .update(runsTable)
+          .set({
+            envState: "sleeping",
+            needsAttentionReason: message,
+            lastActivityAt: new Date().toISOString(),
+          })
+          .where(eq(runsTable.id, run.id))
+          .run();
+        this.emitRunEvent(run.id, "workspace_setup_failed", { error: formatErrorMessage(error) });
+        throw new Error(message);
       }
+      this.deps.animusDb.db
+        .update(runsTable)
+        .set({ envState: "warm", needsAttentionReason: null, lastActivityAt: now })
+        .where(eq(runsTable.id, run.id))
+        .run();
+      this.emitRunEvent(run.id, "environment_changed", { envState: "warm" });
     }
+    return worktreePath;
+  }
 
-    const orchestrator = config.agents[config.factory.orchestrator_agent];
-    if (!orchestrator) {
-      throw new Error(`Orchestrator agent "${config.factory.orchestrator_agent}" not found.`);
-    }
-
-    const selectedPlaybookObj = run.selectedPlaybook
-      ? config.playbooks[run.selectedPlaybook]
-      : undefined;
-
-    const playbooksSection = Object.values(config.playbooks)
-      .filter((pb) => !selectedPlaybookObj || pb.id !== selectedPlaybookObj.id)
-      .map(
-        (pb) =>
-          `### Playbook: ${pb.id} (${pb.name})\nWhen to use: ${pb.whenToUse || pb.description}\n\n${pb.body}`,
-      )
-      .join("\n\n");
-
-    const activePlaybookSection = selectedPlaybookObj
-      ? `### Active Playbook: ${selectedPlaybookObj.id} (${selectedPlaybookObj.name})\nThis Playbook was explicitly triggered for this Run. Follow its workflow steps and Artifact handoffs:\n\n${selectedPlaybookObj.body}`
-      : "";
-
-    const agentsSection = Object.values(config.agents)
-      .filter((a) => a.id !== orchestrator.id && a.id !== config.factory.retrospective.agent)
-      .map(
-        (a) =>
-          `- \`${a.id}\` (${a.name}): ${a.description || a.permission_profile} [harness=${a.harness}, model=${a.model}, profile=${a.permission_profile}]`,
-      )
-      .join("\n");
-
-    const existingArtifacts = this.deps.artifacts.listForRun(runId);
-    const resumeContext = isResume
-      ? [
-          `## Recovery Context (Resumed Run)`,
-          `Git status in Run Workspace:\n\`\`\`\n${this.deps.worktrees.getGitStatusSummary(worktreePath)}\n\`\`\``,
-          `Previously published Artifacts:\n${existingArtifacts.map((a) => `- ${a.id} (${a.kind}): ${a.title}`).join("\n") || "(none)"}`,
-          resumeMessage ? `Operator message: ${resumeMessage}` : "",
-        ]
-          .filter(Boolean)
-          .join("\n\n")
-      : "";
-
-    const taskPrompt = [
-      `# Incoming Work (${run.triggerType}${run.externalRef ? ` · ${run.externalRef}` : ""})`,
-      run.selectedPlaybook ? `Preferred Playbook: \`${run.selectedPlaybook}\`` : "",
-      run.prompt,
-      resumeContext,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-
-    const session = {
-      factory,
-      config,
+  private hookOptions(runId: string, worktreePath: string, config: LoadedFactoryConfig) {
+    return {
       runId,
       worktreePath,
-      agent: orchestrator,
-      role: "orchestrator" as const,
-      taskPrompt,
-      parentSessionId: null,
-      resumeSession: false,
-      control,
-      extraPreambleSections: [
-        ...(activePlaybookSection
-          ? [{ title: "Selected Playbook (Active)", body: activePlaybookSection }]
-          : []),
-        { title: "Available Specialist Agents", body: agentsSection || "(none)" },
-        {
-          title: activePlaybookSection ? "Other Available Playbooks" : "Available Playbooks",
-          body: playbooksSection || "(none)",
-        },
-        {
-          title: "Hard Runtime Guardrails",
-          body: JSON.stringify(config.factory.guardrails, null, 2),
-        },
-        {
-          title: "Orchestrator Responsibilities",
-          body: [
-            "If your permissions prevent repository inspection, delegate that inspection to an authorized specialist using `delegate_agent`.",
-            "Call `finish_run` with the Run's outcome and summary when the work is done.",
-          ].join("\n"),
-        },
-      ],
+      workspace: config.factory.workspace,
+      env: this.deps.credentials.getAllResolved(),
     };
+  }
 
-    let result = await this.executeAgentSession(session);
-    let latestRun = this.getRun(runId);
-    let blocker = result.completionBlocker ?? result.permissionDenialReason;
+  async controlRunEnvironment(
+    runId: string,
+    action: "pause" | "wake" | "teardown",
+  ): Promise<RunRow> {
+    const existing = this.environmentOps.get(runId);
+    if (existing) throw new Error("The Run environment is already changing.");
+    const run = this.requireRun(runId);
+    if (run.status === "archived" && action !== "teardown")
+      throw new Error("Unarchive the Run first.");
+    if (this.sessions.hasActive(runId) || this.drains.has(runId))
+      throw new Error("Wait for active Turns before changing the environment.");
+    if (action === "teardown" && run.envState === "torn_down") return run;
+    if (action === "pause" && run.envState !== "warm") return run;
+    const operation = (async () => {
+      const context = this.getRunContext(runId);
+      if (action === "wake") {
+        await this.ensureWorkspace(context);
+      } else {
+        // Record the hook failure and keep the environment actionable so a retry can run.
+        // Never report `torn_down` for a teardown that did not complete.
+        if (run.worktreePath && existsSync(run.worktreePath)) {
+          const options = this.hookOptions(runId, run.worktreePath, context.config);
+          try {
+            if (action === "pause") await this.deps.hooks.runPauseHook(options);
+            else await this.deps.hooks.runTeardownHook(options);
+          } catch (error) {
+            const reason = `Workspace ${action} failed: ${formatErrorMessage(error)}`;
+            this.deps.animusDb.db
+              .update(runsTable)
+              .set({
+                envState: action === "pause" ? "warm" : "sleeping",
+                needsAttentionReason: reason,
+                lastActivityAt: new Date().toISOString(),
+              })
+              .where(eq(runsTable.id, runId))
+              .run();
+            this.emitRunEvent(runId, "environment_hook_failed", {
+              action,
+              error: formatErrorMessage(error),
+            });
+            throw new Error(
+              `${reason} Retry the ${action}, or fix the hook in .animus/factory.yaml.`,
+            );
+          }
+        }
+        const envState = action === "pause" ? "sleeping" : "torn_down";
+        this.deps.animusDb.db
+          .update(runsTable)
+          .set({
+            envState,
+            needsAttentionReason: null,
+            lastActivityAt: new Date().toISOString(),
+          })
+          .where(eq(runsTable.id, runId))
+          .run();
+        this.emitRunEvent(runId, "environment_changed", { envState });
+      }
+      return this.requireRun(runId);
+    })();
+    this.clearIdleCheck(runId);
+    this.environmentOps.set(runId, operation);
+    try {
+      return await operation;
+    } finally {
+      this.environmentOps.delete(runId);
+      if (this.sessions.pending(runId).length && this.getRun(runId)?.status === "open")
+        this.kick(runId);
+      else this.scheduleIdleCheck(runId);
+    }
+  }
+
+  async triggerDelivery(
+    runId: string,
+    action: "publish_pr" | "upload_evidence" | "post_review" | "promote_ready",
+  ): Promise<unknown> {
+    const context = this.getRunContext(runId);
+    switch (action) {
+      case "publish_pr":
+        return this.delivery.publishOrSyncPr(context, "sync");
+      case "upload_evidence":
+        return this.delivery.uploadEvidenceToPr(context);
+      case "post_review": {
+        const artifact = this.deps.artifacts.listForRun(runId, "review").at(-1);
+        if (!artifact) throw new Error("No review Artifact is available for this Run.");
+        return this.delivery.postNativePrReview(context, artifact);
+      }
+      case "promote_ready": {
+        if (!context.run.worktreePath) throw new Error("Run Workspace is unavailable.");
+        const check = this.checkCompletionGuardrails(
+          context.config,
+          runId,
+          context.run.worktreePath,
+        );
+        if (!check.ok) throw new Error(check.reason);
+        const verification = resolveEffectiveMergePolicy(context.config.factory.guardrails);
+        if (verification.verification_rules.length) {
+          const rules = missingArtifactAssertions(
+            verification.verification_rules,
+            this.deps.artifacts.listForRun(runId),
+            this.deps.worktrees.listChangedFiles(
+              context.run.worktreePath,
+              context.config.factory.default_branch,
+              context.run.baseCommit,
+            ),
+            verification.min_confidence,
+          );
+          if (rules.length)
+            throw new Error(`Required verification Artifacts: ${rules.join(", ")}.`);
+        }
+        // A verified outcome must belong to the code being promoted, not to an earlier Turn.
+        const stale = await this.staleVerification(
+          { ...context, worktreePath: context.run.worktreePath },
+          verification.verification_rules,
+        );
+        if (stale.length)
+          throw new Error(
+            `Ready promotion blocked: verification is stale for the current workspace commit (${stale.join(", ")}). Re-run those checks.`,
+          );
+        return this.delivery.publishOrSyncPr(context, "ready");
+      }
+    }
+  }
+
+  applyPullRequestUpdate(input: {
+    runId: string;
+    prNumber: number;
+    snapshot: PullRequestSnapshot;
+    feedback: string[];
+    failures: string[];
+  }): { accepted: boolean; settledByExternalClose: boolean } {
+    const { runId, snapshot, feedback, failures } = input;
+    const run = this.getRun(runId);
+    if (!run || run.prNumber !== input.prNumber)
+      return { accepted: false, settledByExternalClose: false };
+    // Waiting for the operator means the orchestrator cannot read a new snapshot yet, so
+    // the watcher must keep it pending instead of recording it as already seen.
+    if (!["open", "settled"].includes(run.status))
+      return { accepted: false, settledByExternalClose: false };
+    const prChecksJson = JSON.stringify(snapshot.checks ?? []);
     if (
-      !isResume &&
-      !control.finishOutcome &&
-      !control.abortController.signal.aborted &&
-      result.stopReason === "end_turn" &&
-      result.permissionDenialReason &&
-      !result.completionBlocker &&
-      latestRun?.status === "running" &&
-      latestRun.delegationCount === 0 &&
-      !latestRun.prUrl &&
-      this.deps.artifacts.listForRun(runId).length === 0
+      run.prState !== snapshot.prState ||
+      run.mergedAt !== snapshot.mergedAt ||
+      run.prChecksJson !== prChecksJson
     ) {
-      this.emitRunEvent(
-        runId,
-        "orchestrator_recovery_started",
-        { reason: result.permissionDenialReason },
-        result.sessionId,
-      );
-      const playbook = latestRun.selectedPlaybook;
-      result = await this.executeAgentSession({
-        ...session,
-        taskPrompt: [
-          taskPrompt,
-          "# Orchestration recovery",
-          "The previous turn ended after a permission denial. Continue this Run within the existing permissions.",
-          playbook ? `Continue with the selected Playbook: \`${playbook}\`.` : "",
-          "Delegate repository inspection to an authorized specialist. If you need an operator decision, escalate. Once you have an outcome, call `finish_run`.",
+      this.deps.animusDb.db
+        .update(runsTable)
+        .set({ prState: snapshot.prState, mergedAt: snapshot.mergedAt, prChecksJson })
+        .where(eq(runsTable.id, runId))
+        .run();
+      this.emitRunEvent(runId, "pr_status_changed", {
+        prState: snapshot.prState,
+        mergedAt: snapshot.mergedAt,
+      });
+    }
+    const { config } = this.getRunContext(runId);
+    if (snapshot.prState === "merged" || snapshot.prState === "closed") {
+      if (run.status === "open") {
+        void this.sessions.stopAll(runId);
+        // A GitHub close or merge is a recorded disposition, never an accepted verified
+        // outcome. Keep missing verification and unread feedback visible on the settled Run.
+        const missing = this.missingVerification(config, run);
+        const unread = feedback.length + failures.length;
+        this.sessions.markWakes(
+          this.sessions.pending(runId).filter((wake) => wake.kind === "child_settled"),
+          "dropped",
+        );
+        const summary = [
+          run.summary ?? `Pull request ${snapshot.prState} on GitHub.`,
+          missing.length ? `Missing verification: ${missing.join(", ")}.` : "",
+          unread
+            ? `${unread} GitHub event(s) arrived with the ${snapshot.prState} state and were not processed.`
+            : "",
         ]
           .filter(Boolean)
-          .join("\n\n"),
+          .join(" ");
+        this.recordSettlement(
+          runId,
+          config,
+          summary,
+          snapshot.prState === "merged" ? "pr_merged" : "pr_closed",
+        );
+        this.emitRunEvent(runId, "pr_closed_unverified", {
+          prState: snapshot.prState,
+          missingVerification: missing,
+          unprocessedEvents: unread,
+        });
+      }
+      return { accepted: true, settledByExternalClose: true };
+    }
+    if (!feedback.length && !failures.length)
+      return { accepted: true, settledByExternalClose: false };
+    this.markRunOpen(runId);
+    const target = config.factory.orchestrator_agent;
+    if (feedback.length) {
+      this.sessions.enqueue(runId, target, "pr_feedback", {
+        message: `GitHub review feedback for PR #${input.prNumber}:\n${feedback.join("\n\n").slice(0, 24_000)}`,
       });
-      latestRun = this.getRun(runId);
-      blocker = result.completionBlocker ?? result.permissionDenialReason ?? blocker;
+      this.emitRunEvent(runId, "pr_feedback_received", { count: feedback.length });
     }
+    if (failures.length) {
+      this.sessions.enqueue(runId, target, "ci_failed", {
+        message: `CI failed for PR #${input.prNumber} at ${snapshot.headSha}:\n${failures.join("\n")}`,
+      });
+      this.emitRunEvent(runId, "pr_ci_failed", { checks: failures });
+    }
+    this.kick(runId);
+    return { accepted: true, settledByExternalClose: false };
+  }
 
-    if (latestRun?.status === "cancelled") return;
+  /**
+   * A review recorded against an earlier commit must not promote newer code.
+   */
+  private async staleVerification(
+    context: RunContext & { worktreePath: string },
+    assertions: Array<{ kind: string }>,
+  ): Promise<string[]> {
+    const required = new Set(assertions.map((assertion) => normalizeArtifactKind(assertion.kind)));
+    if (!required.has("review_handoff")) return [];
+    const head = await this.delivery.currentCommit(context.worktreePath);
+    return this.deps.artifacts
+      .listForRun(context.run.id, "review")
+      .filter((artifact) => {
+        const reviewed = artifactMetadata(artifact)["github_review_commit"];
+        return typeof reviewed === "string" && reviewed !== head;
+      })
+      .map((artifact) => artifact.title);
+  }
 
-    const finish = control.finishOutcome;
-    if (!finish) {
-      throw new Error(
-        `Orchestrator stopped without an accepted finish_run (${result.stopReason}).${blocker ? ` ${blocker}` : ""}`,
+  /**
+   * Report which completion and merge-policy verification is still missing. External PR
+   * closure settles the Run but never pretends the work was verified.
+   */
+  private missingVerification(config: LoadedFactoryConfig, run: RunRow): string[] {
+    if (!run.worktreePath || !existsSync(run.worktreePath)) return [];
+    const changedFiles = this.deps.worktrees.listChangedFiles(
+      run.worktreePath,
+      config.factory.default_branch,
+      run.baseCommit,
+    );
+    const artifacts = this.deps.artifacts.listForRun(run.id);
+    const existingKinds = new Set(artifacts.map((a) => normalizeArtifactKind(a.kind, a.mimeType)));
+    const missing = new Set<string>();
+    for (const rule of config.factory.guardrails.completion_rules) {
+      if (!changedFiles.some((file) => rule.match_paths.some((pat) => globMatchesPath(file, pat))))
+        continue;
+      for (const kind of rule.require_artifacts)
+        if (!existingKinds.has(normalizeArtifactKind(kind))) missing.add(kind);
+      for (const kind of missingArtifactAssertions(
+        rule.verification_rules,
+        artifacts,
+        changedFiles,
+      ))
+        missing.add(kind);
+    }
+    const merge = resolveEffectiveMergePolicy(config.factory.guardrails);
+    for (const kind of merge.require_artifacts)
+      if (!existingKinds.has(normalizeArtifactKind(kind))) missing.add(kind);
+    for (const kind of missingArtifactAssertions(
+      merge.verification_rules,
+      artifacts,
+      changedFiles,
+      merge.min_confidence,
+    ))
+      missing.add(kind);
+    return [...missing];
+  }
+
+  private async runPlaybookPostHooks(
+    context: RunContext & { worktreePath: string },
+    agent: LoadedAgentConfig,
+    result: TurnResult,
+  ): Promise<void> {
+    const run = this.requireRun(context.run.id);
+    if (
+      this.stopping ||
+      run.status === "archived" ||
+      !(await this.delivery.repository(context.worktreePath))
+    )
+      return;
+    const { config } = context;
+    const delivery = config.factory.delivery;
+    const selected = run.selectedPlaybook ? config.playbooks[run.selectedPlaybook] : undefined;
+    const hooks = new Set(selected?.hooks.after_agent[agent.id] ?? []);
+    const review = result.createdArtifactIds
+      .map((id) => this.deps.artifacts.get(id))
+      .findLast((artifact) => artifact?.kind === "review");
+    if (review && run.prNumber) {
+      hooks.add("post_pr_review");
+    }
+    if (
+      agent.permission_profile === "workspace_write" &&
+      delivery.auto_draft_pr &&
+      !run.prNumber &&
+      (await this.delivery.hasBranchCommits(
+        context.worktreePath,
+        config.factory.default_branch,
+        run.baseCommit,
+      ))
+    ) {
+      hooks.add("ensure_draft_pr");
+    }
+    const hadPr = Boolean(run.prNumber);
+    for (const hook of hooks) {
+      const current = this.getRunContext(run.id);
+      switch (hook) {
+        case "ensure_draft_pr":
+          if (!current.run.prNumber) await this.delivery.publishOrSyncPr(current, "draft");
+          break;
+        case "sync_pr":
+          await this.delivery.publishOrSyncPr(current, "sync");
+          break;
+        case "upload_evidence_to_pr":
+          if (current.run.prNumber) await this.delivery.uploadEvidenceToPr(current);
+          break;
+        case "post_pr_review":
+          // A failed review post throws, so the loop aborts before ready promotion below.
+          if (review && current.run.prNumber)
+            await this.delivery.postNativePrReview(current, review);
+          break;
+        case "promote_pr_ready":
+          if (
+            delivery.auto_ready_pr &&
+            review &&
+            artifactMetadata(review)["verdict"] === "approve"
+          ) {
+            await this.triggerDelivery(run.id, "promote_ready");
+          }
+          break;
+      }
+    }
+    // The first verified PR makes earlier evidence and reviews deliverable. The delivery
+    // paths are idempotent, so replaying a hook that already ran is safe.
+    if (!hadPr && this.getRun(run.id)?.prNumber) await this.replayPendingDelivery(context);
+  }
+
+  /**
+   * Post-hooks skip evidence and reviews while the Run has no verified PR. Replay the
+   * ones still undelivered for the selected Playbook and current Artifact state.
+   */
+  private async replayPendingDelivery(
+    context: RunContext & { worktreePath: string },
+  ): Promise<void> {
+    if (this.stopping) return;
+    const run = this.getRun(context.run.id);
+    if (!run?.prNumber) return;
+    const current = this.getRunContext(run.id);
+    const pendingEvidence = this.deps.artifacts
+      .listForRun(run.id, "screencapture")
+      .some((artifact) => artifact.isBinary && !artifact.prSyncedAt);
+    if (pendingEvidence) await this.delivery.uploadEvidenceToPr(current);
+    const pendingReviews = this.deps.artifacts.listForRun(run.id, "review").filter((artifact) => {
+      const metadata = artifactMetadata(artifact);
+      return (
+        typeof metadata["github_review_id"] !== "number" && typeof metadata["verdict"] === "string"
       );
-    }
+    });
+    for (const artifact of pendingReviews)
+      await this.delivery.postNativePrReview(current, artifact);
+  }
 
+  getRunDiff(runId: string) {
+    const { run, config } = this.getRunContext(runId);
+    if (!run.worktreePath || !existsSync(run.worktreePath))
+      throw new Error("Run Workspace is unavailable.");
+    return this.deps.worktrees.getDiff(
+      run.worktreePath,
+      config.factory.default_branch,
+      run.baseCommit,
+    );
+  }
+
+  private clearIdleCheck(runId: string): void {
+    clearTimeout(this.idleTimers.get(runId));
+    this.idleTimers.delete(runId);
+  }
+
+  private scheduleIdleCheck(runId: string): void {
+    this.clearIdleCheck(runId);
+    if (this.stopping || this.sessions.hasActive(runId) || this.environmentOps.has(runId)) return;
+    const run = this.getRun(runId);
+    if (!run?.worktreePath || run.envState !== "warm" || run.status === "archived") return;
+    let sleepMs: number;
+    try {
+      sleepMs =
+        this.getRunContext(runId).config.factory.workspace.retention.idle_sleep_minutes * 60_000;
+    } catch {
+      return;
+    }
+    if (sleepMs === 0) return;
+    const lastActivity = Date.parse(run.lastActivityAt ?? run.createdAt);
+    const timer = setTimeout(
+      () => {
+        this.idleTimers.delete(runId);
+        if (this.drains.has(runId) || this.sessions.hasActive(runId)) return;
+        if (Date.now() < lastActivity + sleepMs) {
+          this.scheduleIdleCheck(runId);
+          return;
+        }
+        void this.controlRunEnvironment(runId, "pause").catch((error) =>
+          this.recordRunError(runId, error),
+        );
+      },
+      Math.max(0, Math.min(lastActivity + sleepMs - Date.now(), 2_147_483_647)),
+    );
+    timer.unref();
+    this.idleTimers.set(runId, timer);
+  }
+
+  private recordRunError(runId: string, error: unknown): void {
+    if (this.stopping) return;
+    const run = this.getRun(runId);
+    if (!run || run.status === "archived") return;
+    const message = typeof error === "string" ? error : formatErrorMessage(error);
     this.deps.animusDb.db
       .update(runsTable)
       .set({
-        status: finish.status,
-        summary: finish.summary,
-        prUrl: finish.prUrl ?? latestRun?.prUrl ?? null,
-        finishedAt: new Date().toISOString(),
+        errorMessage: message,
+        needsAttentionReason: message,
+        lastActivityAt: new Date().toISOString(),
       })
       .where(eq(runsTable.id, runId))
       .run();
-
-    this.emitRunEvent(runId, "run_finished", {
-      status: finish.status,
-      summary: finish.summary,
-      prUrl: finish.prUrl ?? null,
-    });
+    this.emitRunEvent(runId, "run_failed", { error: message });
   }
 
-  private async executeAgentSession(params: {
-    factory: FactoryRow;
-    config: LoadedFactoryConfig;
-    runId: string;
-    worktreePath: string;
-    agent: LoadedAgentConfig;
-    role: "orchestrator" | "worker";
-    taskPrompt: string;
-    parentSessionId: string | null;
-    resumeSession: boolean;
-    control: ActiveRunControl;
-    extraPreambleSections?: Array<{ title: string; body: string }>;
-  }): Promise<{
-    sessionId: string;
-    outputText: string;
-    createdArtifactIds: string[];
-    stopReason: string;
-    permissionDenialReason?: string;
-    completionBlocker?: string;
-  }> {
-    const { factory, config, runId, worktreePath, agent, role, control } = params;
-
-    let resumedFromSessionId: string | null = null;
-    let resumeAcpSessionId: string | undefined;
-    if (params.resumeSession) {
-      const prior = this.deps.animusDb.db
-        .select()
-        .from(agentSessionsTable)
-        .where(and(eq(agentSessionsTable.runId, runId), eq(agentSessionsTable.agentId, agent.id)))
-        .orderBy(desc(agentSessionsTable.startedAt))
-        .get();
-      if (prior?.acpSessionId) {
-        resumedFromSessionId = prior.id;
-        resumeAcpSessionId = prior.acpSessionId;
-      }
-    }
-
-    const sessionId = `ses_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+  private recordSettlement(
+    runId: string,
+    config: LoadedFactoryConfig,
+    summary: string,
+    disposition: NonNullable<RunRow["settlementDisposition"]> = "verified",
+  ): RunRow {
     const now = new Date().toISOString();
     this.deps.animusDb.db
-      .insert(agentSessionsTable)
-      .values({
-        id: sessionId,
-        runId,
-        agentId: agent.id,
-        harness: agent.harness,
-        model: agent.model,
-        thinkingLevel: agent.thinking_level,
-        parentSessionId: params.parentSessionId,
-        resumedFromSessionId,
-        status: "running",
-        startedAt: now,
+      .update(runsTable)
+      .set({
+        status: "settled",
+        summary,
+        settlementDisposition: disposition,
+        finishedAt: now,
+        settledAt: now,
+        lastActivityAt: now,
+        needsAttentionReason: null,
+        errorMessage: null,
       })
+      .where(eq(runsTable.id, runId))
       .run();
-
-    this.emitRunEvent(
-      runId,
-      "session_started",
-      {
-        sessionId,
-        agentId: agent.id,
-        harness: agent.harness,
-        model: agent.model,
-        thinkingLevel: agent.thinking_level,
-        resumedFromSessionId,
-      },
-      sessionId,
+    this.sessions.markWakes(
+      this.sessions.pending(runId).filter((wake) => wake.kind === "child_settled"),
+      "processed",
     );
+    this.deps.hooks.stopPreview(runId);
+    const telemetry = recordDeterministicTelemetry(this.deps.animusDb, config, runId);
+    this.emitRunEvent(runId, "telemetry_recorded", {
+      isAnomalous: telemetry.isAnomalous,
+      durationMs: telemetry.durationMs,
+    });
+    this.emitRunEvent(runId, "run_settled", { summary, disposition });
+    this.emitRunEvent(runId, "run_finished", { status: "settled", summary, disposition });
+    this.scheduleIdleCheck(runId);
+    return this.requireRun(runId);
+  }
 
+  private async executeAgentSession(
+    params: RunContext & {
+      worktreePath: string;
+      agent: LoadedAgentConfig;
+      role: "orchestrator" | "worker";
+      execution: TurnExecution;
+      prompt: string;
+      extraPreambleSections?: Array<{ title: string; body: string }>;
+    },
+  ): Promise<TurnResult> {
+    const { factory, config, run, worktreePath, agent, role, execution } = params;
+    const runId = run.id;
+    const { turn, session, signal } = execution;
+    const sessionId = session.id;
+    const orchestrator = role === "orchestrator";
     const artifactCaptureDir = join(this.deps.paths.artifactsDir, runId, "capture");
+    const isolatedHomeDir = join(this.deps.paths.homeDir, "isolated", runId, sessionId);
+    const profileDir = join(this.deps.paths.homeDir, "profiles", agent.harness);
     mkdirSync(artifactCaptureDir, { recursive: true });
-
+    const scopedAgent = orchestrator
+      ? {
+          ...agent,
+          mcps: [],
+          inherit_host_mcps: false,
+          permissions: {
+            ...agent.permissions,
+            tools: { read: true, write: false, execute: false, fetch: true, mcp: true },
+          },
+        }
+      : agent;
     const extensions = resolveAgentExtensions({
       factoryConfig: config,
-      agent,
+      agent: scopedAgent,
       worktreePath,
       globalSkillsDir: this.deps.paths.skillsDir,
       credentials: this.deps.credentials,
     });
-
-    const learnings = this.deps.retroStore.listLearnings(factory.id, agent.id, 10);
     const preamble = buildAgentSessionPreamble({
-      agent,
+      agent: scopedAgent,
       extensions,
-      learnings,
+      learnings: this.deps.retroStore.listLearnings(factory.id, agent.id, 10),
       extraSections: [
         ...(params.extraPreambleSections ?? []),
         {
           title: "Run Workspace & Evidence Capture",
-          body: `Run Workspace: ${worktreePath}\nBinary Evidence Capture Directory (screenshots, videos, logs): ${artifactCaptureDir}`,
+          body: `Run Workspace: ${worktreePath}\nEvidence capture directory: ${artifactCaptureDir}`,
         },
       ],
     });
-    const fullPrompt = `${preamble}\n\n---\n\n${params.taskPrompt}`;
-
-    const createdArtifactIds: string[] = [];
-    let permissionDenialReason: string | undefined;
+    const history =
+      turn.contextMode === "resume"
+        ? this.sessions
+            .turns(runId)
+            .filter((prior) => prior.agentId === agent.id && prior.ordinal < turn.ordinal)
+            .slice(-5)
+            .map(
+              (prior) =>
+                `Turn ${prior.ordinal} (${prior.status})\nTask: ${prior.prompt.slice(0, 2_000)}\nResult: ${prior.outputText.slice(-4_000)}`,
+            )
+            .join("\n\n")
+        : "";
+    const artifactsContext = this.deps.artifacts
+      .listForRun(runId)
+      .slice(-20)
+      .map((artifact) => `- ${artifact.id} (${artifact.kind}): ${artifact.title}`)
+      .join("\n");
+    const portableContext = [
+      history,
+      artifactsContext ? `Recent Artifacts:\n${artifactsContext}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    const fullPrompt = `${preamble}\n\n---\n\n${params.prompt}`;
+    const createdArtifactIds = new Set<string>();
+    let outcome: TurnOutcome | undefined;
+    let permissionDenial: string | undefined;
     let completionBlocker: string | undefined;
+    let budgetExceeded: string | undefined;
+    let pauseTimer: ReturnType<typeof setTimeout> | undefined;
+    let pausedForHuman = false;
+    let active = true;
+    let previewStartedHere = false;
+    let previewPinned = false;
     const allowPreview =
-      agent.permissions.allow_preview ??
-      (agent.permission_profile === "qa_verify" || agent.permission_profile === "workspace_write");
+      !orchestrator &&
+      (agent.permissions.allow_preview ??
+        (agent.permission_profile === "qa_verify" ||
+          agent.permission_profile === "workspace_write"));
 
+    const assertActive = () => {
+      if (
+        !active ||
+        signal.aborted ||
+        pausedForHuman ||
+        this.requireRun(runId).status === "archived"
+      ) {
+        throw new Error("This Turn can no longer perform tool actions.");
+      }
+    };
+    /**
+     * Mutating tools must see an open Run. Any specialist (or the operator) can raise a
+     * gate mid-Turn, so the local `pausedForHuman` flag alone is not enough.
+     */
+    const assertRunOpen = () => {
+      assertActive();
+      const current = this.requireRun(runId);
+      if (current.status === "waiting_human" || this.getPendingApprovals(runId).length) {
+        throw new Error(
+          "This Run is waiting for the operator. Read the pending Approval Gate before making more changes.",
+        );
+      }
+      if (
+        current.status !== "open" &&
+        current.status !== "settled" &&
+        current.status !== "waiting_human"
+      ) {
+        throw new Error("This Run cannot accept model-requested changes.");
+      }
+    };
+    const pauseForHuman = (
+      type: ApprovalRow["type"],
+      title: string,
+      prompt: string,
+      context: Record<string, unknown>,
+    ) => {
+      assertActive();
+      const gate = this.createOperatorGate({
+        factory,
+        config,
+        runId,
+        sessionId,
+        type,
+        title,
+        prompt,
+        context,
+      });
+      pausedForHuman = true;
+      // Give ACP and MCP a chance to receive their response before suspending the process.
+      pauseTimer = setTimeout(execution.abort, 150);
+      return gate;
+    };
+    const settle: NonNullable<FactoryToolsCallbacks["finishRun"]> = async (args) => {
+      assertRunOpen();
+      if (args.status === "completed") {
+        const workers = this.sessions.list(runId).filter((entry) => entry.agentId !== agent.id);
+        if (
+          workers.some((entry) => this.sessions.hasActive(runId, entry.agentId)) ||
+          this.getPendingApprovals(runId).length
+        ) {
+          return { accepted: false, reason: "Wait for active specialists and pending approvals." };
+        }
+        if (args.prUrl) {
+          const reference = parseGitHubPrUrl(args.prUrl);
+          if (
+            !reference ||
+            (this.getRun(runId)?.prNumber && this.getRun(runId)?.prUrl !== args.prUrl)
+          ) {
+            return { accepted: false, reason: "Provide the verified Run PR URL." };
+          }
+        }
+        const check = this.checkCompletionGuardrails(config, runId, worktreePath);
+        if (!check.ok) {
+          completionBlocker = check.reason;
+          this.emitRunEvent(
+            runId,
+            "guardrail_blocked_finish",
+            { reason: check.reason, turnId: turn.id },
+            sessionId,
+          );
+          return { accepted: false, reason: check.reason };
+        }
+      }
+      outcome = {
+        status: args.status === "completed" ? "settled" : "failed",
+        summary: args.summary,
+      };
+      return { accepted: true };
+    };
     const callbacks: FactoryToolsCallbacks = {
       role,
       allowPreview,
-      canEscalate: role === "orchestrator" || agent.can_escalate,
+      canEscalate: orchestrator,
       skills: extensions.skills,
       publishArtifact: (args) => {
-        const row = this.deps.artifacts.save({
+        assertRunOpen();
+        const filePath = args.filePath
+          ? this.scopedArtifactPath(args.filePath, worktreePath, artifactCaptureDir)
+          : undefined;
+        const kind = normalizeArtifactKind(args.kind, inferMimeType(filePath, args.mimeType));
+        this.validateArtifactMetadata(config, kind, args.metadata ?? {});
+        const artifact = this.deps.artifacts.save({
+          ...args,
+          filePath,
           runId,
           sessionId,
           agentId: agent.id,
-          kind: args.kind,
-          title: args.title,
-          content: args.content,
-          filePath: args.filePath,
-          mimeType: args.mimeType,
-          metadata: args.metadata,
+          kind,
           binaryRetentionDays: config.factory.workspace.retention.binary_artifact_days,
         });
-        createdArtifactIds.push(row.id);
-
-        if (args.kind === "pr_ref" && typeof args.metadata?.["pr_url"] === "string") {
+        createdArtifactIds.add(artifact.id);
+        const candidate = args.metadata?.["pr_url"];
+        if (
+          kind === "pr" &&
+          args.kind === "pr_ref" &&
+          typeof candidate === "string" &&
+          parseGitHubPrUrl(candidate)?.host === "github.com" &&
+          !this.getRun(runId)?.prNumber
+        ) {
+          // Keep compatible display-only references from older Factory agents.
           this.deps.animusDb.db
             .update(runsTable)
-            .set({ prUrl: args.metadata["pr_url"] })
+            .set({ prUrl: candidate })
             .where(eq(runsTable.id, runId))
             .run();
         }
-
         this.emitRunEvent(
           runId,
           "artifact_published",
           {
-            artifactId: row.id,
-            kind: row.kind,
-            title: row.title,
-            mimeType: row.mimeType,
-            isBinary: row.isBinary,
+            artifactId: artifact.id,
+            kind,
+            title: artifact.title,
+            mimeType: artifact.mimeType,
+            isBinary: artifact.isBinary,
             agentId: agent.id,
+            turnId: turn.id,
           },
           sessionId,
         );
-        return row;
+        return artifact;
       },
-      listArtifacts: (kind) => this.deps.artifacts.listForRun(runId, kind),
+      updateArtifact: (args) => {
+        assertRunOpen();
+        const artifact = this.deps.artifacts.get(args.artifactId);
+        if (!artifact || artifact.runId !== runId)
+          throw new Error("Artifact not found in this Run.");
+        const declaration = config.factory.artifacts[artifact.kind];
+        if (declaration && !declaration.updatable)
+          throw new Error(`Artifact kind "${artifact.kind}" does not allow updates.`);
+        this.validateArtifactMetadata(config, artifact.kind, {
+          ...(args.mergeMetadata === false ? {} : artifactMetadata(artifact)),
+          ...args.metadata,
+        });
+        const updated = this.deps.artifacts.update({
+          ...args,
+          runId,
+          sessionId,
+          agentId: agent.id,
+        });
+        createdArtifactIds.add(updated.id);
+        this.emitRunEvent(
+          runId,
+          "artifact_updated",
+          { artifactId: updated.id, version: updated.version, turnId: turn.id },
+          sessionId,
+        );
+        return updated;
+      },
+      listArtifacts: (kind) =>
+        this.deps.artifacts
+          .listForRun(runId)
+          .filter(
+            (artifact) =>
+              !kind ||
+              normalizeArtifactKind(artifact.kind, artifact.mimeType) ===
+                normalizeArtifactKind(kind),
+          ),
       readArtifact: (artifactId) => {
-        const art = this.deps.artifacts.get(artifactId);
-        if (!art || art.runId !== runId) {
-          throw new Error(`Artifact "${artifactId}" not found in Run "${runId}".`);
-        }
-        return { artifact: art, content: this.deps.artifacts.readTextContent(art) };
+        const artifact = this.deps.artifacts.get(artifactId);
+        if (!artifact || artifact.runId !== runId)
+          throw new Error("Artifact not found in this Run.");
+        return { artifact, content: this.deps.artifacts.readTextContent(artifact) };
       },
       startPreview: allowPreview
-        ? async () => {
-            const res = await this.deps.hooks.startPreview({
-              runId,
-              worktreePath,
-              workspace: config.factory.workspace,
-              env: this.deps.credentials.getAllResolved(),
-            });
+        ? async (pin = false) => {
+            assertActive();
+            previewStartedHere = !this.deps.hooks.getPreview(runId);
+            previewPinned = pin;
+            const res = await this.deps.hooks.startPreview(
+              this.hookOptions(runId, worktreePath, config),
+            );
             this.emitRunEvent(runId, "preview_started", res, sessionId);
             return res;
           }
         : undefined,
       stopPreview: allowPreview
         ? async () => {
+            assertRunOpen();
             const stopped = this.deps.hooks.stopPreview(runId);
             this.emitRunEvent(runId, "preview_stopped", { stopped }, sessionId);
             return stopped;
           }
         : undefined,
-      selectPlaybook:
-        role === "orchestrator"
-          ? async (args) => {
-              const found = config.playbooks[args.playbookId];
-              if (!found) {
-                return {
-                  selected: false,
-                  playbookId: args.playbookId,
-                  reason: `Unknown Playbook "${args.playbookId}". Available: ${Object.keys(config.playbooks).join(", ") || "(none)"}`,
-                };
-              }
-              this.deps.animusDb.db
-                .update(runsTable)
-                .set({ selectedPlaybook: found.id })
-                .where(eq(runsTable.id, runId))
-                .run();
-              this.emitRunEvent(
-                runId,
-                "playbook_selected",
-                {
-                  playbookId: found.id,
-                  playbookName: found.name,
-                  reason: args.reason ?? null,
-                },
-                sessionId,
-              );
-              return { selected: true, playbookId: found.id, reason: args.reason };
-            }
-          : undefined,
-      delegateAgent:
-        role === "orchestrator"
-          ? async (args: DelegateAgentArgs): Promise<DelegateAgentOutcome> => {
-              return await this.handleDelegation({
-                factory,
-                config,
-                runId,
-                worktreePath,
-                parentSessionId: sessionId,
-                args,
-                control,
-              });
-            }
-          : undefined,
-      requestApproval:
-        role === "orchestrator"
-          ? async (args) => {
-              return await this.waitForOperatorGate({
-                factory,
-                config,
-                runId,
-                sessionId,
-                type: "approval_gate",
-                title: args.title,
-                prompt: args.summary,
-                context: { artifactIds: args.artifactIds ?? [] },
-              });
-            }
-          : undefined,
-      escalateToOperator:
-        role === "orchestrator" || agent.can_escalate
-          ? async (args) => {
-              const category = args.category ?? "other";
-              const titlePrefix =
-                category === "business_clarification"
-                  ? "Business Clarification"
-                  : `${agent.name} Escalation`;
-              const optionsLines =
-                args.options && args.options.length > 0
-                  ? `\nOptions:\n${args.options.map((opt, idx) => `  ${idx + 1}. ${opt}${args.recommended === opt ? " (Recommended)" : ""}`).join("\n")}`
-                  : "";
-              const res = await this.waitForOperatorGate({
-                factory,
-                config,
-                runId,
-                sessionId,
-                type: "escalation",
-                title: `${titlePrefix} (${agent.id})`,
-                prompt: `${args.question}${optionsLines}`,
-                context: {
-                  agentId: agent.id,
-                  category,
-                  context: args.context ?? "",
-                  options: args.options ?? [],
-                  recommended: args.recommended ?? null,
-                  artifactIds: args.artifactIds ?? [],
-                },
-              });
-              return { response: res.response ?? (res.approved ? "Approved." : "Rejected.") };
-            }
-          : undefined,
-      mergePr:
-        role === "orchestrator"
-          ? async (args) => {
-              return await this.evaluateAndMergePr({
-                config,
-                runId,
-                sessionId,
-                worktreePath,
-                prUrl: args.prUrl,
-                confidence: args.confidence,
-                rationale: args.rationale,
-                method: args.method,
-              });
-            }
-          : undefined,
-      finishRun:
-        role === "orchestrator"
-          ? async (args) => {
-              if (args.status === "completed") {
-                const check = this.checkCompletionGuardrails(config, runId, worktreePath);
-                if (!check.ok) {
-                  completionBlocker = check.reason;
-                  this.emitRunEvent(
-                    runId,
-                    "guardrail_blocked_finish",
-                    { reason: check.reason },
-                    sessionId,
-                  );
-                  return { accepted: false, reason: check.reason };
-                }
-              }
-              control.finishOutcome = {
-                status: args.status,
-                summary: args.summary,
-                prUrl: args.prUrl,
+      selectPlaybook: orchestrator
+        ? async ({ playbookId, reason }) => {
+            assertRunOpen();
+            const found = config.playbooks[playbookId];
+            if (!found)
+              return { selected: false, playbookId, reason: `Unknown Playbook "${playbookId}".` };
+            this.deps.animusDb.db
+              .update(runsTable)
+              .set({ selectedPlaybook: found.id })
+              .where(eq(runsTable.id, runId))
+              .run();
+            this.emitRunEvent(
+              runId,
+              "playbook_selected",
+              { playbookId, playbookName: found.name, reason },
+              sessionId,
+            );
+            return { selected: true, playbookId, reason };
+          }
+        : undefined,
+      spawnAgent: orchestrator
+        ? (args) => {
+            assertRunOpen();
+            const started = this.spawnAgent(params, args, sessionId, {
+              trigger: "delegation",
+              notify: true,
+              gate: pauseForHuman,
+            });
+            if (!("turn" in started)) return started;
+            return {
+              sessionId: started.turn.sessionId,
+              turnId: started.turn.id,
+              agentId: started.turn.agentId,
+              status: "running",
+            };
+          }
+        : undefined,
+      delegateAgent: orchestrator
+        ? async (args) => {
+            assertRunOpen();
+            const started = this.spawnAgent(
+              params,
+              {
+                ...args,
+                contextMode: args.resumeSession === false ? "fresh" : undefined,
+              },
+              sessionId,
+              { trigger: "delegation", notify: false, gate: pauseForHuman },
+            );
+            if (!("turn" in started)) return started;
+            const timedOut = await this.waitForLegacyDelegation(started, signal);
+            if (!timedOut) {
+              const result = await started.done;
+              if (result.errorMessage) throw new Error(result.errorMessage);
+              return {
+                sessionId: started.turn.sessionId,
+                agentId: args.agentId,
+                outputText: result.outputText,
+                createdArtifacts: result.createdArtifactIds.flatMap(
+                  (id) => this.deps.artifacts.get(id) ?? [],
+                ),
               };
-              return { accepted: true };
+            }
+            void started.done.then((result) =>
+              (() => {
+                this.enqueueSpecialistWake(started.turn, result, config.factory.orchestrator_agent);
+                this.scheduleCohortWake(runId);
+              })(),
+            );
+            return {
+              sessionId: started.turn.sessionId,
+              turnId: started.turn.id,
+              agentId: args.agentId,
+              status: "running",
+            };
+          }
+        : undefined,
+      waitAgents: orchestrator
+        ? async ({ agentIds, timeoutSeconds }) => {
+            assertActive();
+            const targets =
+              agentIds?.filter((id) => id !== agent.id) ??
+              Object.keys(config.agents).filter((id) => id !== agent.id);
+            const result = await this.sessions.wait(runId, targets, timeoutSeconds, signal);
+            if (signal.aborted) {
+              return { noop: false, agents: this.sessions.list(runId, targets) };
+            }
+            if (result.noop) {
+              this.emptyWaits.set(turn.id, (this.emptyWaits.get(turn.id) ?? 0) + 1);
+            } else {
+              this.emptyWaits.delete(turn.id);
+            }
+            const handled = this.sessions
+              .pending(runId)
+              .filter(
+                (item) =>
+                  item.kind === "child_settled" &&
+                  targets.includes((JSON.parse(item.payloadJson) as { agentId: string }).agentId),
+              );
+            if (!signal.aborted) this.sessions.markWakes(handled, "processed");
+            const nudge = (this.emptyWaits.get(turn.id) ?? 0) >= 2;
+            if (nudge && !pauseTimer) {
+              pauseTimer = setTimeout(execution.abort, 150);
+              this.emitRunEvent(runId, "guardrail_idle_wait", { turnId: turn.id }, sessionId);
+            }
+            return {
+              ...result,
+              ...(nudge
+                ? { instruction: "No specialist is active. Start one, settle, or end this Turn." }
+                : {}),
+            };
+          }
+        : undefined,
+      stopAgent: orchestrator
+        ? (agentId) => ({ stopped: agentId !== agent.id && this.sessions.stop(runId, agentId) })
+        : undefined,
+      listAgents: orchestrator ? () => this.sessions.list(runId) : undefined,
+      requestApproval: orchestrator
+        ? async (args) =>
+            pauseForHuman("approval_gate", args.title, args.summary, {
+              artifactIds: args.artifactIds ?? [],
+            })
+        : undefined,
+      escalateToOperator: orchestrator
+        ? async (args) => {
+            const category = args.category ?? "other";
+            const title =
+              category === "business_clarification"
+                ? "Business Clarification"
+                : "Orchestrator Escalation";
+            return pauseForHuman("escalation", title, args.question, {
+              agentId: agent.id,
+              category,
+              context: args.context,
+              options: args.options ?? [],
+              recommended: args.recommended,
+              artifactIds: args.artifactIds ?? [],
+            });
+          }
+        : undefined,
+      mergePr: orchestrator
+        ? async (args) => {
+            assertRunOpen();
+            if (this.deps.worktrees.isWriteLocked(worktreePath)) {
+              return { merged: false, reason: "A writer is active in this Run Workspace." };
+            }
+            return this.deps.worktrees.withWriteLock(worktreePath, "merge", () =>
+              this.evaluateAndMergePr({ ...args, config, runId, sessionId, worktreePath }),
+            );
+          }
+        : undefined,
+      publishPr: orchestrator
+        ? async (mode) => {
+            assertRunOpen();
+            if (mode === "ready") return this.triggerDelivery(runId, "promote_ready");
+            return this.delivery.publishOrSyncPr(this.getRunContext(runId), mode);
+          }
+        : undefined,
+      uploadEvidence: orchestrator
+        ? async () => {
+            assertRunOpen();
+            return this.triggerDelivery(runId, "upload_evidence");
+          }
+        : undefined,
+      submitReview:
+        !orchestrator &&
+        (agent.permissions.allow_pr_review ?? agent.permission_profile === "read_only")
+          ? async (review) => {
+              assertRunOpen();
+              // Record the commit the reviewer inspected so a stale review cannot be
+              // attached to code the reviewer never read.
+              const reviewedCommit = await this.delivery.currentCommit(worktreePath);
+              return callbacks.publishArtifact({
+                kind: "review",
+                title: "PR review",
+                content: review.summary,
+                metadata: { ...review, reviewed_commit: reviewedCommit },
+              });
             }
           : undefined,
+      attachScreencapture: allowPreview
+        ? ({ title, filePath, metadata }) => {
+            const mimeType = inferMimeType(filePath);
+            if (!/^(image|video)\//.test(mimeType) || mimeType === "image/svg+xml") {
+              throw new Error("A screencapture must be a raster image or video.");
+            }
+            return callbacks.publishArtifact({
+              kind: "screencapture",
+              title,
+              filePath,
+              mimeType,
+              metadata,
+            });
+          }
+        : undefined,
+      getWorkspaceDiff: !orchestrator ? () => this.getRunDiff(runId) : undefined,
+      finishRun: orchestrator ? settle : undefined,
     };
 
     const mcpToken = this.deps.mcpRegistry.register(callbacks);
     const permissionEvaluator = new PermissionEvaluator({
       profile: agent.permission_profile,
-      overrides: agent.permissions,
+      overrides: scopedAgent.permissions,
       worktreePath,
       artifactCaptureDir,
-      // Always block raw shell `gh pr merge` / direct default-branch push; autonomous HOTL merges MUST go through the audited `merge_pr` MCP tool.
-      requireHumanMerge: true,
+      allowedReadDirs: [isolatedHomeDir, profileDir],
+      strictOrchestratorMode: orchestrator,
     });
-
+    const bridge = this.deps.getMcpBridgeSpawn();
+    const httpUrl = `${this.deps.getDaemonBaseUrl()}/mcp/v1/${mcpToken}`;
+    let outputText = "";
+    let stopReason = "cancelled";
+    let errorMessage: string | undefined;
     try {
-      const bridge = this.deps.getMcpBridgeSpawn();
-      const httpUrl = `${this.deps.getDaemonBaseUrl()}/mcp/v1/${mcpToken}`;
-
-      const acpRes = await runAcpPrompt({
+      const result = await runAcpPrompt({
         registry: this.deps.runtimeRegistry,
         harnessId: agent.harness,
         model: agent.model,
         thinkingLevel: agent.thinking_level,
         harnessOptions: agent.harness_options,
         cwd: worktreePath,
-        profileDir: join(this.deps.paths.homeDir, "profiles", agent.harness),
-        isolatedHomeDir: join(this.deps.paths.homeDir, "isolated", runId, sessionId),
-        inheritHostMcps: agent.inherit_host_mcps,
+        profileDir,
+        isolatedHomeDir,
+        inheritHostMcps: !orchestrator && agent.inherit_host_mcps,
         env: {
           ...this.deps.credentials.getAllResolved(),
           ANIMUS_RUN_ID: runId,
@@ -1749,306 +2672,378 @@ export class RunEngine {
           stdioBridgeCommand: bridge.command,
           stdioBridgeArgs: [...bridge.args, "--url", httpUrl],
         },
-        extraMcps: extensions.mcps,
+        extraMcps: orchestrator ? [] : extensions.mcps,
         promptText: fullPrompt,
-        resumeAcpSessionId,
+        portableContext,
+        resumeAcpSessionId: session.acpSessionId ?? undefined,
+        onSessionReady: (acpSessionId) =>
+          this.deps.animusDb.db
+            .update(agentSessionsTable)
+            .set({ acpSessionId })
+            .where(eq(agentSessionsTable.id, sessionId))
+            .run(),
         permissionEvaluator,
-        onPermissionAsk: async (askParams) => {
-          return await this.waitForOperatorGate({
-            factory,
-            config,
-            runId,
-            sessionId,
-            type: "permission_ask",
-            title: `Permission requested by ${agent.id}: ${askParams.toolTitle}`,
-            prompt: askParams.reason,
-            context: askParams.rawInput ?? {},
-          });
+        onPermissionAsk: async ({ toolTitle, toolKind, reason, locations, rawInput }) => {
+          if (signal.aborted || pausedForHuman) return { approved: false };
+          const request = JSON.stringify({ toolKind, locations, rawInput });
+          if (this.consumePermissionGrant(runId, sessionId, toolTitle, request))
+            return { approved: true };
+          pauseForHuman(
+            "permission_ask",
+            `Permission requested by ${agent.id}: ${toolTitle}`,
+            reason,
+            {
+              agentId: agent.id,
+              toolTitle,
+              request,
+              task: params.prompt,
+            },
+          );
+          return { approved: false };
         },
-        onEvent: (ev) => {
+        onEvent: (event) => {
           if (
-            ev.type === "permission" &&
-            ev.data["decision"] === "deny" &&
-            typeof ev.data["reason"] === "string"
+            event.type === "permission" &&
+            event.data["decision"] === "deny" &&
+            typeof event.data["reason"] === "string"
           ) {
-            permissionDenialReason = ev.data["reason"];
+            permissionDenial = event.data["reason"];
           }
-          this.emitRunEvent(runId, ev.type, { agentId: agent.id, ...ev.data }, sessionId);
+          if (event.type === "tool_call" || event.type === "tool_update") {
+            const id = event.data["toolCallId"];
+            if (typeof id === "string") {
+              execution.recordTool(
+                id,
+                String(event.data["title"] ?? ""),
+                String(event.data["status"] ?? ""),
+              );
+            }
+          }
+          if (event.type === "text_delta" && typeof event.data["text"] === "string")
+            outputText += event.data["text"];
+          this.emitRunEvent(
+            runId,
+            event.type,
+            { agentId: agent.id, turnId: turn.id, ...event.data },
+            sessionId,
+          );
         },
-        onUsageUpdate: (liveUsage) => {
-          const runBefore = this.getRun(runId);
-          if (!runBefore) return;
+        onUsageUpdate: (usage) => {
+          execution.updateUsage(usage);
+          const current = this.requireRun(runId);
+          const projected = this.sessions.projectedUsage(runId);
           const guardrails = config.factory.guardrails;
-          const projectedTokens = runBefore.totalTokens + liveUsage.totalTokens;
-          const projectedCost = runBefore.estimatedCostUsd + liveUsage.costUsd;
-
-          if (guardrails.max_tokens && projectedTokens > guardrails.max_tokens) {
-            const reason = `Guardrail budget cutoff: max_tokens (${guardrails.max_tokens}) exceeded mid-session (projected ${projectedTokens}).`;
-            control.budgetExceededReason = reason;
+          if (
+            guardrails.max_tokens &&
+            current.totalTokens + projected.tokens > guardrails.max_tokens
+          ) {
+            budgetExceeded = `Guardrail budget cutoff: max_tokens (${guardrails.max_tokens}) exceeded.`;
+          } else if (current.estimatedCostUsd + projected.cost > guardrails.max_budget_usd) {
+            budgetExceeded = `Guardrail budget cutoff: max_budget_usd ($${guardrails.max_budget_usd}) exceeded.`;
+          }
+          if (budgetExceeded) {
             this.emitRunEvent(
               runId,
               "guardrail_budget_cutoff",
-              { metric: "max_tokens", limit: guardrails.max_tokens, actual: projectedTokens },
+              { reason: budgetExceeded, turnId: turn.id },
               sessionId,
             );
-            control.abortController.abort();
-          } else if (projectedCost > guardrails.max_budget_usd) {
-            const reason = `Guardrail budget cutoff: max_budget_usd ($${guardrails.max_budget_usd}) exceeded mid-session (projected $${projectedCost.toFixed(4)}).`;
-            control.budgetExceededReason = reason;
-            this.emitRunEvent(
-              runId,
-              "guardrail_budget_cutoff",
-              { metric: "max_budget_usd", limit: guardrails.max_budget_usd, actual: projectedCost },
-              sessionId,
-            );
-            control.abortController.abort();
+            execution.abort();
           }
         },
-        abortSignal: control.abortController.signal,
+        abortSignal: signal,
       });
-
-      this.deps.animusDb.db
-        .update(agentSessionsTable)
-        .set({
-          acpSessionId: acpRes.acpSessionId,
-          status: "completed",
-          tokensIn: acpRes.tokensIn,
-          tokensOut: acpRes.tokensOut,
-          thoughtTokens: acpRes.thoughtTokens,
-          cachedReadTokens: acpRes.cachedReadTokens,
-          cachedWriteTokens: acpRes.cachedWriteTokens,
-          contextUsedTokens: acpRes.contextUsedTokens,
-          contextWindowSize: acpRes.contextWindowSize,
-          costUsd: acpRes.costUsd,
-          transcriptText: acpRes.outputText,
-          finishedAt: new Date().toISOString(),
-        })
-        .where(eq(agentSessionsTable.id, sessionId))
-        .run();
-
-      const runNow = this.getRun(runId);
-      if (runNow) {
-        this.deps.animusDb.db
-          .update(runsTable)
-          .set({
-            totalTokens: runNow.totalTokens + acpRes.totalTokens,
-            estimatedCostUsd: runNow.estimatedCostUsd + acpRes.costUsd,
-          })
-          .where(eq(runsTable.id, runId))
-          .run();
-      }
-
-      this.emitRunEvent(
-        runId,
-        "session_completed",
-        {
-          sessionId,
-          agentId: agent.id,
-          stopReason: acpRes.stopReason,
-          tokensIn: acpRes.tokensIn,
-          tokensOut: acpRes.tokensOut,
-          thoughtTokens: acpRes.thoughtTokens,
-          contextUsedTokens: acpRes.contextUsedTokens,
-          totalTokens: acpRes.totalTokens,
-          costUsd: acpRes.costUsd,
-          createdArtifactIds,
-        },
-        sessionId,
-      );
-
-      return {
-        sessionId,
-        outputText: acpRes.outputText,
-        createdArtifactIds,
-        stopReason: acpRes.stopReason,
-        permissionDenialReason,
-        completionBlocker,
-      };
+      execution.updateUsage(result);
+      outputText = result.outputText;
+      stopReason = result.stopReason;
     } catch (error) {
-      this.deps.animusDb.db
-        .update(agentSessionsTable)
-        .set({
-          status:
-            control.abortController.signal.aborted && !control.budgetExceededReason
-              ? "cancelled"
-              : "failed",
-          finishedAt: new Date().toISOString(),
-        })
-        .where(eq(agentSessionsTable.id, sessionId))
-        .run();
-      if (control.budgetExceededReason) {
-        throw new Error(control.budgetExceededReason);
-      }
-      throw error;
+      if (!signal.aborted) errorMessage = formatErrorMessage(error);
     } finally {
+      active = false;
+      clearTimeout(pauseTimer);
       this.deps.mcpRegistry.unregister(mcpToken);
+      if (previewStartedHere && !previewPinned && this.deps.hooks.stopPreview(runId)) {
+        this.emitRunEvent(runId, "preview_stopped", { turnId: turn.id }, sessionId);
+      }
     }
+
+    errorMessage = budgetExceeded ?? errorMessage;
+    if (outcome?.status === "failed" && !signal.aborted) errorMessage = outcome.summary;
+    if (
+      orchestrator &&
+      !outcome &&
+      !pausedForHuman &&
+      !signal.aborted &&
+      !errorMessage &&
+      !this.sessions.pending(runId).length &&
+      !this.sessions
+        .list(runId)
+        .some(
+          (entry) => entry.agentId !== agent.id && this.sessions.hasActive(runId, entry.agentId),
+        )
+    ) {
+      const hasRecovery = this.sessions
+        .turns(runId)
+        .some(
+          (prior) =>
+            prior.trigger === "recovery" || prior.prompt.startsWith("# Orchestration recovery"),
+        );
+      if (
+        permissionDenial &&
+        !hasRecovery &&
+        !completionBlocker &&
+        this.requireRun(runId).delegationCount === 0
+      ) {
+        this.sessions.enqueue(runId, agent.id, "operator_followup", {
+          message: `# Orchestration recovery\n${permissionDenial}\nDelegate repository inspection where needed.\n\n${params.prompt}`,
+        });
+        this.emitRunEvent(
+          runId,
+          "orchestrator_recovery_started",
+          { reason: permissionDenial },
+          sessionId,
+        );
+      } else if (
+        completionBlocker ||
+        permissionDenial ||
+        (turn.trigger === "operator" && turn.ordinal === 1)
+      ) {
+        errorMessage =
+          `Orchestrator stopped without an accepted settle_run (finish_run) (${stopReason}). ${completionBlocker ?? permissionDenial ?? ""}`.trim();
+      }
+    }
+    return {
+      outputText,
+      createdArtifactIds: [...createdArtifactIds],
+      errorMessage,
+      settlementSummary:
+        outcome?.status === "settled" && !signal.aborted && !errorMessage
+          ? outcome.summary
+          : undefined,
+    };
   }
 
-  private async handleDelegation(params: {
-    factory: FactoryRow;
-    config: LoadedFactoryConfig;
-    runId: string;
-    worktreePath: string;
-    parentSessionId: string;
-    args: DelegateAgentArgs;
-    control: ActiveRunControl;
-  }): Promise<DelegateAgentOutcome> {
-    const { factory, config, runId, worktreePath, parentSessionId, args, control } = params;
+  private scopedArtifactPath(input: string, worktreePath: string, capture: string): string {
+    const path = realpathSync(resolve(worktreePath, input));
+    const allowed = [worktreePath, capture].some((root) => {
+      const rel = relative(realpathSync(root), path);
+      return rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
+    });
+    if (!allowed)
+      throw new Error("Artifact source must be inside the Run Workspace or capture directory.");
+    return path;
+  }
+
+  private validateArtifactMetadata(
+    config: LoadedFactoryConfig,
+    kind: string,
+    metadata: Record<string, unknown>,
+  ): void {
+    const required = config.factory.artifacts[kind]?.required_metadata ?? [];
+    const missing = required.filter(
+      (key) => !Object.hasOwn(metadata, key) || metadata[key] == null,
+    );
+    if (missing.length)
+      throw new Error(`Artifact "${kind}" requires metadata: ${missing.join(", ")}.`);
+  }
+
+  private spawnAgent(
+    context: RunContext & { worktreePath: string },
+    args: AgentTask,
+    parentSessionId: string | null,
+    options: {
+      trigger: RunTurnRow["trigger"];
+      approved?: boolean;
+      notify: boolean;
+      gate?: (
+        type: ApprovalRow["type"],
+        title: string,
+        prompt: string,
+        details: Record<string, unknown>,
+      ) => HumanGate;
+    },
+  ) {
+    const { run, config, worktreePath } = context;
     const targetAgent = config.agents[args.agentId];
-    if (!targetAgent) {
-      throw new Error(
-        `Agent "${args.agentId}" does not exist in Factory "${factory.name}". Available: ${Object.keys(config.agents).join(", ")}`,
-      );
+    if (!targetAgent || targetAgent.id === config.factory.orchestrator_agent) {
+      throw new Error(`Unknown specialist Agent "${args.agentId}".`);
     }
-
-    const run = this.getRun(runId);
-    if (!run) throw new Error(`Run "${runId}" not found.`);
-
-    // Enforce Hard Runtime Guardrails (deterministic, never relying solely on LLM self-reporting)
+    const current = this.requireRun(run.id);
+    if (current.status !== "open") throw new Error("The Run must be open to start a specialist.");
+    if (this.sessions.hasActive(run.id, targetAgent.id))
+      throw new Error(`${targetAgent.name} already has an active Turn.`);
+    const writer = targetAgent.permission_profile === "workspace_write";
+    if (writer && this.deps.worktrees.isWriteLocked(worktreePath))
+      throw new Error("A writer is active in this Run Workspace.");
     const guardrails = config.factory.guardrails;
-    const priorForTarget = this.deps.animusDb.db
-      .select()
-      .from(agentSessionsTable)
-      .where(
-        and(eq(agentSessionsTable.runId, runId), eq(agentSessionsTable.agentId, targetAgent.id)),
-      )
-      .all();
-
-    // Auto-classify as fix loop when a workspace_write engineer is re-invoked in the same Run
-    const autoDetectedFixLoop =
-      targetAgent.permission_profile === "workspace_write" && priorForTarget.length >= 1;
-    const effectiveIsFixLoop = Boolean(args.isFixLoop || autoDetectedFixLoop);
-
-    const rejectGuardrail = (metric: string, reason: string): never => {
+    const prior = this.sessions.turns(run.id).filter((turn) => turn.agentId === targetAgent.id);
+    const lastTurn = prior.at(-1);
+    const fixLoop =
+      writer &&
+      lastTurn !== undefined &&
+      this.deps.artifacts.listForRun(run.id).some((artifact) => {
+        if (
+          (artifact.updatedAt ?? artifact.createdAt) <= lastTurn.startedAt ||
+          artifact.agentId === targetAgent.id
+        )
+          return false;
+        const metadata = artifactMetadata(artifact);
+        return metadata["passed"] === false || metadata["verdict"] === "request_changes";
+      });
+    const pendingUsage = this.sessions.projectedUsage(run.id);
+    const limits = [
+      {
+        metric: "max_delegations",
+        hit: current.delegationCount >= guardrails.max_delegations,
+        max: guardrails.max_delegations,
+      },
+      {
+        metric: "max_fix_loops",
+        hit: fixLoop && current.fixLoopCount >= guardrails.max_fix_loops,
+        max: guardrails.max_fix_loops,
+      },
+      {
+        metric: "max_invocations_per_agent",
+        hit: prior.length >= (guardrails.max_invocations_per_agent[targetAgent.id] ?? Infinity),
+        max: guardrails.max_invocations_per_agent[targetAgent.id],
+      },
+      {
+        metric: "max_tokens",
+        hit: current.totalTokens + pendingUsage.tokens >= (guardrails.max_tokens ?? Infinity),
+        max: guardrails.max_tokens,
+      },
+      {
+        metric: "max_budget_usd",
+        hit: current.estimatedCostUsd + pendingUsage.cost >= guardrails.max_budget_usd,
+        max: guardrails.max_budget_usd,
+      },
+    ];
+    const exceeded = limits.find((rule) => rule.hit);
+    if (exceeded) {
+      const reason = `Guardrail exceeded: ${exceeded.metric} (${exceeded.max}) reached for "${targetAgent.id}".`;
       this.emitRunEvent(
-        runId,
+        run.id,
         "guardrail_exceeded",
-        { metric, targetAgentId: targetAgent.id, reason },
+        { metric: exceeded.metric, targetAgentId: targetAgent.id, reason },
         parentSessionId,
       );
       throw new Error(reason);
-    };
-
-    if (run.delegationCount >= guardrails.max_delegations) {
-      rejectGuardrail(
-        "max_delegations",
-        `Guardrail exceeded: max_delegations (${guardrails.max_delegations}) reached. Escalate to operator or finish_run.`,
-      );
     }
-    if (effectiveIsFixLoop && run.fixLoopCount >= guardrails.max_fix_loops) {
-      rejectGuardrail(
-        "max_fix_loops",
-        `Guardrail exceeded: max_fix_loops (${guardrails.max_fix_loops}) reached for "${targetAgent.id}". Escalate to operator via escalate_to_operator.`,
-      );
-    }
-    const perAgentCap = guardrails.max_invocations_per_agent[targetAgent.id];
-    if (perAgentCap !== undefined && priorForTarget.length >= perAgentCap) {
-      rejectGuardrail(
-        "max_invocations_per_agent",
-        `Guardrail exceeded: max_invocations_per_agent (${perAgentCap}) reached for "${targetAgent.id}".`,
-      );
-    }
-    if (guardrails.max_tokens && run.totalTokens >= guardrails.max_tokens) {
-      rejectGuardrail(
-        "max_tokens",
-        `Guardrail exceeded: max_tokens (${guardrails.max_tokens}) reached (used ${run.totalTokens}).`,
-      );
-    }
-    if (run.estimatedCostUsd >= guardrails.max_budget_usd) {
-      rejectGuardrail(
-        "max_budget_usd",
-        `Guardrail exceeded: max_budget_usd ($${guardrails.max_budget_usd}) reached (spent $${run.estimatedCostUsd.toFixed(4)}).`,
-      );
-    }
-
-    // Optional per-agent Approval Gate from YAML
-    if (targetAgent.require_approval) {
-      const approval = await this.waitForOperatorGate({
-        factory,
-        config,
-        runId,
-        sessionId: parentSessionId,
-        type: "approval_gate",
-        title: `Approval Gate before delegating to ${targetAgent.name}`,
-        prompt: args.task,
-        context: { targetAgentId: targetAgent.id, artifactIds: args.artifactIds ?? [] },
+    if (targetAgent.require_approval && !options.approved && options.gate) {
+      return options.gate("approval_gate", `Delegate to ${targetAgent.name}`, args.task, {
+        delegate: true,
+        targetAgentId: targetAgent.id,
+        artifactIds: args.artifactIds ?? [],
+        contextMode: args.contextMode,
       });
-      if (!approval.approved) {
-        throw new Error(
-          `Operator rejected delegation to "${targetAgent.id}": ${approval.response ?? "No reason given."}`,
-        );
-      }
     }
-
+    const artifacts = (args.artifactIds ?? []).map((id) => {
+      const artifact = this.deps.artifacts.get(id);
+      if (!artifact || artifact.runId !== run.id)
+        throw new Error(`Artifact "${id}" was not found in this Run.`);
+      return `### ${artifact.title} (${artifact.id})\n${this.deps.artifacts.readTextContent(artifact)}`;
+    });
+    const prompt = [`# Assigned Task\n${args.task}`, ...artifacts].join("\n\n");
+    const started = this.sessions.start({
+      runId: run.id,
+      agent: targetAgent,
+      parentSessionId,
+      prompt,
+      worktreePath,
+      writer,
+      contextMode: args.contextMode,
+      trigger: options.trigger,
+      execute: (execution) =>
+        this.executeAgentSession({
+          ...context,
+          agent: targetAgent,
+          role: "worker",
+          execution,
+          prompt,
+        }),
+      beforeNotify: async (turn, result) => {
+        if (turn.status === "completed")
+          await this.runPlaybookPostHooks(context, targetAgent, result);
+      },
+      onCommitted: options.notify
+        ? (turn, result) =>
+            this.enqueueSpecialistWake(turn, result, config.factory.orchestrator_agent)
+        : undefined,
+    });
     this.deps.animusDb.db
       .update(runsTable)
       .set({
-        delegationCount: run.delegationCount + 1,
-        fixLoopCount: effectiveIsFixLoop ? run.fixLoopCount + 1 : run.fixLoopCount,
+        delegationCount: sql`${runsTable.delegationCount} + 1`,
+        fixLoopCount: sql`${runsTable.fixLoopCount} + ${Number(fixLoop)}`,
       })
-      .where(eq(runsTable.id, runId))
+      .where(eq(runsTable.id, run.id))
       .run();
-
     this.emitRunEvent(
-      runId,
+      run.id,
       "delegation_started",
       {
         targetAgentId: targetAgent.id,
-        isFixLoop: effectiveIsFixLoop,
-        autoDetectedFixLoop,
-        resumeSession: Boolean(args.resumeSession),
+        turnId: started.turn.id,
+        isFixLoop: fixLoop,
         artifactIds: args.artifactIds ?? [],
       },
       parentSessionId,
     );
+    void started.done.then(() => {
+      this.releaseRunSlotIfIdle(run.id);
+      if (options.notify) this.scheduleCohortWake(run.id);
+      else this.kick(run.id);
+    });
+    return started;
+  }
 
-    const artifactBlocks: string[] = [];
-    for (const artId of args.artifactIds ?? []) {
-      const art = this.deps.artifacts.get(artId);
-      if (!art) continue;
-      artifactBlocks.push(
-        `### Artifact ${art.id} (${art.kind} · ${art.title})\n${this.deps.artifacts.readTextContent(art)}`,
-      );
+  private async waitForLegacyDelegation(
+    started: { done: Promise<TurnResult> },
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const interrupted = Promise.withResolvers<boolean>();
+    const interrupt = () => interrupted.resolve(true);
+    const timeout = setTimeout(interrupt, 25_000);
+    signal.addEventListener("abort", interrupt, { once: true });
+    if (signal.aborted) interrupt();
+    try {
+      return await Promise.race([interrupted.promise, started.done.then(() => false)]);
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", interrupt);
     }
+  }
 
-    const workerPrompt = [
-      `# Assigned Task`,
-      args.task,
-      artifactBlocks.length > 0 ? `## Handoff Artifacts\n\n${artifactBlocks.join("\n\n")}` : "",
+  private enqueueSpecialistWake(
+    turn: RunTurnRow,
+    result: TurnResult,
+    orchestratorId: string,
+  ): void {
+    const run = this.getRun(turn.runId);
+    if (!run || this.stopping || run.status === "archived" || run.status === "settled") return;
+    const message = [
+      `${turn.agentId} finished Turn ${turn.ordinal}. ${result.errorMessage ?? result.outputText.slice(0, 3_000)}`,
+      `Artifacts: ${result.createdArtifactIds.join(", ") || "(none)"}`,
+      result.deliveryError ? `Delivery needs attention: ${result.deliveryError}` : "",
     ]
       .filter(Boolean)
-      .join("\n\n");
-
-    const sessionRes = await this.executeAgentSession({
-      factory,
-      config,
-      runId,
-      worktreePath,
-      agent: targetAgent,
-      role: "worker",
-      taskPrompt: workerPrompt,
-      parentSessionId,
-      resumeSession: Boolean(args.resumeSession),
-      control,
+      .join("\n");
+    this.sessions.enqueue(turn.runId, orchestratorId, "child_settled", {
+      agentId: turn.agentId,
+      turnId: turn.id,
+      artifactIds: result.createdArtifactIds,
+      message,
     });
+  }
 
-    const createdArtifacts = sessionRes.createdArtifactIds
-      .map((id) => this.deps.artifacts.get(id))
-      .filter((a): a is NonNullable<typeof a> => Boolean(a))
-      .map((a) => ({
-        id: a.id,
-        kind: a.kind,
-        title: a.title,
-        isBinary: a.isBinary,
-      }));
-
-    return {
-      sessionId: sessionRes.sessionId,
-      agentId: targetAgent.id,
-      outputText: sessionRes.outputText,
-      createdArtifacts,
-    };
+  private scheduleCohortWake(runId: string): void {
+    if (this.stopping || this.cohortTimers.has(runId)) return;
+    const timer = setTimeout(() => {
+      this.cohortTimers.delete(runId);
+      this.kick(runId);
+    }, 40);
+    timer.unref();
+    this.cohortTimers.set(runId, timer);
   }
 
   private checkCompletionGuardrails(
@@ -2062,15 +3057,20 @@ export class RunEngine {
     const changedFiles = this.deps.worktrees.listChangedFiles(
       worktreePath,
       config.factory.default_branch,
+      this.getRun(runId)?.baseCommit,
     );
-    const existingKinds = new Set(this.deps.artifacts.listForRun(runId).map((a) => a.kind));
+    const artifacts = this.deps.artifacts.listForRun(runId);
+    const existingKinds = new Set(artifacts.map((a) => normalizeArtifactKind(a.kind, a.mimeType)));
 
     for (const rule of rules) {
       const matched = changedFiles.some((file) =>
         rule.match_paths.some((pat) => globMatchesPath(file, pat)),
       );
       if (!matched) continue;
-      const missing = rule.require_artifacts.filter((kind) => !existingKinds.has(kind));
+      const missing = [
+        ...rule.require_artifacts.filter((kind) => !existingKinds.has(normalizeArtifactKind(kind))),
+        ...missingArtifactAssertions(rule.verification_rules, artifacts, changedFiles),
+      ];
       if (missing.length > 0) {
         return {
           ok: false,
@@ -2136,16 +3136,21 @@ export class RunEngine {
       );
     }
 
-    if (!targetPrUrl && !policy.merge_command) {
-      return rejectMerge(
-        "No pull request URL is known for this Run. Publish a `pr_ref` Artifact with metadata.pr_url or pass `pr_url`.",
-      );
+    if (
+      !policy.merge_command &&
+      (!run.prNumber ||
+        !targetPrUrl ||
+        targetPrUrl !== run.prUrl ||
+        parseGitHubPrUrl(targetPrUrl)?.number !== run.prNumber)
+    ) {
+      return rejectMerge("Publish a verified pull request for this Run using `publish_pr`.");
     }
 
     // Always enforce never_auto_merge_paths even in `always_auto` mode
     const changedFiles = this.deps.worktrees.listChangedFiles(
       worktreePath,
       config.factory.default_branch,
+      run.baseCommit,
     );
     if (policy.never_auto_merge_paths.length > 0) {
       const sensitiveHits = changedFiles.filter((file) =>
@@ -2160,65 +3165,28 @@ export class RunEngine {
 
     if (policy.mode === "auto_when_verified") {
       const artifacts = this.deps.artifacts.listForRun(runId);
-      const existingKinds = new Set(artifacts.map((a) => a.kind));
-      const missingArtifacts = policy.require_artifacts.filter((kind) => !existingKinds.has(kind));
+      const existingKinds = new Set(
+        artifacts.map((a) => normalizeArtifactKind(a.kind, a.mimeType)),
+      );
+      const missingArtifacts = policy.require_artifacts.filter(
+        (kind) => !existingKinds.has(normalizeArtifactKind(kind)),
+      );
       if (missingArtifacts.length > 0) {
         return rejectMerge(
           `Auto-merge blocked: missing required verification Artifact(s): ${missingArtifacts.join(", ")}.`,
         );
       }
 
-      const parseMeta = (json: string): Record<string, unknown> => {
-        try {
-          return JSON.parse(json) as Record<string, unknown>;
-        } catch {
-          return {};
-        }
-      };
-
-      const latestQa = [...artifacts].reverse().find((a) => a.kind === "qa_report");
-      const latestReview = [...artifacts].reverse().find((a) => a.kind === "review_handoff");
-
-      if (policy.require_qa_pass) {
-        if (!latestQa) {
-          return rejectMerge("Auto-merge blocked: no `qa_report` Artifact found.");
-        }
-        const qaMeta = parseMeta(latestQa.metadataJson);
-        if (qaMeta["passed"] !== true) {
-          return rejectMerge(
-            `Auto-merge blocked: latest qa_report (${latestQa.id}) does not have metadata.passed === true.`,
-          );
-        }
-        if (
-          typeof qaMeta["confidence"] === "number" &&
-          qaMeta["confidence"] < policy.min_confidence
-        ) {
-          return rejectMerge(
-            `Auto-merge blocked: QA confidence (${qaMeta["confidence"]}) is below min_confidence (${policy.min_confidence}).`,
-          );
-        }
-      }
-
-      if (policy.require_review_approved) {
-        if (!latestReview) {
-          return rejectMerge("Auto-merge blocked: no `review_handoff` Artifact found.");
-        }
-        const revMeta = parseMeta(latestReview.metadataJson);
-        const verdict =
-          typeof revMeta["verdict"] === "string" ? revMeta["verdict"].toLowerCase() : "";
-        if (verdict !== "approve" && verdict !== "approved") {
-          return rejectMerge(
-            `Auto-merge blocked: latest review_handoff (${latestReview.id}) does not have metadata.verdict === "approve" (got "${verdict || "unset"}").`,
-          );
-        }
-        if (
-          typeof revMeta["confidence"] === "number" &&
-          revMeta["confidence"] < policy.min_confidence
-        ) {
-          return rejectMerge(
-            `Auto-merge blocked: Reviewer confidence (${revMeta["confidence"]}) is below min_confidence (${policy.min_confidence}).`,
-          );
-        }
+      const missingVerification = missingArtifactAssertions(
+        policy.verification_rules,
+        artifacts,
+        changedFiles,
+        policy.min_confidence,
+      );
+      if (missingVerification.length) {
+        return rejectMerge(
+          `Auto-merge blocked: latest verification Artifact(s) did not satisfy policy: ${missingVerification.join(", ")}.`,
+        );
       }
 
       if (confidence < policy.min_confidence) {
@@ -2261,19 +3229,11 @@ export class RunEngine {
       mergeEnv["GH_TOKEN"] = ghToken;
     }
 
-    const proc = policy.merge_command
-      ? Bun.spawnSync(["sh", "-c", policy.merge_command], {
-          cwd: worktreePath,
-          env: mergeEnv,
-          stdout: "pipe",
-          stderr: "pipe",
-        })
-      : Bun.spawnSync(["gh", "pr", "merge", targetPrUrl!, `--${method}`], {
-          cwd: worktreePath,
-          env: mergeEnv,
-          stdout: "pipe",
-          stderr: "pipe",
-        });
+    const argv = policy.merge_command
+      ? ["sh", "-c", policy.merge_command]
+      : ["gh", "pr", "merge", targetPrUrl!, `--${method}`];
+    const command = this.deps.deliveryCommand ?? runDeliveryCommand;
+    const proc = await command(argv, worktreePath, mergeEnv);
 
     const stdout = proc.stdout.toString().trim();
     const stderr = proc.stderr.toString().trim();
@@ -2294,6 +3254,7 @@ export class RunEngine {
       .set({
         prUrl: targetPrUrl ?? run.prUrl,
         mergedAt: now,
+        prState: "merged",
         mergeConfidence: confidence,
         mergeStrategy: `${policy.mode}:${method}`,
       })
@@ -2322,41 +3283,40 @@ export class RunEngine {
     };
   }
 
-  private async waitForOperatorGate(params: {
+  private createOperatorGate(params: {
     factory: FactoryRow;
     config: LoadedFactoryConfig;
     runId: string;
-    sessionId: string;
-    type: "approval_gate" | "escalation" | "permission_ask";
+    sessionId: string | null;
+    type: ApprovalRow["type"];
     title: string;
     prompt: string;
     context: Record<string, unknown>;
-  }): Promise<{ approved: boolean; response?: string }> {
-    const approvalId = `apr_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+  }): HumanGate {
+    const approvalId = newId("apr");
     const now = new Date().toISOString();
-    const runStatus = params.type === "escalation" ? "awaiting_input" : "awaiting_approval";
-
-    this.deps.animusDb.db
-      .insert(approvalsTable)
-      .values({
-        id: approvalId,
-        runId: params.runId,
-        sessionId: params.sessionId,
-        type: params.type,
-        title: params.title,
-        prompt: params.prompt,
-        contextJson: JSON.stringify(params.context),
-        status: "pending",
-        createdAt: now,
+    const { db } = this.deps.animusDb;
+    this.deps.animusDb.sqlite
+      .transaction(() => {
+        db.insert(approvalsTable)
+          .values({
+            id: approvalId,
+            runId: params.runId,
+            sessionId: params.sessionId,
+            type: params.type,
+            title: params.title,
+            prompt: params.prompt,
+            contextJson: JSON.stringify(params.context),
+            status: "pending",
+            createdAt: now,
+          })
+          .run();
+        db.update(runsTable)
+          .set({ status: "waiting_human", lastActivityAt: now })
+          .where(eq(runsTable.id, params.runId))
+          .run();
       })
-      .run();
-
-    this.deps.animusDb.db
-      .update(runsTable)
-      .set({ status: runStatus })
-      .where(eq(runsTable.id, params.runId))
-      .run();
-
+      .immediate();
     this.emitRunEvent(
       params.runId,
       params.type === "escalation" ? "escalation_requested" : "approval_requested",
@@ -2368,36 +3328,71 @@ export class RunEngine {
       },
       params.sessionId,
     );
-
     const run = this.getRun(params.runId);
-    const ghRef = parseGitHubExternalRef(run?.externalRef ?? null);
-    const shouldCommentGh =
-      ghRef &&
+    const reference = parseGitHubExternalRef(run?.externalRef ?? null);
+    const comment =
+      reference &&
       params.config.factory.triggers.some(
-        (t) => t.type === "github_poll" && t.id === run?.triggerId && t.comment_on_escalation,
+        (trigger) =>
+          trigger.type === "github_poll" &&
+          trigger.id === run?.triggerId &&
+          trigger.comment_on_escalation,
       );
+    void this.deps.notifier
+      .notify({
+        title: `Animus (${params.factory.name}): ${params.title}`,
+        body: `${params.prompt}
+Run ID: ${params.runId}`,
+        github:
+          comment && reference
+            ? { ...reference, token: this.deps.credentials.resolveGitHubToken() }
+            : undefined,
+      })
+      .catch((error) =>
+        this.emitRunEvent(params.runId, "notification_failed", {
+          error: formatErrorMessage(error),
+        }),
+      );
+    return { pausedForHuman: true, approvalId };
+  }
 
-    await this.deps.notifier.notify({
-      title: `Animus (${params.factory.name}): ${params.title}`,
-      body: `${params.prompt}\nRun ID: ${params.runId}`,
-      github:
-        shouldCommentGh && ghRef
-          ? {
-              repo: ghRef.repo,
-              issueNumber: ghRef.issueNumber,
-              token: this.deps.credentials.resolveGitHubToken(),
-            }
-          : undefined,
+  private consumePermissionGrant(
+    runId: string,
+    sessionId: string,
+    toolTitle: string,
+    request: string,
+  ): boolean {
+    const { db } = this.deps.animusDb;
+    const grants = db
+      .select()
+      .from(approvalsTable)
+      .where(
+        and(
+          eq(approvalsTable.runId, runId),
+          eq(approvalsTable.sessionId, sessionId),
+          eq(approvalsTable.type, "permission_ask"),
+          eq(approvalsTable.status, "approved"),
+        ),
+      )
+      .orderBy(desc(approvalsTable.resolvedAt))
+      .all();
+    const grant = grants.find((row) => {
+      const details = JSON.parse(row.contextJson) as Record<string, unknown>;
+      return (
+        !details["used"] && details["toolTitle"] === toolTitle && details["request"] === request
+      );
     });
-
-    return await new Promise<{ approved: boolean; response?: string }>(
-      (resolveGate, rejectGate) => {
-        this.pendingLatches.set(params.runId, {
-          approvalId,
-          resolve: resolveGate,
-          reject: rejectGate,
-        });
-      },
+    if (!grant) return false;
+    return (
+      db
+        .update(approvalsTable)
+        .set({
+          contextJson: JSON.stringify({ ...JSON.parse(grant.contextJson), used: true }),
+        })
+        .where(
+          and(eq(approvalsTable.id, grant.id), eq(approvalsTable.contextJson, grant.contextJson)),
+        )
+        .run().changes === 1
     );
   }
 }

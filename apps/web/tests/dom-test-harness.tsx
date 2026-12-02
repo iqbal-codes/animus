@@ -25,6 +25,8 @@ class MockResizeObserver {
 const DOM_KEYS = [
   "window",
   "document",
+  "location",
+  "CSS",
   "Document",
   "ShadowRoot",
   "HTMLElement",
@@ -80,6 +82,8 @@ export function ensureDomGlobals(): HappyWindow {
   Object.assign(globalThis, {
     window: win,
     document: win.document,
+    location: win.location,
+    CSS: win.CSS,
     Document: win.Document,
     ShadowRoot: win.ShadowRoot,
     HTMLElement: win.HTMLElement,

@@ -163,7 +163,7 @@ triggers:
 
       const hotlDone = await waitFor(async () => {
         const detail = await client.getRun(hotlRun.id);
-        return detail.run.status === "completed" ? detail : null;
+        return detail.run.status === "settled" ? detail : null;
       });
 
       // Orchestrator dynamically selected `bugfix` via `select_playbook`
@@ -209,7 +209,7 @@ triggers:
       );
       const billingDone = await waitFor(async () => {
         const detail = await client.getRun(billingRun.id);
-        return detail.run.status === "completed" ? detail : null;
+        return detail.run.status === "settled" ? detail : null;
       });
       const summary2 = JSON.parse(billingDone.run.summary ?? "{}") as {
         sensitiveBlocked: boolean;
@@ -226,13 +226,16 @@ triggers:
       });
       const awaitingClarification = await waitFor(async () => {
         const detail = await client.getRun(clarifyRun.id);
-        return detail.run.status === "awaiting_input" ? detail : null;
+        return detail.run.status === "waiting_human" &&
+          detail.pendingApprovals[0]?.type === "escalation"
+          ? detail
+          : null;
       });
       expect(awaitingClarification.run.selectedPlaybook).toBe("feature");
       expect(awaitingClarification.run.delegationCount).toBe(1); // Paused early during PM triage!
       const esc = awaitingClarification.pendingApprovals[0]!;
       expect(esc.title).toContain("Business Clarification");
-      expect(esc.prompt).toContain("Before tax (Recommended)");
+      expect(esc.prompt).toContain("before or after tax");
       const escCtx = JSON.parse(esc.contextJson) as {
         category: string;
         options: string[];
@@ -240,14 +243,14 @@ triggers:
         agentId: string;
       };
       expect(escCtx.category).toBe("business_clarification");
-      expect(escCtx.agentId).toBe("pm");
+      expect(escCtx.agentId).toBe("orchestrator");
       expect(escCtx.options).toEqual(["Before tax", "After tax"]);
       expect(escCtx.recommended).toBe("Before tax");
 
       await client.replyToRun(clarifyRun.id, "Before tax");
       const clarifyDone = await waitFor(async () => {
         const detail = await client.getRun(clarifyRun.id);
-        return detail.run.status === "completed" ? detail : null;
+        return detail.run.status === "settled" ? detail : null;
       });
       const ticketArt = clarifyDone.artifacts.find((a) => a.kind === "ticket")!;
       const ticketText = await (

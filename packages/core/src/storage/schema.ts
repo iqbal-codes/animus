@@ -17,11 +17,25 @@ export const runsTable = sqliteTable("runs", {
   triggerType: text("trigger_type").notNull(), // manual | github_poll | cron | webhook | retrospective
   externalRef: text("external_ref"),
   prompt: text("prompt").notNull(),
-  status: text("status").notNull(), // queued | running | awaiting_approval | awaiting_input | interrupted | completed | failed | cancelled
+  status: text("status").notNull(), // open | waiting_human | settled | archived
   selectedPlaybook: text("selected_playbook"),
   worktreePath: text("worktree_path"),
   branchName: text("branch_name"),
   prUrl: text("pr_url"),
+  prNumber: integer("pr_number"),
+  prState: text("pr_state", { enum: ["draft", "open", "closed", "merged"] }),
+  prChecksJson: text("pr_checks_json").notNull().default("[]"),
+  envState: text("env_state", { enum: ["warm", "sleeping", "torn_down"] })
+    .notNull()
+    .default("warm"),
+  baseCommit: text("base_commit"),
+  settlementDisposition: text("settlement_disposition", {
+    enum: ["verified", "pr_merged", "pr_closed"],
+  }),
+  lastActivityAt: text("last_activity_at"),
+  settledAt: text("settled_at"),
+  archivedAt: text("archived_at"),
+  needsAttentionReason: text("needs_attention_reason"),
   mergedAt: text("merged_at"),
   mergeConfidence: real("merge_confidence"),
   mergeStrategy: text("merge_strategy"),
@@ -45,6 +59,13 @@ export const agentSessionsTable = sqliteTable("agent_sessions", {
   harness: text("harness").notNull(),
   model: text("model").notNull(),
   thinkingLevel: text("thinking_level").notNull(),
+  displayTitle: text("display_title"),
+  toolCallCount: integer("tool_call_count").notNull().default(0),
+  contextMode: text("context_mode", { enum: ["resume", "fresh"] })
+    .notNull()
+    .default("resume"),
+  lastActiveAt: text("last_active_at"),
+  activeTurnId: text("active_turn_id"),
   acpSessionId: text("acp_session_id"),
   parentSessionId: text("parent_session_id"),
   resumedFromSessionId: text("resumed_from_session_id"),
@@ -60,6 +81,67 @@ export const agentSessionsTable = sqliteTable("agent_sessions", {
   transcriptText: text("transcript_text").notNull().default(""),
   startedAt: text("started_at").notNull(),
   finishedAt: text("finished_at"),
+});
+
+export const runTurnsTable = sqliteTable(
+  "run_turns",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => runsTable.id, { onDelete: "cascade" }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => agentSessionsTable.id, { onDelete: "cascade" }),
+    agentId: text("agent_id").notNull(),
+    ordinal: integer("ordinal").notNull(),
+    trigger: text("trigger", {
+      enum: ["operator", "delegation", "child_wake", "direct_steer", "pr_event", "recovery"],
+    }).notNull(),
+    prompt: text("prompt").notNull(),
+    contextMode: text("context_mode", { enum: ["resume", "fresh"] })
+      .notNull()
+      .default("resume"),
+    status: text("status", {
+      enum: ["queued", "running", "completed", "failed", "interrupted", "stopped"],
+    }).notNull(),
+    outputText: text("output_text").notNull().default(""),
+    artifactIdsJson: text("artifact_ids_json").notNull().default("[]"),
+    errorMessage: text("error_message"),
+    toolCallCount: integer("tool_call_count").notNull().default(0),
+    tokensIn: integer("tokens_in").notNull().default(0),
+    tokensOut: integer("tokens_out").notNull().default(0),
+    thoughtTokens: integer("thought_tokens").notNull().default(0),
+    costUsd: real("cost_usd").notNull().default(0),
+    startedAt: text("started_at").notNull(),
+    finishedAt: text("finished_at"),
+  },
+  (table) => [uniqueIndex("run_turns_run_ordinal_idx").on(table.runId, table.ordinal)],
+);
+
+export const runWakeQueueTable = sqliteTable("run_wake_queue", {
+  id: text("id").primaryKey(),
+  runId: text("run_id")
+    .notNull()
+    .references(() => runsTable.id, { onDelete: "cascade" }),
+  targetAgentId: text("target_agent_id").notNull(),
+  kind: text("kind", {
+    enum: [
+      "child_settled",
+      "operator_followup",
+      "direct_steer",
+      "operator_direct_intervention",
+      "approval_resolved",
+      "pr_feedback",
+      "ci_failed",
+    ],
+  }).notNull(),
+  payloadJson: text("payload_json").notNull(),
+  status: text("status", { enum: ["pending", "claimed", "processed", "dropped"] })
+    .notNull()
+    .default("pending"),
+  createdAt: text("created_at").notNull(),
+  processedAt: text("processed_at"),
 });
 
 export const artifactsTable = sqliteTable("artifacts", {
@@ -78,6 +160,10 @@ export const artifactsTable = sqliteTable("artifacts", {
   sha256: text("sha256").notNull(),
   metadataJson: text("metadata_json").notNull().default("{}"),
   createdAt: text("created_at").notNull(),
+  version: integer("version").notNull().default(1),
+  updatedAt: text("updated_at"),
+  remoteUrl: text("remote_url"),
+  prSyncedAt: text("pr_synced_at"),
   expiresAt: text("expires_at"),
 });
 
@@ -202,6 +288,8 @@ export const runTelemetryTable = sqliteTable("run_telemetry", {
 
 export type FactoryRow = typeof factoriesTable.$inferSelect;
 export type RunRow = typeof runsTable.$inferSelect;
+export type RunTurnRow = typeof runTurnsTable.$inferSelect;
+export type RunWakeRow = typeof runWakeQueueTable.$inferSelect;
 export type AgentSessionRow = typeof agentSessionsTable.$inferSelect;
 export type ArtifactRow = typeof artifactsTable.$inferSelect;
 export type ApprovalRow = typeof approvalsTable.$inferSelect;

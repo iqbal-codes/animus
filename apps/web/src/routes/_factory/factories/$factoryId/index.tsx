@@ -222,11 +222,11 @@ function FactoryDashboardPage() {
                     ) : null}
                     <StatusBadge
                       tone={
-                        r.status === "completed"
+                        r.status === "settled"
                           ? "success"
-                          : r.status === "failed"
+                          : r.needsAttentionReason
                             ? "danger"
-                            : r.status === "running"
+                            : r.status === "open"
                               ? "info"
                               : "warning"
                       }

@@ -68,6 +68,19 @@ export class WorkspaceHookSupervisor {
     return { ran: true, output };
   }
 
+  async runPauseHook(
+    options: Parameters<WorkspaceHookSupervisor["runSetupHook"]>[0],
+  ): Promise<void> {
+    this.stopPreview(options.runId);
+    const command = options.workspace.hooks.pause;
+    if (command) {
+      await this.execShellCommand(command, options.worktreePath, {
+        ...options.env,
+        ANIMUS_RUN_ID: options.runId,
+      });
+    }
+  }
+
   async runTeardownHook(options: {
     worktreePath: string;
     runId: string;
@@ -77,14 +90,10 @@ export class WorkspaceHookSupervisor {
     this.stopPreview(options.runId);
     const cmd = options.workspace.hooks.teardown;
     if (!cmd) return;
-    try {
-      await this.execShellCommand(cmd, options.worktreePath, {
-        ...options.env,
-        ANIMUS_RUN_ID: options.runId,
-      });
-    } catch {
-      // Best-effort teardown
-    }
+    await this.execShellCommand(cmd, options.worktreePath, {
+      ...options.env,
+      ANIMUS_RUN_ID: options.runId,
+    });
   }
 
   async startPreview(options: {
@@ -184,6 +193,10 @@ export class WorkspaceHookSupervisor {
     }
 
     return { previewUrl, port };
+  }
+
+  getPreview(runId: string): RunningPreview | undefined {
+    return this.activePreviews.get(runId);
   }
 
   stopPreview(runId: string): boolean {

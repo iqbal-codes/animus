@@ -109,23 +109,52 @@ export class DaemonClient {
     return await this.request(`/api/v1/runs/${encodeURIComponent(runId)}${suffix}`);
   }
 
-  async approveRun(runId: string, approved: boolean, reason?: string): Promise<ApprovalRow> {
+  async sendRunMessage(
+    runId: string,
+    input: { message: string; agentId?: string; contextMode?: "resume" | "fresh" },
+  ): Promise<RunRow> {
+    const response = await this.request<{ run: RunRow }>(
+      `/api/v1/runs/${encodeURIComponent(runId)}/messages`,
+      { method: "POST", body: JSON.stringify(input) },
+    );
+    return response.run;
+  }
+
+  async setRunLifecycle(
+    runId: string,
+    action: "settle" | "archive" | "unarchive",
+    summary?: string,
+  ): Promise<RunRow> {
+    const response = await this.request<{ run: RunRow }>(
+      `/api/v1/runs/${encodeURIComponent(runId)}/${action}`,
+      { method: "POST", body: JSON.stringify({ summary }) },
+    );
+    return response.run;
+  }
+
+  async approveRun(
+    runId: string,
+    approved: boolean,
+    reason?: string,
+    steer = false,
+    approvalId?: string,
+  ): Promise<ApprovalRow> {
     const res = await this.request<{ approval: ApprovalRow }>(
       `/api/v1/runs/${encodeURIComponent(runId)}/approve`,
       {
         method: "POST",
-        body: JSON.stringify({ approved, reason }),
+        body: JSON.stringify({ approved, reason, steer, approvalId }),
       },
     );
     return res.approval;
   }
 
-  async replyToRun(runId: string, message: string): Promise<ApprovalRow> {
+  async replyToRun(runId: string, message: string, approvalId?: string): Promise<ApprovalRow> {
     const res = await this.request<{ approval: ApprovalRow }>(
       `/api/v1/runs/${encodeURIComponent(runId)}/reply`,
       {
         method: "POST",
-        body: JSON.stringify({ message }),
+        body: JSON.stringify({ message, approvalId }),
       },
     );
     return res.approval;

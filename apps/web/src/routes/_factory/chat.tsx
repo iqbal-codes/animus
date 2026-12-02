@@ -74,7 +74,10 @@ import {
   ChatThinkingPicker,
   isAvailableChatProvider,
 } from "@/components/factory-shell/chat-model-pickers";
-import { useFactoryTopbarTitle } from "@/components/factory-shell/factory-topbar-context";
+import {
+  FactoryTopbarActions,
+  useFactoryTopbarTitle,
+} from "@/components/factory-shell/factory-topbar-context";
 import {
   animusClient,
   type AnimusFactory,
@@ -1241,8 +1244,16 @@ function ControlChatPage() {
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+      <FactoryTopbarActions>
+        <ChatHistoryPopover
+          chats={chats}
+          activeChatId={activeChatId}
+          onSelectChat={handleSelectChat}
+          onDeleteChat={handleDeleteChat}
+        />
+      </FactoryTopbarActions>
       <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
-        {/* Minimal floating top strip for History popover & New Chat */}
+        {/* Chat context and New Chat action */}
         <div
           className={cn(
             "flex h-11 shrink-0 items-center justify-between gap-2 px-4 sm:px-6",
@@ -1276,12 +1287,6 @@ function ControlChatPage() {
                 <span>New chat</span>
               </Button>
             ) : null}
-            <ChatHistoryPopover
-              chats={chats}
-              activeChatId={activeChatId}
-              onSelectChat={handleSelectChat}
-              onDeleteChat={handleDeleteChat}
-            />
           </div>
         </div>
 

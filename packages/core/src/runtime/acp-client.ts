@@ -1,5 +1,8 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
 import type { ThinkingLevel } from "../config/schema.ts";
@@ -62,10 +65,14 @@ export interface RunAcpPromptOptions {
   promptText: string;
   promptAttachments?: AcpPromptAttachment[];
   resumeAcpSessionId?: string;
+  portableContext?: string;
+  onSessionReady?: (sessionId: string) => void;
   permissionEvaluator: PermissionEvaluator;
   onPermissionAsk: (params: {
     toolTitle: string;
+    toolKind?: string;
     reason: string;
+    locations?: Array<{ path: string }>;
     rawInput?: Record<string, unknown>;
   }) => Promise<{ approved: boolean; response?: string }>;
   onEvent: (event: AcpSessionEvent) => void;
@@ -162,24 +169,73 @@ function selectPermissionOption(
   return { outcome: { outcome: "cancelled" } };
 }
 
-function killProcessTree(child: ChildProcessByStdio<Writable, Readable, Readable>): void {
-  if (child.exitCode !== null || child.killed) return;
+function signalProcessTree(
+  child: ChildProcessByStdio<Writable, Readable, Readable>,
+  signal: NodeJS.Signals,
+): void {
+  if (child.pid === undefined) return;
   try {
-    if (child.pid !== undefined) {
-      process.kill(-child.pid, "SIGTERM");
-    } else {
-      child.kill("SIGTERM");
-    }
+    process.kill(-child.pid, signal);
   } catch {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // Ignore already exited
-    }
+    if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+  }
+}
+
+async function closeProvider(
+  child: ChildProcessByStdio<Writable, Readable, Readable>,
+): Promise<void> {
+  const closed =
+    child.exitCode !== null || child.signalCode !== null
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => child.once("close", () => resolve()));
+  signalProcessTree(child, "SIGTERM");
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const ended = await Promise.race([
+    closed.then(() => true),
+    new Promise<false>((resolve) => {
+      timeout = setTimeout(() => resolve(false), 500);
+    }),
+  ]);
+  clearTimeout(timeout);
+  if (!ended) signalProcessTree(child, "SIGKILL");
+  await closed;
+}
+
+function registerAntigravitySpill(
+  output: unknown,
+  root: string,
+  startedAt: number,
+  evaluator: PermissionEvaluator,
+): void {
+  if (typeof output !== "string" || !output.startsWith("file:///")) return;
+  try {
+    const lexicalPath = fileURLToPath(output);
+    const relativePath = relative(root, lexicalPath);
+    const scope =
+      /^(?:shared\/gemini|profiles\/[^/]+\/home\/\.gemini)\/antigravity-cli\/brain\/[a-f0-9-]+\/\.system_generated\//i.exec(
+        relativePath,
+      );
+    if (!scope) return;
+    const actual = realpathSync(lexicalPath);
+    const actualRoot = realpathSync(root);
+    const actualScope = realpathSync(join(root, scope[0]));
+    const pathFromRoot = relative(actualRoot, actualScope);
+    const pathFromSpill = relative(actualScope, actual);
+    if (
+      pathFromRoot.startsWith("..") ||
+      pathFromSpill.startsWith("..") ||
+      !/\/\.system_generated$/.test(actualScope) ||
+      statSync(actual).mtimeMs < startedAt - 1_000
+    )
+      return;
+    evaluator.allowHarnessSpillRead(actualScope);
+  } catch {
+    // Spill files may be deleted by the harness before another read.
   }
 }
 
 export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcpPromptResult> {
+  options.abortSignal?.throwIfAborted();
   const runtimeInfo = options.registry.getRuntimeInfo(options.harnessId);
   if (!runtimeInfo.installed || !runtimeInfo.executablePath) {
     throw new Error(
@@ -187,6 +243,7 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
     );
   }
 
+  const startedAt = Date.now();
   const profileDir = options.profileDir ?? options.isolatedHomeDir;
   mkdirSync(options.isolatedHomeDir, { recursive: true });
   mkdirSync(profileDir, { recursive: true });
@@ -232,6 +289,11 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
     shell: false,
   });
 
+  const antigravityRoot =
+    options.harnessId === "agy-multi" || basename(runtimeInfo.executablePath) === "agy-multi"
+      ? (spawnEnv["AGY_MULTI_ROOT"] ?? join(homedir(), ".agy-multi"))
+      : undefined;
+
   const stderrChunks: string[] = [];
   child.stderr.on("data", (chunk: Buffer) => {
     stderrChunks.push(chunk.toString("utf8"));
@@ -275,6 +337,18 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
     () => ({
       sessionUpdate: async (params: acp.SessionNotification) => {
         const update = params.update;
+        if (
+          antigravityRoot &&
+          params.sessionId === activeSessionId &&
+          (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
+        ) {
+          registerAntigravitySpill(
+            update.rawOutput,
+            antigravityRoot,
+            startedAt,
+            options.permissionEvaluator,
+          );
+        }
         if (update.sessionUpdate === "agent_message_chunk") {
           if (update.content.type === "text") {
             outputText += update.content.text;
@@ -352,8 +426,7 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
             data: {
               used: update.used,
               size: update.size,
-              totalTokens: snap.totalTokens,
-              costUsd: snap.costUsd,
+              ...snap,
             },
           });
           options.onUsageUpdate?.(snap);
@@ -399,6 +472,8 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
         // Ask operator via Approval Gate
         const decision = await options.onPermissionAsk({
           toolTitle: params.toolCall.title ?? "tool",
+          toolKind: params.toolCall.kind ?? undefined,
+          locations: params.toolCall.locations?.map((location) => ({ path: location.path })),
           reason: evaluation.reason,
           rawInput,
         });
@@ -415,7 +490,7 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
     if (activeSessionId) {
       void client.cancel({ sessionId: activeSessionId }).catch(() => {});
     }
-    killProcessTree(child);
+    signalProcessTree(child, "SIGTERM");
   };
   options.abortSignal?.addEventListener("abort", onAbort, { once: true });
 
@@ -436,26 +511,31 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
     const mcpServers = toAcpMcpServers(options.builtinMcp, options.extraMcps, supportsHttpMcp);
 
     let sessionConfigOptions: acp.SessionConfigOption[] = [];
+    let resumed = false;
     try {
       if (options.resumeAcpSessionId && initResp.agentCapabilities?.loadSession) {
-        const loaded = await client.loadSession({
-          sessionId: options.resumeAcpSessionId,
-          cwd: options.cwd,
-          mcpServers,
-        });
-        activeSessionId = options.resumeAcpSessionId;
-        sessionConfigOptions = loaded.configOptions ?? [];
-      } else {
-        const sessionResp = await client.newSession({
-          cwd: options.cwd,
-          mcpServers,
-        });
+        try {
+          const loaded = await client.loadSession({
+            sessionId: options.resumeAcpSessionId,
+            cwd: options.cwd,
+            mcpServers,
+          });
+          activeSessionId = options.resumeAcpSessionId;
+          sessionConfigOptions = loaded.configOptions ?? [];
+          resumed = true;
+        } catch (error) {
+          if ((error as { code?: number })?.code === -32000 || options.abortSignal?.aborted)
+            throw error;
+        }
+      }
+      if (!activeSessionId) {
+        const sessionResp = await client.newSession({ cwd: options.cwd, mcpServers });
         activeSessionId = sessionResp.sessionId;
         sessionConfigOptions = sessionResp.configOptions ?? [];
       }
+      options.onSessionReady?.(activeSessionId);
     } catch (sessionError) {
-      const errObj = sessionError as { code?: number; message?: string };
-      if (errObj?.code === -32000) {
+      if ((sessionError as { code?: number })?.code === -32000) {
         throw new Error(
           `ACP runtime "${options.harnessId}" requires authentication. Run \`animus runtime login ${options.harnessId}\` or configure credentials with \`animus auth set\`.`,
         );
@@ -552,7 +632,15 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
     }
 
     const supportsImagePrompt = Boolean(initResp.agentCapabilities?.promptCapabilities?.image);
-    const promptBlocks: acp.ContentBlock[] = [{ type: "text", text: options.promptText }];
+    const promptBlocks: acp.ContentBlock[] = [
+      {
+        type: "text",
+        text:
+          !resumed && options.portableContext
+            ? `# Run context from Animus\n${options.portableContext}\n\n${options.promptText}`
+            : options.promptText,
+      },
+    ];
     for (const attachment of options.promptAttachments ?? []) {
       if (attachment.type === "image") {
         if (supportsImagePrompt) {
@@ -648,7 +736,7 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
     throw error;
   } finally {
     options.abortSignal?.removeEventListener("abort", onAbort);
-    killProcessTree(child);
+    await closeProvider(child);
   }
 }
 
@@ -933,7 +1021,7 @@ export async function probeAcpRuntime(
     return await Promise.race([probe(), interrupted]);
   } finally {
     clearTimeout(timeout);
-    killProcessTree(child);
+    signalProcessTree(child, "SIGTERM");
   }
 }
 
@@ -1010,6 +1098,6 @@ export async function authenticateAcpRuntime(options: {
     await client.authenticate({ methodId: chosen });
     return { methodId: chosen, availableMethods };
   } finally {
-    killProcessTree(child);
+    signalProcessTree(child, "SIGTERM");
   }
 }

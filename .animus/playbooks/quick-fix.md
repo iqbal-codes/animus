@@ -3,9 +3,12 @@ id: quick-fix
 name: Quick Fix
 description: Short, low-cost path for trivial copy, typo, or config tweaks.
 when_to_use: Single-file typos, docs edits, or non-behavioral changes with low risk.
+hooks:
+  after_agent:
+    fullstack: [ensure_draft_pr, sync_pr]
+    reviewer: [post_pr_review]
 ---
 
-1. Skip `pm` and pre-implementation `qa`.
-2. Delegate directly to `fullstack` to apply the change, run checks, and publish `pr_ref`.
-3. Delegate to `reviewer` for a quick diff sanity check (`review_handoff`).
-4. Call `finish_run`.
+1. Start `fullstack` to apply the change, run the relevant checks, and commit it in the Run Workspace.
+2. Start `reviewer` with the workspace diff and check results. The Factory posts the review to the draft PR.
+3. Call `settle_run` with the outcome.

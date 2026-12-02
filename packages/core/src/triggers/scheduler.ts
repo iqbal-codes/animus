@@ -1,6 +1,7 @@
 import { Cron } from "croner";
 import { loadFactoryConfig } from "../config/loader.ts";
 import type { RunEngine } from "../engine/run-engine.ts";
+import type { PullRequestWatchService } from "./pr-watch.ts";
 import type { GitHubPoller } from "./github-poller.ts";
 
 export class TriggerScheduler {
@@ -9,7 +10,13 @@ export class TriggerScheduler {
   private readonly cronJobs: Cron[] = [];
   private readonly intervals: Array<ReturnType<typeof setInterval>> = [];
 
-  constructor(engine: RunEngine, poller: GitHubPoller) {
+  private readonly watches = new Map<string, Promise<void>>();
+
+  constructor(
+    engine: RunEngine,
+    poller: GitHubPoller,
+    private readonly prWatch?: PullRequestWatchService,
+  ) {
     this.engine = engine;
     this.poller = poller;
   }
@@ -24,6 +31,21 @@ export class TriggerScheduler {
         config = loadFactoryConfig(factory.repoPath);
       } catch {
         continue;
+      }
+
+      const prWatch = this.prWatch;
+      if (prWatch && config.factory.delivery.pr_watch_enabled) {
+        const poll = () => {
+          if (this.watches.has(factory.id)) return;
+          const work = prWatch
+            .pollFactory(factory)
+            .catch(() => {})
+            .finally(() => this.watches.delete(factory.id));
+          this.watches.set(factory.id, work);
+        };
+        const handle = setInterval(poll, config.factory.delivery.pr_watch_interval_seconds * 1000);
+        handle.unref();
+        this.intervals.push(handle);
       }
 
       for (const trigger of config.factory.triggers) {
@@ -98,6 +120,10 @@ export class TriggerScheduler {
         }
       }
     }
+  }
+
+  async waitForIdle(): Promise<void> {
+    await Promise.allSettled(this.watches.values());
   }
 
   stopAll(): void {

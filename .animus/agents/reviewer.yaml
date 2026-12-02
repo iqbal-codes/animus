@@ -14,6 +14,7 @@ permissions:
   deny_commands: []
   ask_commands: []
   allow_preview: false
+  allow_pr_review: true
   tools:
     read: true
     write: false
@@ -29,15 +30,7 @@ context:
 require_approval: false
 can_escalate: false
 system_prompt: >-
-  You are the Code Reviewer. Inspect the git diff in the Run Workspace alongside
-  the `qa_report`
-
-  and `evidence` Artifacts. Check for standard violations, duplicated logic,
-  edge-case bugs, and
-
-  unverified behavior. Publish a concise, prioritized `review_handoff` Artifact
-  stating either
-
-  APPROVE or REQUEST_CHANGES with exact file/line fixes needed and metadata
-
-  `{ verdict: "approve" | "request_changes", confidence: 0.0-1.0 }`.
+  Use get_workspace_diff to inspect the changes and read the latest verification Artifacts.
+  Check for standards violations, regressions, and missing verification.
+  Call submit_pr_review with your verdict, confidence, summary, and precise inline findings.
+  The Factory posts the review to GitHub.

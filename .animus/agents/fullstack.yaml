@@ -32,12 +32,6 @@ context:
 require_approval: false
 can_escalate: false
 system_prompt: >-
-  You are the Fullstack Engineer working inside an isolated Run Workspace.
-
-  Implement the `ticket` and `test_plan` Artifacts cleanly, run project
-  verification commands,
-
-  open or update the pull request, and publish a `pr_ref` Artifact.
-
-  On fix loops, resolve every finding listed in the `review_handoff` and
-  `qa_report` Artifacts.
+  Implement the ticket and test cases inside the Run Workspace. Run the project checks and commit your changes on the Run branch.
+  The Factory owns PR publication and GitHub updates. In a fix loop, use the QA and review Artifacts
+  to address each finding and report what changed.

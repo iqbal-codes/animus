@@ -79,7 +79,7 @@ new acp.AgentSideConnection((conn) => {
     newSession: async (params) => {
       if (authFile && !existsSync(authFile)) throw acp.RequestError.authRequired();
       sessionCounter += 1;
-      const sessionId = `fake_acp_${sessionCounter}`;
+      const sessionId = `fake_acp_${process.pid}_${sessionCounter}`;
       let mcp: McpHttpTarget | null = null;
       for (const server of params.mcpServers) {
         if ("type" in server && server.type === "http" && server.name === "animus") {
@@ -125,9 +125,18 @@ new acp.AgentSideConnection((conn) => {
     },
 
     loadSession: async (params) => {
-      if (!sessions.has(params.sessionId)) {
-        sessions.set(params.sessionId, { cwd: params.cwd, mcp: null });
+      const { sessionId } = params;
+      let mcp: McpHttpTarget | null = null;
+      for (const server of params.mcpServers) {
+        if ("type" in server && server.type === "http" && server.name === "animus") {
+          const headers: Record<string, string> = {};
+          for (const h of server.headers) {
+            headers[h.name] = h.value;
+          }
+          mcp = { url: server.url, headers };
+        }
       }
+      sessions.set(sessionId, { cwd: params.cwd, mcp });
       return {};
     },
 
@@ -205,6 +214,57 @@ new acp.AgentSideConnection((conn) => {
         return { stopReason: "end_turn" };
       }
 
+      if (agentId === "orchestrator" && promptText.includes("SCENARIO:ASYNC_RUN")) {
+        const worker = await callMcpTool(mcp, "spawn_agent", {
+          agent_id: "fullstack",
+          task: "SCENARIO:ASYNC_WORK writer",
+        });
+        if (worker["status"] !== "running" || typeof worker["turnId"] !== "string")
+          throw new Error("Expected running Turn handle.");
+        try {
+          await callMcpTool(mcp, "spawn_agent", {
+            agent_id: "second-writer",
+            task: "Should be blocked.",
+          });
+          throw new Error("Concurrent writer was allowed.");
+        } catch (error) {
+          if (!String(error).includes("writer is active")) throw error;
+        }
+        await callMcpTool(mcp, "spawn_agent", {
+          agent_id: "pm",
+          task: "SCENARIO:ASYNC_WORK read-only",
+        });
+        const read = await callMcpTool(mcp, "wait_agents", { timeout_seconds: 0 });
+        if (read["noop"]) throw new Error("Expected active specialists.");
+        await emitText("Async handles received while specialists were running.");
+        return { stopReason: "end_turn" };
+      }
+
+      if (agentId === "orchestrator" && promptText.includes("finished Turn")) {
+        const state = await callMcpTool(mcp, "wait_agents", { timeout_seconds: 2 });
+        const active = (state["agents"] as Array<{ status: string }>).some(
+          (item) => item.status === "running",
+        );
+        if (!active) await callMcpTool(mcp, "settle_run", { summary: "Cohort completed." });
+        return { stopReason: "end_turn" };
+      }
+
+      if (agentId === "orchestrator" && promptText.includes("DIRECT_STEER_FIXTURE")) {
+        await emitText("Operator intervention received.");
+        return { stopReason: "end_turn" };
+      }
+
+      if (agentId !== "orchestrator" && promptText.includes("SCENARIO:ASYNC_WORK")) {
+        await Bun.sleep(agentId === "pm" ? 195 : 245);
+        await emitText(`Completed specialist work as ${agentId}.`);
+        return { stopReason: "end_turn" };
+      }
+
+      if (agentId === "fullstack" && promptText.includes("DIRECT_STEER_FIXTURE")) {
+        await emitText("Specialist followed operator guidance.");
+        return { stopReason: "end_turn" };
+      }
+
       if (agentId === "orchestrator" && promptText.includes("SCENARIO:ORCHESTRATOR_EARLY_EXIT")) {
         if (promptText.includes("without-denial")) return { stopReason: "end_turn" };
 
@@ -254,6 +314,16 @@ new acp.AgentSideConnection((conn) => {
         return { stopReason: "end_turn" };
       }
 
+      if (agentId === "qa" && promptText.includes("SCENARIO:VERIFY_FIX_LOOP")) {
+        await callMcpTool(mcp, "publish_artifact", {
+          kind: "qa_report",
+          title: "Verification failed",
+          content: "Regression persists.",
+          metadata: { passed: false },
+        });
+        return { stopReason: "end_turn" };
+      }
+
       // Scenario: test deterministic max_fix_loops=2 enforcement WITHOUT LLM setting is_fix_loop=true
       if (promptText.includes("SCENARIO:UNREPORTED_FIX_LOOPS") && agentId === "orchestrator") {
         let blockedMessage = "";
@@ -262,6 +332,10 @@ new acp.AgentSideConnection((conn) => {
             await callMcpTool(mcp, "delegate_agent", {
               agent_id: "fullstack",
               task: `Attempt #${attempt} (intentionally omitting is_fix_loop)`,
+            });
+            await callMcpTool(mcp, "delegate_agent", {
+              agent_id: "qa",
+              task: "SCENARIO:VERIFY_FIX_LOOP",
             });
           } catch (err) {
             blockedMessage = err instanceof Error ? err.message : String(err);
@@ -437,12 +511,22 @@ new acp.AgentSideConnection((conn) => {
       }
 
       // Orchestrator flow
-      if (promptText.includes("Recovery Context (Resumed Run)")) {
+      if (
+        promptText.includes("Please finish cleanly.") ||
+        promptText.includes("FOLLOW_UP_SETTLE")
+      ) {
         await callMcpTool(mcp, "finish_run", {
           status: "completed",
           summary: "Resumed and completed cleanly.",
         });
         await emitText("Orchestrator resumed and finished.");
+        return { stopReason: "end_turn" };
+      }
+
+      if (promptText.includes('Operator approved "Ready to finalize PR #42"')) {
+        await callMcpTool(mcp, "settle_run", {
+          summary: "Full SDLC flow completed with visual QA evidence.",
+        });
         return { stopReason: "end_turn" };
       }
 
@@ -499,21 +583,7 @@ new acp.AgentSideConnection((conn) => {
         title: "Ready to finalize PR #42",
         summary: "All QA checks and Code Review passed.",
       });
-
-      if (!gate["approved"]) {
-        await callMcpTool(mcp, "finish_run", {
-          status: "failed",
-          summary: "Rejected by operator.",
-        });
-        return { stopReason: "end_turn" };
-      }
-
-      await callMcpTool(mcp, "finish_run", {
-        status: "completed",
-        summary: "Full SDLC flow completed with visual QA evidence.",
-        pr_url: "https://github.com/example/demo/pull/42",
-      });
-
+      if (!gate["pausedForHuman"]) throw new Error("Expected durable Approval Gate.");
       await emitUsage(1800, 0.015);
       await emitText("Orchestrator finished full SDLC run.");
       return {

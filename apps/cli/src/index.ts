@@ -777,10 +777,13 @@ export function createCliProgram(): Command {
     .command("runs")
     .description("List Runs across Factories")
     .option("-f, --factory <factory>", "Filter by Factory")
-    .option("-s, --status <status>", "Filter by Run status")
+    .option("-s, --status <status>", "Filter by open, waiting_human, settled, or archived")
+    .option("--archived", "Include archived Runs")
     .action(async (opts) => {
       const { client } = await ensureDaemonClient();
-      const runs = await client.listRuns({ factory: opts.factory, status: opts.status });
+      const runs = (await client.listRuns({ factory: opts.factory, status: opts.status })).filter(
+        (run) => opts.archived || opts.status || run.status !== "archived",
+      );
       if (runs.length === 0) {
         console.log("(No Runs found)");
         return;
@@ -905,9 +908,15 @@ export function createCliProgram(): Command {
     .description("Approve or reject a pending Approval Gate on a Run")
     .option("--reject", "Reject the Approval Gate instead of approving", false)
     .option("-r, --reason <reason>", "Optional note or rejection reason")
+    .option("--steer", "Deny and continue with the supplied guidance", false)
     .action(async (runId: string, opts) => {
       const { client } = await ensureDaemonClient();
-      const approval = await client.approveRun(runId, !opts.reject, opts.reason);
+      const approval = await client.approveRun(
+        runId,
+        !(opts.reject || opts.steer),
+        opts.reason,
+        opts.steer,
+      );
       console.log(`Approval ${approval.id} marked "${approval.status}".`);
     });
 
@@ -943,6 +952,43 @@ export function createCliProgram(): Command {
       const { client } = await ensureDaemonClient();
       const run = await client.cancelRun(runId);
       console.log(`Cancelled Run ${run.id}.`);
+    });
+
+  program
+    .command("follow-up <runId> <message>")
+    .description("Send a follow-up to a Run or steer a specialist")
+    .option("--agent <agentId>", "Target Agent")
+    .option("--fresh", "Start with fresh Agent context", false)
+    .option("-a, --attach", "Attach to the Run after sending", false)
+    .action(async (runId: string, message: string, opts) => {
+      const { client } = await ensureDaemonClient();
+      const run = await client.sendRunMessage(runId, {
+        message,
+        agentId: opts.agent,
+        contextMode: opts.fresh ? "fresh" : undefined,
+      });
+      console.log(`Sent follow-up to Run ${run.id} (${run.status}).`);
+      if (opts.attach) await attachToRun(client, run.id);
+    });
+
+  program
+    .command("settle <runId>")
+    .description("Settle an idle Run after its guardrails pass")
+    .option("--summary <summary>", "Settlement summary")
+    .action(async (runId: string, opts) => {
+      const { client } = await ensureDaemonClient();
+      const run = await client.setRunLifecycle(runId, "settle", opts.summary);
+      console.log(`Run ${run.id} settled.`);
+    });
+
+  program
+    .command("archive <runId>")
+    .description("Archive a Run and tear down its environment")
+    .option("--undo", "Unarchive the Run", false)
+    .action(async (runId: string, opts) => {
+      const { client } = await ensureDaemonClient();
+      const run = await client.setRunLifecycle(runId, opts.undo ? "unarchive" : "archive");
+      console.log(`Run ${run.id} is ${run.status}.`);
     });
 
   // ---- artifacts ----
