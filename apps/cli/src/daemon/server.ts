@@ -50,6 +50,8 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 
+import { DaemonWsHub, mapMutationPathToInvalidation, type DaemonWsClientData } from "./ws-hub";
+
 export interface DaemonStateFile {
   pid: number;
   port: number;
@@ -148,6 +150,16 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
 
   const poller = new GitHubPoller(animusDb, credentials);
   const scheduler = new TriggerScheduler(engine, poller);
+  const startedAt = new Date().toISOString();
+  const wsHub = new DaemonWsHub({
+    engine,
+    getHello: () => ({
+      type: "hello",
+      pid: process.pid,
+      homeDir: paths.homeDir,
+      startedAt,
+    }),
+  });
 
   const app = new Hono();
 
@@ -224,6 +236,17 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
       return c.json({ error: "Unauthorized" }, 401);
     }
     await next();
+    if (
+      c.req.method !== "GET" &&
+      c.req.method !== "HEAD" &&
+      c.req.method !== "OPTIONS" &&
+      c.res.status < 400
+    ) {
+      const invalidation = mapMutationPathToInvalidation(c.req.path);
+      if (invalidation) {
+        wsHub.broadcastInvalidation(invalidation);
+      }
+    }
   });
 
   app.post("/api/v1/webhooks/:factory/:triggerId", async (c) => await handleWebhookTrigger(c));
@@ -1072,11 +1095,43 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     return c.json(result);
   });
 
-  const server = Bun.serve({
+  const server = Bun.serve<DaemonWsClientData>({
     hostname: "127.0.0.1",
     port: options.port ?? 0,
-    fetch: app.fetch,
     idleTimeout: 255,
+    fetch(req, bunServer) {
+      const url = new URL(req.url);
+      if (url.pathname === "/api/v1/ws") {
+        const authHeader = req.headers.get("Authorization");
+        const queryToken = url.searchParams.get("token");
+        if (authHeader !== `Bearer ${token}` && queryToken !== token) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        const upgraded = bunServer.upgrade(req, {
+          data: { subscribedRuns: new Set<string>() },
+        });
+        if (upgraded) return undefined;
+        return new Response(JSON.stringify({ error: "WebSocket upgrade failed" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return app.fetch(req);
+    },
+    websocket: {
+      open(ws) {
+        wsHub.handleOpen(ws);
+      },
+      message(ws, message) {
+        wsHub.handleMessage(ws, message);
+      },
+      close(ws) {
+        wsHub.handleClose(ws);
+      },
+    },
   });
 
   baseUrl = `http://127.0.0.1:${server.port}`;
@@ -1086,7 +1141,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     port: server.port ?? 0,
     baseUrl,
     token,
-    startedAt: new Date().toISOString(),
+    startedAt,
   };
 
   writeFileSync(paths.daemonStatePath, `${JSON.stringify(state, null, 2)}\n`, {
@@ -1106,6 +1161,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
   const stop = async () => {
     scheduler.stopAll();
     hooks.stopAll();
+    wsHub.closeAll();
     server.stop(true);
     animusDb.close();
     const current = readDaemonState(paths.daemonStatePath);

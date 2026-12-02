@@ -241,6 +241,7 @@ export interface RunEngineDependencies {
 export class RunEngine {
   private readonly deps: RunEngineDependencies;
   private readonly listeners = new Map<string, Set<RunEventListener>>();
+  private readonly globalListeners = new Set<RunEventListener>();
   private readonly activeByFactory = new Map<string, number>();
   private readonly factoryQueues = new Map<string, Array<() => void>>();
   private readonly activeRuns = new Map<string, ActiveRunControl>();
@@ -354,7 +355,21 @@ export class RunEngine {
         }
       }
     }
+    for (const listener of this.globalListeners) {
+      try {
+        listener(inserted);
+      } catch {
+        // Ignore subscriber errors
+      }
+    }
     return inserted;
+  }
+
+  subscribeAllRunEvents(listener: RunEventListener): () => void {
+    this.globalListeners.add(listener);
+    return () => {
+      this.globalListeners.delete(listener);
+    };
   }
 
   subscribeRunEvents(runId: string, listener: RunEventListener): () => void {

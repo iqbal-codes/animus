@@ -106,6 +106,79 @@ function animusDaemonProxyPlugin(): Plugin {
 
         req.pipe(proxyReq);
       });
+
+      server.httpServer?.on("upgrade", (req, socket, head) => {
+        if (!req.url?.startsWith("/animus-api")) {
+          return;
+        }
+        const daemon = readLocalAnimusDaemonState();
+        if (!daemon) {
+          socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+
+        const rest = req.url.slice("/animus-api".length) || "/";
+        const targetPath = `/api/v1${rest.startsWith("/") ? rest : `/${rest}`}`;
+        const proxyReq = httpRequest({
+          hostname: "127.0.0.1",
+          port: daemon.port,
+          path: targetPath,
+          method: req.method ?? "GET",
+          headers: {
+            ...req.headers,
+            authorization: `Bearer ${daemon.token}`,
+            host: `127.0.0.1:${daemon.port}`,
+          },
+        });
+
+        proxyReq.on("upgrade", (proxyRes, proxySocket, proxyHead) => {
+          const headerLines: string[] = [
+            `HTTP/1.1 ${proxyRes.statusCode ?? 101} ${proxyRes.statusMessage ?? "Switching Protocols"}`,
+          ];
+          for (let i = 0; i < proxyRes.rawHeaders.length; i += 2) {
+            const k = proxyRes.rawHeaders[i];
+            const v = proxyRes.rawHeaders[i + 1];
+            if (k !== undefined && v !== undefined) {
+              headerLines.push(`${k}: ${v}`);
+            }
+          }
+          socket.write(`${headerLines.join("\r\n")}\r\n\r\n`);
+          if (proxyHead.length > 0) socket.write(proxyHead);
+          if (head.length > 0) proxySocket.write(head);
+
+          proxySocket.pipe(socket);
+          socket.pipe(proxySocket);
+
+          const teardown = () => {
+            if (!proxySocket.destroyed) proxySocket.destroy();
+            if (!socket.destroyed) socket.destroy();
+          };
+          proxySocket.on("error", teardown);
+          socket.on("error", teardown);
+          proxySocket.on("close", teardown);
+          socket.on("close", teardown);
+        });
+
+        proxyReq.on("response", (proxyRes) => {
+          proxyRes.resume();
+          if (!socket.destroyed) {
+            socket.write(
+              `HTTP/1.1 ${proxyRes.statusCode ?? 502} ${proxyRes.statusMessage ?? "Bad Gateway"}\r\nConnection: close\r\n\r\n`,
+            );
+            socket.destroy();
+          }
+        });
+
+        proxyReq.on("error", () => {
+          if (!socket.destroyed) {
+            socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+            socket.destroy();
+          }
+        });
+
+        proxyReq.end();
+      });
     },
   };
 }

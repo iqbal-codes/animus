@@ -25,6 +25,20 @@ export function getDaemonApiBase(): string {
   return "/animus-api";
 }
 
+export function getDaemonWsUrl(): string {
+  const explicit = import.meta.env.VITE_ANIMUS_DAEMON_URL;
+  if (typeof explicit === "string" && explicit.trim().length > 0) {
+    const trimmed = explicit.replace(/\/+$/, "");
+    const wsBase = trimmed.replace(/^http:\/\//i, "ws://").replace(/^https:\/\//i, "wss://");
+    return `${wsBase}/api/v1/ws`;
+  }
+  if (typeof window === "undefined") {
+    return "ws://127.0.0.1:3001/animus-api/ws";
+  }
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/animus-api/ws`;
+}
+
 export function getArtifactContentUrl(runId: string, artifactId: string): string {
   const base = getDaemonApiBase();
   return `${base}/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}/content`;
