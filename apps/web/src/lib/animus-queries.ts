@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { animusClient, type AnimusTimelineItem } from "./animus-client";
+import {
+  animusClient,
+  type AnimusRunInspection,
+  type AnimusRunTurn,
+  type AnimusTimelineItem,
+} from "./animus-client";
 import { animusDaemonSocket } from "./animus-ws";
 
 export const animusKeys = {
@@ -12,6 +17,7 @@ export const animusKeys = {
   runs: (factory?: string, status?: string) =>
     ["animus", "runs", factory ?? "all", status ?? "all"] as const,
   run: (runId: string) => ["animus", "run", runId] as const,
+  runDiff: (runId: string) => ["animus", "run", runId, "diff"] as const,
   providerLists: ["animus", "providers"] as const,
   providers: (all = false) => ["animus", "providers", all ? "all" : "installed"] as const,
   learnings: (factoryId: string) => ["animus", "learnings", factoryId] as const,
@@ -98,6 +104,15 @@ export function useRunInspection(runId: string) {
   });
 }
 
+export function useRunDiff(runId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: animusKeys.runDiff(runId),
+    queryFn: () => animusClient.getRunDiff(runId),
+    enabled: Boolean(runId) && enabled,
+    retry: false,
+  });
+}
+
 export function useBrowseDirectories(path: string, enabled = true) {
   return useQuery({
     queryKey: animusKeys.browse(path),
@@ -157,27 +172,142 @@ export function useControlChat(chatId: string | null) {
   });
 }
 
-export function useRunLiveStream(runId: string, isActive: boolean) {
+export function useRunLiveStream(runId: string, inspection?: AnimusRunInspection) {
   const queryClient = useQueryClient();
   animusDaemonSocket.attachQueryClient(queryClient);
-  const [liveEvents, setLiveEvents] = useState<AnimusTimelineItem[]>([]);
+  const [live, setLive] = useState<{ runId: string; events: AnimusTimelineItem[] }>({
+    runId,
+    events: [],
+  });
+  const active = Boolean(inspection);
+  const startAfter = useRef(0);
+  startAfter.current = inspection?.timeline.at(-1)?.id ?? 0;
 
   useEffect(() => {
-    setLiveEvents([]);
-  }, [runId]);
+    if (!runId || !active) return;
+    return animusDaemonSocket.subscribeRun(
+      runId,
+      (event) => {
+        setLive((prev) => {
+          const events = prev.runId === runId ? prev.events : [];
+          if (event.id <= (events.at(-1)?.id ?? 0)) return prev;
+          return { runId, events: [...events, event] };
+        });
+      },
+      { afterId: startAfter.current },
+    );
+  }, [runId, active]);
 
-  useEffect(() => {
-    if (!runId || !isActive) return;
-
-    return animusDaemonSocket.subscribeRun(runId, (event) => {
-      setLiveEvents((prev) => {
-        if (prev.some((existing) => existing.id === event.id)) {
-          return prev;
+  return useMemo(() => {
+    const events = new Map((inspection?.timeline ?? []).map((event) => [event.id, event]));
+    const turns = new Map((inspection?.turns ?? []).map((turn) => [turn.id, turn]));
+    if (live.runId === runId) {
+      for (const event of live.events) {
+        if (events.has(event.id)) continue;
+        events.set(event.id, event);
+        if (event.eventType === "turn_started" || event.eventType === "turn_finished") {
+          const turn = event.payload["turn"] as AnimusRunTurn | undefined;
+          if (turn && !turns.get(turn.id)?.finishedAt) turns.set(turn.id, turn);
         }
-        return [...prev, event];
+      }
+    }
+    const orderedEvents = [...events.values()].sort((a, b) => a.id - b.id);
+    const runtime = new Map<
+      string,
+      {
+        usage?: Record<string, unknown>;
+        calls: Map<string, Record<string, unknown>>;
+      }
+    >();
+    for (const event of orderedEvents) {
+      const turnId = event.payload["turnId"];
+      if (typeof turnId !== "string" || turns.get(turnId)?.status !== "running") continue;
+      const entry = runtime.get(turnId) ?? { calls: new Map<string, Record<string, unknown>>() };
+      if (event.eventType === "usage_update") entry.usage = event.payload;
+      if (event.eventType === "tool_call" || event.eventType === "tool_update") {
+        const id = String(event.payload["toolCallId"] ?? event.id);
+        entry.calls.set(id, { ...entry.calls.get(id), ...event.payload });
+      }
+      runtime.set(turnId, entry);
+    }
+    const liveTurns = [...turns.values()]
+      .sort((a, b) => a.ordinal - b.ordinal)
+      .map((turn) => {
+        const entry = runtime.get(turn.id);
+        if (!entry) return turn;
+        const number = (key: string) =>
+          typeof entry.usage?.[key] === "number" ? Number(entry.usage[key]) : 0;
+        return {
+          ...turn,
+          toolCallCount: entry.calls.size,
+          tokensIn: number("tokensIn"),
+          tokensOut: number("tokensOut"),
+          thoughtTokens: number("thoughtTokens"),
+          costUsd: number("costUsd"),
+        };
       });
+    const agents = (inspection?.agents ?? []).map((agent) => {
+      const activeTurn = liveTurns.find(
+        (turn) => turn.agentId === agent.agentId && turn.status === "running",
+      );
+      const entry = activeTurn && runtime.get(activeTurn.id);
+      const using =
+        entry &&
+        [...entry.calls.values()].findLast(
+          (tool) => tool["status"] === "in_progress" || tool["status"] === "pending",
+        );
+      return {
+        ...agent,
+        status: activeTurn
+          ? "running"
+          : (liveTurns.findLast((turn) => turn.agentId === agent.agentId)?.status ?? agent.status),
+        activeTurnId: activeTurn?.id ?? null,
+        activeTool:
+          using && typeof using["title"] === "string"
+            ? using["title"]
+            : activeTurn
+              ? agent.activeTool
+              : null,
+        toolCallCount: Math.max(
+          agent.toolCallCount,
+          liveTurns
+            .filter((turn) => turn.agentId === agent.agentId)
+            .reduce((sum, turn) => sum + turn.toolCallCount, 0),
+        ),
+        tokensIn: Math.max(
+          agent.tokensIn,
+          liveTurns
+            .filter((turn) => turn.agentId === agent.agentId)
+            .reduce((sum, turn) => sum + turn.tokensIn, 0),
+        ),
+        tokensOut: Math.max(
+          agent.tokensOut,
+          liveTurns
+            .filter((turn) => turn.agentId === agent.agentId)
+            .reduce((sum, turn) => sum + turn.tokensOut, 0),
+        ),
+        thoughtTokens: Math.max(
+          agent.thoughtTokens,
+          liveTurns
+            .filter((turn) => turn.agentId === agent.agentId)
+            .reduce((sum, turn) => sum + turn.thoughtTokens, 0),
+        ),
+        costUsd: Math.max(
+          agent.costUsd,
+          liveTurns
+            .filter((turn) => turn.agentId === agent.agentId)
+            .reduce((sum, turn) => sum + turn.costUsd, 0),
+        ),
+        contextUsedTokens:
+          typeof entry?.usage?.["contextUsedTokens"] === "number"
+            ? entry.usage["contextUsedTokens"]
+            : agent.contextUsedTokens,
+        contextWindowSize:
+          typeof entry?.usage?.["contextWindowSize"] === "number"
+            ? entry.usage["contextWindowSize"]
+            : agent.contextWindowSize,
+      };
     });
-  }, [runId, isActive]);
-
-  return liveEvents;
+    return { events: orderedEvents, turns: liveTurns, agents };
+  }, [inspection, live, runId]);
 }

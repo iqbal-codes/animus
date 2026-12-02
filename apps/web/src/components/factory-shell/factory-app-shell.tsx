@@ -23,16 +23,19 @@ export function FactoryAppShell({ children }: { children: ReactNode }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const { isError: daemonOffline, refetch: retryDaemon } = useDaemonHealth();
-  const { data: interruptedRuns = [], refetch: refetchInterrupted } = useRuns({
-    status: "interrupted",
-  });
+  const { data: openRuns = [], refetch: refetchOpen } = useRuns({ status: "open" });
 
   const openCommandCenter = useCallback(() => {
     setCommandOpen(true);
   }, []);
 
-  const firstInterrupted = interruptedRuns[0];
-  const isFullBleedRoute = pathname === "/chat" || pathname.startsWith("/chat/");
+  const firstInterrupted = openRuns.find((run) =>
+    run.needsAttentionReason?.startsWith("Daemon stopped during"),
+  );
+  const isFullBleedRoute =
+    pathname === "/chat" ||
+    pathname.startsWith("/chat/") ||
+    (pathname.startsWith("/runs/") && pathname !== "/runs/");
 
   return (
     <FactoryTopbarProvider>
@@ -66,7 +69,7 @@ export function FactoryAppShell({ children }: { children: ReactNode }) {
                     try {
                       await animusClient.resumeRun(firstInterrupted.id);
                       toast.success(`Resumed ${firstInterrupted.id}.`);
-                      void refetchInterrupted();
+                      void refetchOpen();
                     } catch (e) {
                       toast.error(e instanceof Error ? e.message : "Failed to resume.");
                     }

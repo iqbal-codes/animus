@@ -21,7 +21,8 @@ permissions:
     fetch: false
     mcp: true
 skills: []
-mcps: []
+mcps:
+  - trail
 inherit_host_mcps: false
 context:
   - AGENTS.md

@@ -238,8 +238,8 @@ export function recordDeterministicTelemetry(
   if (run.fixLoopCount >= anomalyCfg.min_fix_loops) {
     anomalyReasons.push(`fix_loops_reached_${run.fixLoopCount}`);
   }
-  if (anomalyCfg.on_failure && (run.status === "failed" || run.status === "interrupted")) {
-    anomalyReasons.push(`run_status_${run.status}`);
+  if (anomalyCfg.on_failure && Boolean(run.needsAttentionReason ?? run.errorMessage)) {
+    anomalyReasons.push("turn_failed_or_interrupted");
   }
   if (anomalyCfg.on_escalation && escalationCount > 0) {
     anomalyReasons.push(`escalations_${escalationCount}`);

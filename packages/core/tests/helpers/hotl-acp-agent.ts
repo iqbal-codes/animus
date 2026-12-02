@@ -83,7 +83,20 @@ new acp.AgentSideConnection(() => {
       sessions.set(sessionId, { cwd: params.cwd, mcp });
       return { sessionId };
     },
-    loadSession: async () => ({}),
+    loadSession: async (params) => {
+      const { sessionId } = params;
+      let mcp: McpHttpTarget | null = null;
+      for (const server of params.mcpServers) {
+        if ("type" in server && server.type === "http" && server.name === "animus") {
+          const headers: Record<string, string> = {};
+          for (const h of server.headers) headers[h.name] = h.value;
+          mcp = { url: server.url, headers };
+        }
+      }
+      sessions.set(sessionId, { cwd: params.cwd, mcp });
+      return {};
+    },
+
     setSessionConfigOption: async () => ({ configOptions: [] }),
     cancel: async () => {},
 
@@ -94,19 +107,13 @@ new acp.AgentSideConnection(() => {
       const promptText = params.prompt.map((p) => (p.type === "text" ? p.text : "")).join("\n");
 
       if (agentId === "pm") {
-        // Early business clarification directly from PM (can_escalate: true) before any code is written
-        const reply = await callMcp(mcp, "escalate_to_operator", {
-          question: "Should promo discounts apply before or after tax?",
-          context: "Checkout pricing rule is unspecified in the request.",
-          category: "business_clarification",
-          options: ["Before tax", "After tax"],
-          recommended: "Before tax",
-        });
-        await callMcp(mcp, "publish_artifact", {
-          kind: "ticket",
-          title: "Clarified Discount Ticket",
-          content: `Operator decision: ${String(reply.data["response"])}`,
-        });
+        if (promptText.includes("Operator decision:")) {
+          await callMcp(mcp, "publish_artifact", {
+            kind: "ticket",
+            title: "Clarified Discount Ticket",
+            content: promptText.split("\n").find((line) => line.startsWith("Operator decision:")),
+          });
+        }
         return { stopReason: "end_turn" };
       }
 
@@ -153,19 +160,36 @@ new acp.AgentSideConnection(() => {
       }
 
       // ---- Orchestrator ----
-      if (promptText.includes("PROMO_DISCOUNT_AMBIGUOUS")) {
-        await callMcp(mcp, "select_playbook", {
-          playbook_id: "feature",
-          reason: "New business feature requiring ticket refinement first.",
-        });
-        const pmRes = await callMcp(mcp, "delegate_agent", {
-          agent_id: "pm",
-          task: "Refine promo discount business rules; escalate if ambiguous.",
-        });
-        await callMcp(mcp, "finish_run", {
-          status: "completed",
-          summary: `Refined with early business clarification: ${JSON.stringify(pmRes.data["createdArtifacts"])}`,
-        });
+      if (
+        promptText.includes("PROMO_DISCOUNT_AMBIGUOUS") ||
+        promptText.includes('Operator replied "Business Clarification"')
+      ) {
+        const reply = /Operator note: ([^\n]+)/.exec(promptText)?.[1];
+        if (reply) {
+          await callMcp(mcp, "delegate_agent", {
+            agent_id: "pm",
+            task: `Operator decision: ${reply}`,
+          });
+          await callMcp(mcp, "settle_run", {
+            summary: "Refined with early business clarification.",
+          });
+        } else {
+          await callMcp(mcp, "select_playbook", {
+            playbook_id: "feature",
+            reason: "Requires ticket refinement.",
+          });
+          await callMcp(mcp, "delegate_agent", {
+            agent_id: "pm",
+            task: "Identify gaps in promo discount business rules.",
+          });
+          await callMcp(mcp, "escalate_to_operator", {
+            question: "Should promo discounts apply before or after tax?",
+            context: "Checkout pricing rule is unspecified in the request.",
+            category: "business_clarification",
+            options: ["Before tax", "After tax"],
+            recommended: "Before tax",
+          });
+        }
         return { stopReason: "end_turn" };
       }
 

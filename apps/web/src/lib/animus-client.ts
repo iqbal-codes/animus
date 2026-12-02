@@ -10,6 +10,12 @@ export interface AnimusFactory {
   lastSyncedAt: string;
 }
 
+export type AnimusRunLifecycleState = "open" | "waiting_human" | "settled" | "archived";
+export type AnimusEnvironmentState = "warm" | "sleeping" | "torn_down";
+export type AnimusSettlementDisposition = "verified" | "pr_merged" | "pr_closed";
+export type AnimusPrState = "draft" | "open" | "closed" | "merged";
+export type RunDeliveryAction = "publish_pr" | "upload_evidence" | "post_review" | "promote_ready";
+
 export interface AnimusRun {
   id: string;
   factoryId: string;
@@ -17,11 +23,21 @@ export interface AnimusRun {
   triggerType: string;
   externalRef: string | null;
   prompt: string;
-  status: string;
+  status: AnimusRunLifecycleState;
   selectedPlaybook: string | null;
   worktreePath: string | null;
   branchName: string | null;
   prUrl: string | null;
+  prNumber: number | null;
+  prState: AnimusPrState | null;
+  prChecksJson: string;
+  envState: AnimusEnvironmentState;
+  baseCommit: string | null;
+  settlementDisposition: AnimusSettlementDisposition | null;
+  lastActivityAt: string | null;
+  settledAt: string | null;
+  archivedAt: string | null;
+  needsAttentionReason: string | null;
   mergedAt: string | null;
   mergeConfidence: number | null;
   mergeStrategy: string | null;
@@ -74,6 +90,10 @@ export interface AnimusArtifact {
   sha256: string;
   metadataJson: string;
   createdAt: string;
+  version: number;
+  updatedAt: string | null;
+  remoteUrl: string | null;
+  prSyncedAt: string | null;
   expiresAt: string | null;
 }
 
@@ -139,9 +159,75 @@ export interface AnimusTimelineItem {
   payload: Record<string, unknown>;
 }
 
+export interface AnimusRunTurn {
+  id: string;
+  runId: string;
+  sessionId: string;
+  agentId: string;
+  ordinal: number;
+  trigger: "operator" | "delegation" | "child_wake" | "direct_steer" | "pr_event" | "recovery";
+  prompt: string;
+  contextMode: "fresh" | "resume";
+  status: "queued" | "running" | "completed" | "failed" | "interrupted" | "stopped";
+  outputText: string;
+  errorMessage: string | null;
+  toolCallCount: number;
+  tokensIn: number;
+  tokensOut: number;
+  thoughtTokens: number;
+  costUsd: number;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface AnimusAgentSummary {
+  agentId: string;
+  sessionId: string;
+  displayTitle: string;
+  model: string;
+  harness: string;
+  thinkingLevel: string;
+  status: string;
+  elapsedMs: number;
+  durationMs: number;
+  activeTool: string | null;
+  recentTools: string[];
+  activeTurnId: string | null;
+  completedTurnSummary: string | null;
+  createdArtifactIds: string[];
+  toolCallCount: number;
+  tokensIn: number;
+  tokensOut: number;
+  thoughtTokens: number;
+  costUsd: number;
+  contextUsedTokens: number;
+  contextWindowSize: number;
+  artifacts: AnimusArtifact[];
+  color?: string;
+  icon?: string;
+}
+
+export interface AnimusRunDiff {
+  stat: string;
+  files: Array<{
+    path: string;
+    status: string;
+    additions: number;
+    deletions: number;
+    patch: string;
+  }>;
+  truncated: boolean;
+}
+
 export interface AnimusRunInspection {
   run: AnimusRun;
   sessions: AnimusAgentSession[];
+  turns: AnimusRunTurn[];
+  agents: AnimusAgentSummary[];
+  orchestratorAgentId: string;
+  artifactKinds: Record<string, { label: string; description?: string }>;
+  prState: AnimusPrState | null;
+  envState: AnimusEnvironmentState;
   artifacts: AnimusArtifact[];
   pendingApprovals: AnimusApproval[];
   telemetry: AnimusTelemetry | null;
@@ -171,6 +257,7 @@ export interface AnimusProviderInfo {
   displayName: string;
   version: string;
   installed: boolean;
+  enabled: boolean;
   executablePath: string | null;
   args: string[];
   source: "local" | "antigravity-cli" | "acp-registry" | "builtin" | "custom";
@@ -507,6 +594,21 @@ export class AnimusApiError extends Error {
 
 const DAEMON_OFFLINE_ERROR_CODES = new Set(["DAEMON_OFFLINE", "DAEMON_UNREACHABLE"]);
 
+/**
+ * A daemon started before a Runs API change keeps serving its old payload. Detect the
+ * missing fields so the workspace shows an actionable message instead of crashing.
+ */
+export function assertRunInspection(payload: AnimusRunInspection): AnimusRunInspection {
+  if (!Array.isArray(payload?.agents)) {
+    throw new AnimusApiError(
+      "The Animus daemon is serving an older Runs API. Restart it with `animus daemon restart`, then reload.",
+      502,
+      "DAEMON_STALE",
+    );
+  }
+  return payload;
+}
+
 export function isDaemonOfflineError(error: unknown): boolean {
   if (!(error instanceof AnimusApiError)) {
     return false;
@@ -658,16 +760,22 @@ export const animusClient = {
   getRun: (runId: string, includeDeltas = false) =>
     apiRequest<AnimusRunInspection>(
       `/runs/${encodeURIComponent(runId)}${includeDeltas ? "?deltas=1" : ""}`,
-    ),
-  approveRun: (runId: string, approved: boolean, reason?: string) =>
+    ).then(assertRunInspection),
+  approveRun: (
+    runId: string,
+    approved: boolean,
+    reason?: string,
+    steer = false,
+    approvalId?: string,
+  ) =>
     apiRequest<{ approval: AnimusApproval }>(`/runs/${encodeURIComponent(runId)}/approve`, {
       method: "POST",
-      body: JSON.stringify({ approved, reason }),
+      body: JSON.stringify({ approved, reason, steer, approvalId }),
     }),
-  replyRun: (runId: string, message: string) =>
+  replyRun: (runId: string, message: string, approvalId?: string) =>
     apiRequest<{ approval: AnimusApproval }>(`/runs/${encodeURIComponent(runId)}/reply`, {
       method: "POST",
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, approvalId }),
     }),
   resumeRun: (runId: string, message?: string) =>
     apiRequest<{ run: AnimusRun }>(`/runs/${encodeURIComponent(runId)}/resume`, {
@@ -676,6 +784,40 @@ export const animusClient = {
     }),
   cancelRun: (runId: string) =>
     apiRequest<{ run: AnimusRun }>(`/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: "POST",
+    }),
+  sendRunMessage: (
+    runId: string,
+    input: { message: string; agentId?: string; contextMode?: "resume" | "fresh" },
+  ) =>
+    apiRequest<{ run: AnimusRun }>(`/runs/${encodeURIComponent(runId)}/messages`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  stopRunAgent: (runId: string, agentId: string) =>
+    apiRequest<{ stopped: boolean }>(
+      `/runs/${encodeURIComponent(runId)}/sessions/${encodeURIComponent(agentId)}/stop`,
+      { method: "POST" },
+    ),
+  settleRun: (runId: string) =>
+    apiRequest<{ run: AnimusRun }>(`/runs/${encodeURIComponent(runId)}/settle`, { method: "POST" }),
+  archiveRun: (runId: string) =>
+    apiRequest<{ run: AnimusRun }>(`/runs/${encodeURIComponent(runId)}/archive`, {
+      method: "POST",
+    }),
+  unarchiveRun: (runId: string) =>
+    apiRequest<{ run: AnimusRun }>(`/runs/${encodeURIComponent(runId)}/unarchive`, {
+      method: "POST",
+    }),
+  controlRunEnvironment: (runId: string, action: "pause" | "wake" | "teardown") =>
+    apiRequest<{ run: AnimusRun }>(`/runs/${encodeURIComponent(runId)}/environment`, {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    }),
+  getRunDiff: (runId: string) =>
+    apiRequest<AnimusRunDiff>(`/runs/${encodeURIComponent(runId)}/diff`),
+  triggerRunDelivery: (runId: string, action: RunDeliveryAction) =>
+    apiRequest<{ result: unknown }>(`/runs/${encodeURIComponent(runId)}/delivery/${action}`, {
       method: "POST",
     }),
   fetchArtifactText: async (runId: string, artifactId: string): Promise<string> => {
@@ -756,6 +898,11 @@ export const animusClient = {
   removeLocalProvider: (id: string) =>
     apiRequest<{ removed: boolean }>(`/runtimes/local/${encodeURIComponent(id)}`, {
       method: "DELETE",
+    }),
+  setProviderEnabled: (id: string, enabled: boolean) =>
+    apiRequest<{ runtime: AnimusProviderInfo }>(`/runtimes/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
     }),
   syncProviderCapabilities: async (id: string) =>
     (

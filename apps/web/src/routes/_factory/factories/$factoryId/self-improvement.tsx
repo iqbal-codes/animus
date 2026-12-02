@@ -388,7 +388,7 @@ function SelfImprovementPage() {
             <div className="divide-y rounded-lg border bg-card">
               {candidateRuns.slice(0, 20).map((run) => {
                 const checked = selectedRunIds.includes(run.id);
-                const isAnomaly = run.fixLoopCount >= 2 || run.status === "failed";
+                const isAnomaly = run.fixLoopCount >= 2 || Boolean(run.needsAttentionReason);
                 return (
                   <label
                     key={run.id}

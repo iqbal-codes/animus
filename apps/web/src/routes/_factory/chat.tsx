@@ -73,8 +73,12 @@ import {
   ChatProviderModelPicker,
   ChatThinkingPicker,
   isAvailableChatProvider,
+  resolveDefaultChatProviderId,
 } from "@/components/factory-shell/chat-model-pickers";
-import { useFactoryTopbarTitle } from "@/components/factory-shell/factory-topbar-context";
+import {
+  FactoryTopbarActions,
+  useFactoryTopbarTitle,
+} from "@/components/factory-shell/factory-topbar-context";
 import {
   animusClient,
   type AnimusFactory,
@@ -862,11 +866,14 @@ function ControlChatPage() {
 
   const availableProviders = useMemo(() => providers.filter(isAvailableChatProvider), [providers]);
 
-  const defaultProviderId = useMemo(() => {
-    const configured = onboarding?.userConfig.defaults.orchestrator_harness;
-    if (configured && availableProviders.some((p) => p.id === configured)) return configured;
-    return availableProviders[0]?.id ?? configured ?? "";
-  }, [onboarding?.userConfig.defaults.orchestrator_harness, availableProviders]);
+  const defaultProviderId = useMemo(
+    () =>
+      resolveDefaultChatProviderId(
+        onboarding?.userConfig.defaults.orchestrator_harness,
+        availableProviders,
+      ),
+    [onboarding?.userConfig.defaults.orchestrator_harness, availableProviders],
+  );
 
   const defaultModelId = onboarding?.userConfig.defaults.orchestrator_model ?? "default";
   const defaultThinkingLevel: AnimusThinkingLevel =
@@ -902,9 +909,14 @@ function ControlChatPage() {
       ? (factories[0]?.id ?? "")
       : draftFactoryId;
 
+  const validDraftProviderId =
+    draftProviderId && availableProviders.some((p) => p.id === draftProviderId)
+      ? draftProviderId
+      : null;
+
   const effectiveProviderId = sessionStarted
-    ? activeChatData?.chat.harnessId || draftProviderId || defaultProviderId
-    : (draftProviderId ?? defaultProviderId);
+    ? activeChatData?.chat.harnessId || validDraftProviderId || defaultProviderId
+    : (validDraftProviderId ?? defaultProviderId);
 
   const effectiveModelId = sessionStarted
     ? (sessionModelOverride ?? activeChatData?.chat.model ?? draftModelId ?? defaultModelId)
@@ -1241,8 +1253,16 @@ function ControlChatPage() {
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+      <FactoryTopbarActions>
+        <ChatHistoryPopover
+          chats={chats}
+          activeChatId={activeChatId}
+          onSelectChat={handleSelectChat}
+          onDeleteChat={handleDeleteChat}
+        />
+      </FactoryTopbarActions>
       <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
-        {/* Minimal floating top strip for History popover & New Chat */}
+        {/* Chat context and New Chat action */}
         <div
           className={cn(
             "flex h-11 shrink-0 items-center justify-between gap-2 px-4 sm:px-6",
@@ -1276,12 +1296,6 @@ function ControlChatPage() {
                 <span>New chat</span>
               </Button>
             ) : null}
-            <ChatHistoryPopover
-              chats={chats}
-              activeChatId={activeChatId}
-              onSelectChat={handleSelectChat}
-              onDeleteChat={handleDeleteChat}
-            />
           </div>
         </div>
 

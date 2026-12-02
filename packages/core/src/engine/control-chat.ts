@@ -11,7 +11,11 @@ import { UserConfigStore } from "../onboarding/user-config.ts";
 import type { AnimusPaths } from "../paths.ts";
 import { PermissionEvaluator } from "../permissions/evaluator.ts";
 import { runAcpPrompt, type AcpPromptAttachment } from "../runtime/acp-client.ts";
-import type { AcpRuntimeRegistry } from "../runtime/registry.ts";
+import {
+  formatProviderDisabledError,
+  type AcpRuntimeRegistry,
+  type InstalledRuntimeInfo,
+} from "../runtime/registry.ts";
 import type { CredentialStore } from "../secrets/store.ts";
 import type { AnimusDatabase } from "../storage/db.ts";
 import {
@@ -331,20 +335,41 @@ export class ControlChatEngine {
 
     const userCfg = new UserConfigStore(this.paths.userConfigPath).load();
     const installed = this.runtimeRegistry.listInstalledOnly();
+    const enabledInstalled = installed.filter((r) => r.enabled);
     const isStarted = existing.messages.length > 0;
 
     // Provider and factory lock once the first message has been sent.
     const lockedHarnessId = existing.chat.harnessId?.trim() || undefined;
     const requestedHarnessId = !isStarted ? options.harnessId?.trim() || undefined : undefined;
-    const preferredHarnessId =
-      lockedHarnessId ?? requestedHarnessId ?? userCfg.defaults.orchestrator_harness;
-    const harnessId = installed.some((r) => r.id === preferredHarnessId)
-      ? preferredHarnessId
-      : installed[0]?.id;
+    const explicitHarnessId = lockedHarnessId ?? requestedHarnessId;
+
+    let harnessId: string | undefined;
+    if (explicitHarnessId) {
+      let explicitInfo: InstalledRuntimeInfo | undefined;
+      try {
+        explicitInfo = this.runtimeRegistry.getRuntimeInfo(explicitHarnessId);
+      } catch {
+        explicitInfo = undefined;
+      }
+      if (explicitInfo?.installed && !explicitInfo.enabled) {
+        throw new Error(formatProviderDisabledError(explicitHarnessId));
+      }
+      harnessId =
+        enabledInstalled.find(
+          (r) => r.id === explicitHarnessId || r.canonicalId === explicitInfo?.canonicalId,
+        )?.id ?? enabledInstalled[0]?.id;
+    } else {
+      const preferredHarnessId = userCfg.defaults.orchestrator_harness;
+      harnessId = enabledInstalled.some((r) => r.id === preferredHarnessId)
+        ? preferredHarnessId
+        : enabledInstalled[0]?.id;
+    }
 
     if (!harnessId) {
       throw new Error(
-        "No ACP Provider is configured yet. Open Settings -> Providers or run `animus setup` first.",
+        installed.length > 0
+          ? "All installed ACP Providers are disabled. Enable one in Settings → Providers."
+          : "No ACP Provider is configured yet. Open Settings -> Providers or run `animus setup` first.",
       );
     }
 

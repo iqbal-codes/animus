@@ -4,6 +4,7 @@ import { toast } from "sonner";
 
 import {
   AnimusApiError,
+  assertRunInspection,
   isDaemonOfflineError,
   type AnimusTimelineItem,
 } from "../src/lib/animus-client";
@@ -269,5 +270,31 @@ describe("AnimusDaemonSocket WebSocket client", () => {
       spy.mockRestore();
       queryClient.clear();
     }
+  });
+});
+
+describe("stale daemon Runs API", () => {
+  it("reports an actionable error when the daemon predates the current Run inspection payload", () => {
+    const stale = {
+      run: { id: "run_old" },
+      pendingApprovals: [],
+      timeline: [],
+    } as unknown as Parameters<typeof assertRunInspection>[0];
+    try {
+      assertRunInspection(stale);
+      throw new Error("expected a stale daemon error");
+    } catch (error) {
+      expect(error).toBeInstanceOf(AnimusApiError);
+      expect((error as AnimusApiError).code).toBe("DAEMON_STALE");
+      expect((error as Error).message).toContain("animus daemon restart");
+    }
+    // A current daemon payload passes through unchanged.
+    const current = {
+      run: { id: "run_new" },
+      agents: [],
+      pendingApprovals: [],
+      timeline: [],
+    } as unknown as Parameters<typeof assertRunInspection>[0];
+    expect(assertRunInspection(current)).toBe(current);
   });
 });

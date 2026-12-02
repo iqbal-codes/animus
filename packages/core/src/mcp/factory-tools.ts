@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import {
-  ARTIFACT_KINDS,
+  artifactKindSchema,
   ESCALATION_CATEGORIES,
   MERGE_METHODS,
   PROPOSAL_CATEGORIES,
@@ -15,6 +15,10 @@ import {
   type ProposalScope,
 } from "../config/schema.ts";
 import { readScopedSkillFile, type ResolvedSkill } from "../extensions/resolver.ts";
+import { reviewPayloadSchema, type ReviewPayload } from "../delivery/github-delivery.ts";
+import type { WorktreeDiff } from "../workspace/worktree.ts";
+import type { AgentStatusSnapshot } from "../engine/session-coordinator.ts";
+import type { UpdateArtifactInput } from "../storage/artifacts.ts";
 import type { ArtifactRow } from "../storage/schema.ts";
 
 export interface DelegateAgentArgs {
@@ -32,6 +36,15 @@ export interface DelegateAgentOutcome {
   createdArtifacts: Array<{ id: string; kind: string; title: string; isBinary: boolean }>;
 }
 
+type HumanGate = { pausedForHuman: true; approvalId: string };
+type AgentHandle = { sessionId: string; turnId: string; agentId: string; status: "running" };
+type SpawnAgentInput = {
+  agentId: string;
+  task: string;
+  artifactIds?: string[];
+  contextMode?: "resume" | "fresh";
+};
+
 export interface FactoryToolsCallbacks {
   role: "orchestrator" | "worker" | "retrospective";
   allowPreview: boolean;
@@ -45,12 +58,24 @@ export interface FactoryToolsCallbacks {
     mimeType?: string;
     metadata?: Record<string, unknown>;
   }) => ArtifactRow;
+  updateArtifact?: (
+    args: Omit<UpdateArtifactInput, "runId" | "agentId" | "sessionId">,
+  ) => ArtifactRow;
   listArtifacts: (kind?: ArtifactKind) => ArtifactRow[];
   readArtifact: (artifactId: string) => {
     artifact: ArtifactRow;
     content: string;
   };
-  startPreview?: () => Promise<{ previewUrl: string; port: number }>;
+  publishPr?: (mode: "draft" | "sync" | "ready") => Promise<unknown>;
+  uploadEvidence?: () => Promise<unknown>;
+  submitReview?: (review: ReviewPayload) => ArtifactRow | Promise<ArtifactRow>;
+  attachScreencapture?: (args: {
+    title: string;
+    filePath: string;
+    metadata: Record<string, unknown>;
+  }) => ArtifactRow;
+  getWorkspaceDiff?: () => WorktreeDiff;
+  startPreview?: (pin?: boolean) => Promise<{ previewUrl: string; port: number }>;
   stopPreview?: () => Promise<boolean>;
   // Orchestrator (and optionally workers with can_escalate: true)
   escalateToOperator?: (args: {
@@ -60,18 +85,27 @@ export interface FactoryToolsCallbacks {
     options?: string[];
     recommended?: string;
     artifactIds?: string[];
-  }) => Promise<{ response: string }>;
+  }) => Promise<HumanGate>;
   // Orchestrator-only
   selectPlaybook?: (args: {
     playbookId: string;
     reason?: string;
   }) => Promise<{ selected: boolean; playbookId: string; reason?: string }>;
-  delegateAgent?: (args: DelegateAgentArgs) => Promise<DelegateAgentOutcome>;
+  delegateAgent?: (
+    args: DelegateAgentArgs,
+  ) => Promise<DelegateAgentOutcome | AgentHandle | HumanGate>;
+  spawnAgent?: (args: SpawnAgentInput) => AgentHandle | HumanGate;
+  waitAgents?: (args: {
+    agentIds?: string[];
+    timeoutSeconds?: number;
+  }) => Promise<{ noop: boolean; agents: AgentStatusSnapshot[]; instruction?: string }>;
+  stopAgent?: (agentId: string) => { stopped: boolean };
+  listAgents?: () => AgentStatusSnapshot[];
   requestApproval?: (args: {
     title: string;
     summary: string;
     artifactIds?: string[];
-  }) => Promise<{ approved: boolean; response?: string }>;
+  }) => Promise<HumanGate>;
   mergePr?: (args: {
     prUrl?: string;
     confidence: number;
@@ -133,7 +167,7 @@ export function createFactoryMcpServer(callbacks: FactoryToolsCallbacks): McpSer
         description:
           "Publish a structured document or attach a binary evidence file (screenshot, video, trace, log) as a Run Artifact for handoff.",
         inputSchema: {
-          kind: z.enum(ARTIFACT_KINDS),
+          kind: artifactKindSchema,
           title: z.string().min(1),
           content: z.string().optional(),
           file_path: z.string().optional(),
@@ -167,12 +201,38 @@ export function createFactoryMcpServer(callbacks: FactoryToolsCallbacks): McpSer
     );
   }
 
+  const updateArtifact = callbacks.updateArtifact;
+  if (callbacks.role !== "retrospective" && updateArtifact) {
+    server.registerTool(
+      "update_artifact",
+      {
+        description: "Update an existing living Artifact and return its new version.",
+        inputSchema: {
+          artifact_id: z.string().min(1),
+          title: z.string().min(1).optional(),
+          content: z.string().optional(),
+          metadata: z.record(z.string(), z.unknown()).optional(),
+          merge_metadata: z.boolean().optional(),
+        },
+      },
+      async (args) =>
+        textResult(
+          updateArtifact({
+            artifactId: args.artifact_id,
+            title: args.title,
+            content: args.content,
+            metadata: args.metadata,
+            mergeMetadata: args.merge_metadata,
+          }),
+        ),
+    );
+  }
   server.registerTool(
     "list_artifacts",
     {
       description: "List Artifacts published in this Run, optionally filtered by kind.",
       inputSchema: {
-        kind: z.enum(ARTIFACT_KINDS).optional(),
+        kind: artifactKindSchema.optional(),
       },
     },
     async (args) => {
@@ -239,6 +299,48 @@ export function createFactoryMcpServer(callbacks: FactoryToolsCallbacks): McpSer
     },
   );
 
+  const attachScreencapture = callbacks.attachScreencapture;
+  if (callbacks.role === "worker" && attachScreencapture) {
+    server.registerTool(
+      "attach_screencapture",
+      {
+        description:
+          "Attach a captured image or video using a pairing key for before/after comparison.",
+        inputSchema: {
+          title: z.string().min(1),
+          file_path: z.string().min(1),
+          phase: z.enum(["before", "after", "impl"]).optional(),
+          pair_key: z.string().optional(),
+          viewport: z.string().optional(),
+          route: z.string().optional(),
+          testcase_id: z.string().optional(),
+        },
+      },
+      async ({ title, file_path, ...metadata }) =>
+        textResult(attachScreencapture({ title, filePath: file_path, metadata })),
+    );
+  }
+
+  const submitReview = callbacks.submitReview;
+  if (callbacks.role === "worker" && submitReview) {
+    server.registerTool(
+      "submit_pr_review",
+      {
+        description: "Record a structured review for deterministic posting to the Run PR.",
+        inputSchema: reviewPayloadSchema.shape,
+      },
+      async (args) => textResult(await submitReview(reviewPayloadSchema.parse(args))),
+    );
+  }
+  const getWorkspaceDiff = callbacks.getWorkspaceDiff;
+  if (callbacks.role === "worker" && getWorkspaceDiff) {
+    server.registerTool(
+      "get_workspace_diff",
+      { description: "Read the Run Workspace diff against its base." },
+      async () => textResult(getWorkspaceDiff()),
+    );
+  }
+
   if (callbacks.allowPreview && callbacks.startPreview && callbacks.stopPreview) {
     const startPreviewFn = callbacks.startPreview;
     const stopPreviewFn = callbacks.stopPreview;
@@ -248,11 +350,11 @@ export function createFactoryMcpServer(callbacks: FactoryToolsCallbacks): McpSer
       {
         description:
           "Start the Factory's configured workspace preview hook on an isolated dynamic port and return its live PREVIEW_URL.",
-        inputSchema: {},
+        inputSchema: { pin: z.boolean().optional() },
       },
-      async () => {
+      async ({ pin }) => {
         try {
-          const info = await startPreviewFn();
+          const info = await startPreviewFn(pin);
           return textResult(info);
         } catch (error) {
           return textResult(error instanceof Error ? error.message : String(error), true);
@@ -333,13 +435,78 @@ export function createFactoryMcpServer(callbacks: FactoryToolsCallbacks): McpSer
       );
     }
 
+    const spawnAgent = callbacks.spawnAgent;
+    if (spawnAgent) {
+      for (const name of ["spawn_agent", "send_agent"]) {
+        server.registerTool(
+          name,
+          {
+            description:
+              "Start a specialist Turn and immediately return its handle. Resume its context by default.",
+            inputSchema: {
+              agent_id: z.string().min(1),
+              task: z.string().min(1),
+              artifact_ids: z.array(z.string()).optional(),
+              context_mode: z.enum(["resume", "fresh"]).optional(),
+            },
+          },
+          async (args) =>
+            textResult(
+              spawnAgent({
+                agentId: args.agent_id,
+                task: args.task,
+                artifactIds: args.artifact_ids,
+                contextMode: args.context_mode,
+              }),
+            ),
+        );
+      }
+    }
+    const waitAgents = callbacks.waitAgents;
+    if (waitAgents) {
+      server.registerTool(
+        "wait_agents",
+        {
+          description:
+            "Wait briefly for a specialist to finish. End your Turn to be woken automatically.",
+          inputSchema: {
+            agent_ids: z.array(z.string()).optional(),
+            timeout_seconds: z.number().int().nonnegative().optional(),
+          },
+        },
+        async (args) =>
+          textResult(
+            await waitAgents({ agentIds: args.agent_ids, timeoutSeconds: args.timeout_seconds }),
+          ),
+      );
+    }
+    const stopAgent = callbacks.stopAgent;
+    if (stopAgent) {
+      server.registerTool(
+        "stop_agent",
+        {
+          description: "Stop one specialist's active Turn.",
+          inputSchema: { agent_id: z.string().min(1) },
+        },
+        async ({ agent_id }) => textResult(stopAgent(agent_id)),
+      );
+    }
+    const listAgents = callbacks.listAgents;
+    if (listAgents) {
+      server.registerTool(
+        "list_agents",
+        { description: "List Run Agent Sessions and their Turn status." },
+        async () => textResult(listAgents()),
+      );
+    }
+
     if (callbacks.delegateAgent) {
       const delegateFn = callbacks.delegateAgent;
       server.registerTool(
         "delegate_agent",
         {
           description:
-            "Delegate a task to a specialized Agent in this Factory. Defaults to a fresh ACP session; set resume_session=true only when continuing prior dialogue.",
+            "Compatibility delegation. Returns the specialist result if available within 25 seconds. Use spawn_agent for asynchronous delegation.",
           inputSchema: {
             agent_id: z.string().min(1),
             task: z.string().min(1),
@@ -388,13 +555,38 @@ export function createFactoryMcpServer(callbacks: FactoryToolsCallbacks): McpSer
       );
     }
 
+    const publishPr = callbacks.publishPr;
+    if (publishPr) {
+      server.registerTool(
+        "publish_pr",
+        {
+          description: "Commit workspace changes and publish or sync a verified pull request.",
+          inputSchema: { mode: z.enum(["draft", "sync"]).default("sync") },
+        },
+        async ({ mode }) => textResult(await publishPr(mode)),
+      );
+      server.registerTool(
+        "promote_pr_ready",
+        { description: "Mark the verified draft PR ready once guardrails pass." },
+        async () => textResult(await publishPr("ready")),
+      );
+    }
+    const uploadEvidence = callbacks.uploadEvidence;
+    if (uploadEvidence) {
+      server.registerTool(
+        "upload_evidence_to_pr",
+        { description: "Sync Run screencaptures to the pull request." },
+        async () => textResult(await uploadEvidence()),
+      );
+    }
+
     if (callbacks.mergePr) {
       const mergeFn = callbacks.mergePr;
       server.registerTool(
         "merge_pr",
         {
           description:
-            "Autonomously merge the Run's pull request (HOTL) when guardrails.merge_policy permits and all deterministic verification preconditions (QA pass, review approval, confidence threshold, non-sensitive paths) are satisfied.",
+            "Autonomously merge the Run's pull request (HOTL) when guardrails.merge_policy permits and all Factory verification and path rules are satisfied.",
           inputSchema: {
             pr_url: z.string().min(1).optional(),
             confidence: z.number().min(0).max(1),
@@ -416,6 +608,17 @@ export function createFactoryMcpServer(callbacks: FactoryToolsCallbacks): McpSer
 
     if (callbacks.finishRun) {
       const finishFn = callbacks.finishRun;
+      server.registerTool(
+        "settle_run",
+        {
+          description: "Settle a Run after it meets Factory verification guardrails.",
+          inputSchema: { summary: z.string().min(1), pr_url: z.string().optional() },
+        },
+        async ({ summary, pr_url }) => {
+          const result = await finishFn({ status: "completed", summary, prUrl: pr_url });
+          return textResult(result, !result.accepted);
+        },
+      );
       server.registerTool(
         "finish_run",
         {

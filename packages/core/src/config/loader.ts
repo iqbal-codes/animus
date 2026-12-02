@@ -65,6 +65,7 @@ function parsePlaybookMarkdown(filePath: string, repoPath: string): LoadedPlaybo
       name: fallbackId,
       description: "",
       whenToUse: "",
+      hooks: { after_agent: {} },
       body: raw.trim(),
       sourceFile: rel,
     };
@@ -97,6 +98,7 @@ function parsePlaybookMarkdown(filePath: string, repoPath: string): LoadedPlaybo
     name: result.data.name,
     description: result.data.description,
     whenToUse: result.data.when_to_use,
+    hooks: result.data.hooks,
     body: (fmMatch[2] ?? "").trim(),
     sourceFile: rel,
   };

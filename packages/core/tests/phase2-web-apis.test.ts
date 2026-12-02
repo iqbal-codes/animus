@@ -54,6 +54,7 @@ describe("Phase 2 Core APIs: fs-browser, config writers, 2-scope Self-Improvemen
         harness: "agy-multi",
         model: "gemini-4-hydrogen",
         thinking_level: "high",
+        context_mode: "resume",
         harness_options: {},
         permission_profile: "read_only",
         permissions: {

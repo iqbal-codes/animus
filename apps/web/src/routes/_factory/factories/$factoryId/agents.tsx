@@ -21,7 +21,10 @@ import {
 import { Spinner } from "@animus/ui/components/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@animus/ui/components/tabs";
 
-import { AgentEditorDialog } from "@/components/factory-shell/agent-editor-dialog";
+import {
+  AgentEditorDialog,
+  partitionAgentProviders,
+} from "@/components/factory-shell/agent-editor-dialog";
 import {
   FactoryTopbarActions,
   useFactoryTopbarTitle,
@@ -54,7 +57,14 @@ function FactoryAgentsPage() {
     isNew: boolean;
   } | null>(null);
 
-  const installedProviders = useMemo(() => providers.filter((p) => p.installed), [providers]);
+  const { installedProviders, disabledProviders } = useMemo(
+    () => partitionAgentProviders(providers),
+    [providers],
+  );
+  const disabledProviderIds = useMemo(
+    () => new Set(disabledProviders.map((p) => p.id)),
+    [disabledProviders],
+  );
 
   if (isPending || !payload) {
     return (
@@ -174,6 +184,14 @@ function FactoryAgentsPage() {
                       <Badge variant="outline" className="font-mono text-xs">
                         {orchestrator.harness} / {orchestrator.model}
                       </Badge>
+                      {disabledProviderIds.has(orchestrator.harness) ? (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-400"
+                        >
+                          Disabled
+                        </Badge>
+                      ) : null}
                       <Badge variant="secondary" className="text-xs">
                         thinking: {orchestrator.thinking_level}
                       </Badge>
@@ -227,6 +245,14 @@ function FactoryAgentsPage() {
                       <Badge variant="secondary" className="font-mono text-[10px]">
                         {agent.harness} / {agent.model}
                       </Badge>
+                      {disabledProviderIds.has(agent.harness) ? (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-400"
+                        >
+                          Disabled
+                        </Badge>
+                      ) : null}
                       <Badge variant="outline" className="text-[10px]">
                         {agent.permission_profile}
                       </Badge>
@@ -333,6 +359,7 @@ function FactoryAgentsPage() {
         isNew={editingAgent?.isNew ?? false}
         orchestratorId={orchestratorId}
         installedProviders={installedProviders}
+        disabledProviders={disabledProviders}
         availableSkillItems={resolvedSkillItems}
         configuredMcpNames={configuredMcpNames}
         contextDocsDetected={contextDocsDetected}

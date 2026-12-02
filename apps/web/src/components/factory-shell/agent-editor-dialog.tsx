@@ -335,6 +335,13 @@ const FIELD_TAB_MAP: Record<string, AgentTabId> = {
   context: "context",
 };
 
+export function partitionAgentProviders(providers: readonly AnimusProviderInfo[]) {
+  return {
+    installedProviders: providers.filter((p) => p.installed && p.enabled !== false),
+    disabledProviders: providers.filter((p) => p.installed && p.enabled === false),
+  };
+}
+
 export interface AgentEditorDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -343,6 +350,7 @@ export interface AgentEditorDialogProps {
   isNew: boolean;
   orchestratorId: string;
   installedProviders: AnimusProviderInfo[];
+  disabledProviders?: AnimusProviderInfo[];
   availableSkillItems: AnimusSkillItem[];
   configuredMcpNames: string[];
   contextDocsDetected: string[];
@@ -357,6 +365,7 @@ export function AgentEditorDialog({
   isNew,
   orchestratorId,
   installedProviders,
+  disabledProviders,
   availableSkillItems,
   configuredMcpNames,
   contextDocsDetected,
@@ -373,6 +382,7 @@ export function AgentEditorDialog({
             isNew={isNew}
             orchestratorId={orchestratorId}
             installedProviders={installedProviders}
+            disabledProviders={disabledProviders}
             availableSkillItems={availableSkillItems}
             configuredMcpNames={configuredMcpNames}
             contextDocsDetected={contextDocsDetected}
@@ -391,6 +401,7 @@ function AgentEditorDialogForm({
   isNew,
   orchestratorId,
   installedProviders,
+  disabledProviders,
   availableSkillItems,
   configuredMcpNames,
   contextDocsDetected,
@@ -402,6 +413,7 @@ function AgentEditorDialogForm({
   isNew: boolean;
   orchestratorId: string;
   installedProviders: AnimusProviderInfo[];
+  disabledProviders?: AnimusProviderInfo[];
   availableSkillItems: AnimusSkillItem[];
   configuredMcpNames: string[];
   contextDocsDetected: string[];
@@ -409,6 +421,20 @@ function AgentEditorDialogForm({
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
+  const selectableProviders = useMemo(
+    () => installedProviders.filter((p) => p.enabled !== false),
+    [installedProviders],
+  );
+  const allDisabledProviders = useMemo(() => {
+    const byId = new Map<string, AnimusProviderInfo>();
+    for (const p of installedProviders) {
+      if (p.enabled === false) byId.set(p.id, p);
+    }
+    for (const p of disabledProviders ?? []) {
+      if (p.installed && p.enabled === false) byId.set(p.id, p);
+    }
+    return [...byId.values()];
+  }, [installedProviders, disabledProviders]);
   const [activeTab, setActiveTab] = useState<AgentTabId>("general");
   const [skillSearch, setSkillSearch] = useState("");
   const [customModelInput, setCustomModelInput] = useState(false);
@@ -739,7 +765,10 @@ function AgentEditorDialogForm({
                 <ProviderModelFields
                   harness={harness}
                   discovery={
-                    installedProviders.find((provider) => provider.id === harness.trim())?.discovery
+                    selectableProviders.find((provider) => provider.id === harness.trim())
+                      ?.discovery ??
+                    allDisabledProviders.find((provider) => provider.id === harness.trim())
+                      ?.discovery
                   }
                   model={model}
                   thinkingLevel={thinkingLevel}
@@ -791,7 +820,8 @@ function AgentEditorDialogForm({
                               return (
                                 <ProviderSelectField
                                   value={field.state.value}
-                                  installedProviders={installedProviders}
+                                  installedProviders={selectableProviders}
+                                  disabledProviders={allDisabledProviders}
                                   legacyHarness={agent.harness}
                                   loggingInProviderId={loggingInProviderId}
                                   invalid={showInvalid}
@@ -1298,6 +1328,7 @@ function ProfileSyncEffect({
 function ProviderSelectField({
   value,
   installedProviders,
+  disabledProviders,
   legacyHarness,
   loggingInProviderId,
   invalid,
@@ -1308,6 +1339,7 @@ function ProviderSelectField({
 }: {
   value: string;
   installedProviders: AnimusProviderInfo[];
+  disabledProviders: AnimusProviderInfo[];
   legacyHarness: string;
   loggingInProviderId: string | null;
   invalid: boolean;
@@ -1326,17 +1358,28 @@ function ProviderSelectField({
     () => installedProviders.find((p) => p.id === value),
     [installedProviders, value],
   );
+  const selectedDisabledProvider = useMemo(
+    () => (!selectedProvider ? disabledProviders.find((p) => p.id === value) : undefined),
+    [disabledProviders, selectedProvider, value],
+  );
   const selectedNeedsLogin = selectedProvider?.discovery?.authenticated === false;
-  const selectedNotInstalled = Boolean(value && !selectedProvider);
+  const selectedDisabled = Boolean(selectedDisabledProvider);
+  const selectedNotInstalled = Boolean(value && !selectedProvider && !selectedDisabledProvider);
 
+  const hasLegacyDisabled = Boolean(
+    legacyHarness &&
+    !installedProviders.some((p) => p.id === legacyHarness) &&
+    disabledProviders.some((p) => p.id === legacyHarness),
+  );
   const hasLegacyNotInstalled = Boolean(
-    legacyHarness && !installedProviders.some((p) => p.id === legacyHarness),
+    legacyHarness && !installedProviders.some((p) => p.id === legacyHarness) && !hasLegacyDisabled,
   );
 
-  const selectedLabel = selectedProvider
-    ? selectedProvider.displayName && selectedProvider.displayName !== selectedProvider.id
-      ? `${selectedProvider.displayName} (${selectedProvider.id})`
-      : selectedProvider.id
+  const displayProvider = selectedProvider ?? selectedDisabledProvider;
+  const selectedLabel = displayProvider
+    ? displayProvider.displayName && displayProvider.displayName !== displayProvider.id
+      ? `${displayProvider.displayName} (${displayProvider.id})`
+      : displayProvider.id
     : value;
 
   return (
@@ -1375,6 +1418,13 @@ function ProviderSelectField({
                   >
                     Needs login
                   </Badge>
+                ) : selectedDisabled ? (
+                  <Badge
+                    variant="outline"
+                    className="h-4.5 shrink-0 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] font-medium text-amber-700 dark:text-amber-400"
+                  >
+                    Disabled
+                  </Badge>
                 ) : selectedNotInstalled ? (
                   <Badge
                     variant="outline"
@@ -1396,9 +1446,11 @@ function ProviderSelectField({
           sideOffset={4}
           className="w-(--anchor-width)! min-w-72! gap-0.5! p-1.5! backdrop-blur-2xl"
         >
-          {installedProviders.length === 0 && !hasLegacyNotInstalled ? (
+          {installedProviders.length === 0 && !hasLegacyNotInstalled && !hasLegacyDisabled ? (
             <div className="px-2.5 py-3 text-xs text-muted-foreground">
-              No installed ACP providers detected. Install one in Settings → Providers.
+              {disabledProviders.length > 0
+                ? "All installed ACP providers are disabled. Enable one in Settings → Providers."
+                : "No installed ACP providers detected. Install one in Settings → Providers."}
             </div>
           ) : (
             <div
@@ -1498,6 +1550,23 @@ function ProviderSelectField({
                 );
               })}
 
+              {hasLegacyDisabled ? (
+                <div className="flex items-center justify-between gap-2 px-2 py-1.5 text-xs text-muted-foreground">
+                  <span className="flex min-w-0 flex-1 items-center gap-2 opacity-60">
+                    <CheckIcon
+                      className={`size-3.5 shrink-0 ${value === legacyHarness ? "opacity-100" : "opacity-0"}`}
+                    />
+                    <span className="truncate font-mono">{legacyHarness}</span>
+                  </span>
+                  <Badge
+                    variant="outline"
+                    className="h-5 shrink-0 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] font-medium text-amber-700 dark:text-amber-400"
+                  >
+                    Disabled
+                  </Badge>
+                </div>
+              ) : null}
+
               {hasLegacyNotInstalled ? (
                 <div className="flex items-center justify-between gap-2 px-2 py-1.5 text-xs text-muted-foreground">
                   <span className="flex min-w-0 flex-1 items-center gap-2 opacity-60">
@@ -1521,7 +1590,9 @@ function ProviderSelectField({
 
       {installedProviders.length === 0 ? (
         <FieldDescription id={descriptionId}>
-          No installed providers detected. Configure one in Settings.
+          {disabledProviders.length > 0
+            ? "All installed providers are disabled. Enable one in Settings → Providers."
+            : "No installed providers detected. Configure one in Settings."}
         </FieldDescription>
       ) : null}
 

@@ -296,25 +296,45 @@ system_prompt: Implement changes following conventions.
       // ---- 2. Wait for fullstack `ask_commands` (`git push*`) permission_ask gate ----
       const permGate = await waitFor(async () => {
         const detail = await client.getRun(triggeredRunId);
-        return detail.run.status === "awaiting_approval" ? detail : null;
+        return detail.run.status === "waiting_human" &&
+          detail.pendingApprovals[0]?.type !== "escalation"
+          ? detail
+          : null;
       });
       expect(permGate.pendingApprovals[0]?.type).toBe("permission_ask");
       expect(permGate.pendingApprovals[0]?.title).toContain("fullstack");
-      await client.approveRun(triggeredRunId, true, "Allowed push to feature branch.");
+      // A stale approval for another gate in the same Run must not resolve this one.
+      await expect(
+        client.approveRun(triggeredRunId, true, "Wrong gate", false, "apr_missing"),
+      ).rejects.toThrow("no longer pending");
+      await client.approveRun(
+        triggeredRunId,
+        true,
+        "Allowed push to feature branch.",
+        false,
+        permGate.pendingApprovals[0]!.id,
+      );
 
       // ---- 3. Wait for Orchestrator `escalate_to_operator` gate -> reply ----
       const escGate = await waitFor(async () => {
         const detail = await client.getRun(triggeredRunId);
-        return detail.run.status === "awaiting_input" ? detail : null;
+        return detail.run.status === "waiting_human" &&
+          detail.pendingApprovals[0]?.type === "escalation"
+          ? detail
+          : null;
       });
       expect(escGate.pendingApprovals[0]?.type).toBe("escalation");
       expect(escGate.pendingApprovals[0]?.prompt).toContain("release note wording");
-      await client.replyToRun(triggeredRunId, "Ship it with v2 notes.");
+      await client.replyToRun(
+        triggeredRunId,
+        "Ship it with v2 notes.",
+        escGate.pendingApprovals[0]!.id,
+      );
 
       // ---- 4. Wait for completion and inspect ALL artifacts, sessions, timeline ----
       const done = await waitFor(async () => {
         const detail = await client.getRun(triggeredRunId);
-        return detail.run.status === "completed" ? detail : null;
+        return detail.run.status === "settled" ? detail : null;
       });
 
       expect(done.run.triggerType).toBe("github_poll");
@@ -366,7 +386,7 @@ system_prompt: Implement changes following conventions.
       expect(Number(qaPass1["visibleArtifactCount"])).toBeGreaterThanOrEqual(2);
 
       // Fullstack Pass 1 & Fix Loop Pass 2 assertions
-      const prArts = done.artifacts.filter((a) => a.kind === "pr_ref");
+      const prArts = done.artifacts.filter((a) => a.kind === "pr");
       expect(prArts).toHaveLength(2);
       const dev1 = await readArtJson(prArts[0]!.id);
       const dev2 = await readArtJson(prArts[1]!.id);
@@ -400,12 +420,17 @@ system_prompt: Implement changes following conventions.
       expect(dev2["acpSessionId"]).not.toBe(dev1["acpSessionId"]); // Brand-new ACP session
       expect(dev2["hasInjectedQaFailure"]).toBe(true); // Received fresh QA failure artifact
 
-      // Confirm SQLite agent_sessions also recorded distinct sessions with resumedFromSessionId === null
       const fullstackSessions = done.sessions.filter((s) => s.agentId === "fullstack");
-      expect(fullstackSessions).toHaveLength(2);
-      expect(fullstackSessions[0]!.id).not.toBe(fullstackSessions[1]!.id);
-      expect(fullstackSessions[0]!.acpSessionId).not.toBe(fullstackSessions[1]!.acpSessionId);
-      expect(fullstackSessions[1]!.resumedFromSessionId).toBeNull();
+      expect(fullstackSessions).toHaveLength(1);
+      const devTurns = done.turns.filter((turn) => turn.agentId === "fullstack");
+      expect(devTurns.at(-1)?.contextMode).toBe("fresh");
+      expect(new Set(devTurns.map((turn) => turn.sessionId)).size).toBe(1);
+      expect(
+        done.timeline.some(
+          (event) =>
+            event.eventType === "context_reset" && event.payload["agentId"] === "fullstack",
+        ),
+      ).toBe(true);
 
       // Confirm worktree received the fixed v2 file while main repo remained untouched
       expect(readFileSync(join(done.run.worktreePath!, "src", "fix.ts"), "utf8")).toContain(
@@ -428,9 +453,9 @@ system_prompt: Implement changes following conventions.
       });
       const run2Done = await waitFor(async () => {
         const detail = await client.getRun(run2.id);
-        return detail.run.status === "completed" ? detail : null;
+        return detail.run.status === "settled" ? detail : null;
       });
-      const run2Pr = run2Done.artifacts.find((a) => a.kind === "pr_ref")!;
+      const run2Pr = run2Done.artifacts.find((a) => a.kind === "pr")!;
       const run2Dev = JSON.parse(
         await (await client.fetchArtifactContent(run2.id, run2Pr.id)).text(),
       ) as Record<string, unknown>;

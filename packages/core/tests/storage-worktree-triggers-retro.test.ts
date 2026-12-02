@@ -57,6 +57,25 @@ describe("Artifacts, Worktrees, Hooks, Poller, and Retrospective Diffs", () => {
       });
       expect(textArt.isBinary).toBe(false);
       expect(store.readTextContent(textArt)).toBe("# Ticket body");
+      const updated = store.update({
+        artifactId: textArt.id,
+        runId: "run_1",
+        agentId: "pm",
+        content: "# Revised ticket",
+        metadata: { passed: true },
+      });
+      expect(updated.id).toBe(textArt.id);
+      expect(updated.version).toBe(2);
+      expect(updated.sha256).not.toBe(textArt.sha256);
+      expect(store.readTextContent(updated)).toBe("# Revised ticket");
+      const retitled = store.update({
+        artifactId: textArt.id,
+        runId: "run_1",
+        agentId: "pm",
+        title: "Revised ticket",
+        metadata: { confidence: 0.9 },
+      });
+      expect(JSON.parse(retitled.metadataJson)).toEqual({ passed: true, confidence: 0.9 });
 
       const samplePng = join(base, "sample.png");
       writeFileSync(samplePng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
@@ -104,7 +123,30 @@ describe("Artifacts, Worktrees, Hooks, Poller, and Retrospective Diffs", () => {
       // Edits in worktree do not touch main working tree
       writeFileSync(join(wt.worktreePath, "new-file.ts"), "export const x = 1;\n");
       expect(existsSync(join(repo, "new-file.ts"))).toBe(false);
+      Bun.spawnSync(["git", "add", "new-file.ts"], { cwd: wt.worktreePath });
       expect(wtMgr.listChangedFiles(wt.worktreePath, "main")).toContain("new-file.ts");
+      expect(wtMgr.getDiff(wt.worktreePath, "main").files[0]).toMatchObject({
+        path: "new-file.ts",
+        status: "A",
+        additions: 1,
+        deletions: 0,
+      });
+
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const writes: string[] = [];
+      const first = wtMgr.withWriteLock(wt.worktreePath, "first", async () => {
+        writes.push("first");
+        await promise;
+      });
+      const second = wtMgr.withWriteLock(wt.worktreePath, "second", async () => {
+        writes.push("second");
+      });
+      expect(wtMgr.isWriteLocked(wt.worktreePath)).toBe(true);
+      expect(writes).toEqual(["first"]);
+      resolve();
+      await Promise.all([first, second]);
+      expect(writes).toEqual(["first", "second"]);
+      expect(wtMgr.isWriteLocked(wt.worktreePath)).toBe(false);
 
       // Start dynamic-port preview server via Bun one-liner
       const preview = await hooks.startPreview({
@@ -118,7 +160,12 @@ describe("Artifacts, Worktrees, Hooks, Poller, and Retrospective Diffs", () => {
               timeout_seconds: 15,
             },
           },
-          retention: { worktree_grace_days: 7, binary_artifact_days: 30, max_binary_mb: 512 },
+          retention: {
+            idle_sleep_minutes: 30,
+            worktree_grace_days: 7,
+            binary_artifact_days: 30,
+            max_binary_mb: 512,
+          },
         },
         env: process.env as Record<string, string>,
       });
@@ -131,6 +178,75 @@ describe("Artifacts, Worktrees, Hooks, Poller, and Retrospective Diffs", () => {
       expect(existsSync(wt.worktreePath)).toBe(false);
     } finally {
       hooks.stopAll();
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("surfaces a failing teardown hook instead of reporting a clean teardown", async () => {
+    const base = mkdtempSync(join(tmpdir(), "animus-teardown-"));
+    const repo = join(base, "repo");
+    initTempGitRepo(repo);
+    const hooks = new WorkspaceHookSupervisor();
+    const wt = new GitWorktreeManager(join(base, "worktrees")).provision({
+      repoPath: repo,
+      factoryId: "fac_1",
+      runId: "run_fail",
+      defaultBranch: "main",
+    });
+    try {
+      await expect(
+        hooks.runTeardownHook({
+          runId: "run_fail",
+          worktreePath: wt.worktreePath,
+          workspace: {
+            hooks: { teardown: "exit 7" },
+            retention: {
+              idle_sleep_minutes: 30,
+              worktree_grace_days: 7,
+              binary_artifact_days: 30,
+              max_binary_mb: 512,
+            },
+          },
+          env: process.env as Record<string, string>,
+        }),
+      ).rejects.toThrow("Workspace hook failed (exit 7)");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps a Run's own changes visible after its branch merged into the base", async () => {
+    const base = mkdtempSync(join(tmpdir(), "animus-base-"));
+    const repo = join(base, "repo");
+    initTempGitRepo(repo);
+    const wtMgr = new GitWorktreeManager(join(base, "worktrees"));
+    try {
+      const wt = wtMgr.provision({
+        repoPath: repo,
+        factoryId: "fac_1",
+        runId: "run_base",
+        defaultBranch: "main",
+      });
+      const baseCommit = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: repo })
+        .stdout.toString()
+        .trim();
+      expect(wt.baseCommit).toBe(baseCommit);
+      writeFileSync(join(wt.worktreePath, "run-file.ts"), "export const run = true;\n");
+      Bun.spawnSync(["git", "add", "run-file.ts"], { cwd: wt.worktreePath });
+      Bun.spawnSync(["git", "commit", "-m", "Run work"], { cwd: wt.worktreePath });
+
+      // Simulate the Run branch landing on the default branch.
+      Bun.spawnSync(["git", "merge", "--ff-only", wt.branchName!], { cwd: repo });
+      Bun.spawnSync(["git", "checkout", "main"], { cwd: wt.worktreePath });
+
+      // Without the pinned base the merge base is HEAD and the diff looks empty.
+      expect(
+        wtMgr.getDiff(wt.worktreePath, "main", wt.baseCommit).files.map((f) => f.path),
+      ).toContain("run-file.ts");
+      expect(wtMgr.listChangedFiles(wt.worktreePath, "main", wt.baseCommit)).toContain(
+        "run-file.ts",
+      );
+    } finally {
       rmSync(base, { recursive: true, force: true });
     }
   });

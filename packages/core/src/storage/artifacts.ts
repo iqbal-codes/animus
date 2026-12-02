@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { and, asc, eq, lte } from "drizzle-orm";
-import type { ArtifactKind } from "../config/schema.ts";
+import { artifactKindSchema, type ArtifactKind } from "../config/schema.ts";
 import type { AnimusDatabase } from "./db.ts";
 import { artifactsTable, type ArtifactRow } from "./schema.ts";
 
@@ -67,6 +67,24 @@ export function inferMimeType(filePath?: string, explicitMime?: string): string 
   return "text/markdown";
 }
 
+const DELIVERY_METADATA_KEYS = [
+  "github_review_id",
+  "github_review_url",
+  "github_review_version",
+  "github_review_commit",
+] as const;
+
+/**
+ * A new Artifact version is a new review or evidence snapshot, so metadata recorded when
+ * the previous version was posted must not make delivery think this version was posted.
+ */
+function withoutStaleDeliveryMetadata(metadata: unknown): Record<string, unknown> {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return {};
+  const copy = { ...(metadata as Record<string, unknown>) };
+  for (const key of DELIVERY_METADATA_KEYS) delete copy[key];
+  return copy;
+}
+
 export function isBinaryMimeType(mimeType: string): boolean {
   if (mimeType.startsWith("text/")) return false;
   if (
@@ -90,6 +108,17 @@ export interface SaveArtifactInput {
   mimeType?: string;
   metadata?: Record<string, unknown>;
   binaryRetentionDays?: number;
+}
+
+export interface UpdateArtifactInput {
+  artifactId: string;
+  runId: string;
+  sessionId?: string | null;
+  agentId: string;
+  title?: string;
+  content?: string;
+  metadata?: Record<string, unknown>;
+  mergeMetadata?: boolean;
 }
 
 export class ArtifactStore {
@@ -143,7 +172,7 @@ export class ArtifactStore {
       runId: input.runId,
       sessionId: input.sessionId ?? null,
       agentId: input.agentId,
-      kind: input.kind,
+      kind: artifactKindSchema.parse(input.kind),
       title: input.title,
       mimeType,
       isBinary,
@@ -161,6 +190,116 @@ export class ArtifactStore {
       throw new Error(`Failed to persist artifact ${id}`);
     }
     return inserted;
+  }
+
+  update(input: UpdateArtifactInput): ArtifactRow {
+    const artifact = this.get(input.artifactId);
+    if (!artifact || artifact.runId !== input.runId) {
+      throw new Error("Artifact not found in this Run.");
+    }
+    if (artifact.agentId !== input.agentId) {
+      throw new Error("Only the originating Agent can update this Artifact.");
+    }
+    if (artifact.isBinary && input.content !== undefined) {
+      throw new Error("Binary Artifact content cannot be replaced with text.");
+    }
+
+    const version = artifact.version + 1;
+    const metadataJson =
+      input.metadata === undefined
+        ? artifact.metadataJson
+        : JSON.stringify({
+            ...withoutStaleDeliveryMetadata(
+              input.mergeMetadata === false ? {} : JSON.parse(artifact.metadataJson),
+            ),
+            ...input.metadata,
+          });
+    const content = input.content === undefined ? undefined : Buffer.from(input.content, "utf8");
+    const storagePath = content
+      ? join(
+          this.artifactsRoot,
+          input.runId,
+          `${artifact.id}-v${version}-${randomUUID()}${extname(artifact.storagePath)}`,
+        )
+      : artifact.storagePath;
+    if (content) writeFileSync(storagePath, content, { flag: "wx" });
+
+    let updated: ArtifactRow | undefined;
+    try {
+      updated = this.animusDb.db
+        .update(artifactsTable)
+        .set({
+          title: input.title,
+          metadataJson,
+          version,
+          updatedAt: new Date().toISOString(),
+          storagePath,
+          byteSize: content?.length,
+          sha256: content ? createHash("sha256").update(content).digest("hex") : undefined,
+          remoteUrl: content ? null : undefined,
+          prSyncedAt: null,
+        })
+        .where(
+          and(eq(artifactsTable.id, artifact.id), eq(artifactsTable.version, artifact.version)),
+        )
+        .returning()
+        .get();
+      if (!updated)
+        throw new Error("Artifact changed during the update. Retry from the latest version.");
+    } catch (error) {
+      if (content) unlinkSync(storagePath);
+      throw error;
+    }
+    if (content) {
+      try {
+        unlinkSync(artifact.storagePath);
+      } catch {
+        // The new content is already committed.
+      }
+    }
+    return updated;
+  }
+
+  /**
+   * Record delivery bookkeeping (GitHub review ids, posted version) on the current Artifact
+   * version without creating a new version or re-running review idempotence.
+   */
+  stampDeliveryMetadata(
+    artifactId: string,
+    metadata: Record<string, unknown>,
+    expectedVersion?: number,
+  ): ArtifactRow {
+    const artifact = this.get(artifactId);
+    if (!artifact) throw new Error("Artifact not found.");
+    if (expectedVersion !== undefined && artifact.version !== expectedVersion)
+      throw new Error(
+        "Artifact changed before delivery was recorded. Retry from the latest version.",
+      );
+    const updated = this.animusDb.db
+      .update(artifactsTable)
+      .set({
+        metadataJson: JSON.stringify({ ...JSON.parse(artifact.metadataJson), ...metadata }),
+        updatedAt: new Date().toISOString(),
+      })
+      .where(and(eq(artifactsTable.id, artifactId), eq(artifactsTable.version, artifact.version)))
+      .returning()
+      .get();
+    if (!updated) throw new Error("Artifact changed before delivery was recorded.");
+    return updated;
+  }
+
+  markPrSynced(artifactId: string, remoteUrl?: string, expectedVersion?: number): boolean {
+    const artifact = this.get(artifactId);
+    if (!artifact || (expectedVersion !== undefined && artifact.version !== expectedVersion)) {
+      return false;
+    }
+    return (
+      this.animusDb.db
+        .update(artifactsTable)
+        .set({ remoteUrl, prSyncedAt: new Date().toISOString() })
+        .where(and(eq(artifactsTable.id, artifactId), eq(artifactsTable.version, artifact.version)))
+        .run().changes === 1
+    );
   }
 
   get(artifactId: string): ArtifactRow | undefined {

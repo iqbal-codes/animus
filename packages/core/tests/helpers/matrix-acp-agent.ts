@@ -172,14 +172,33 @@ new acp.AgentSideConnection((conn) => {
     },
 
     loadSession: async (params) => {
-      if (!sessions.has(params.sessionId)) {
-        sessions.set(params.sessionId, {
-          cwd: params.cwd,
-          animusMcp: null,
-          extraStdioMcps: [],
-          memoryMarker: null,
-        });
+      const { sessionId } = params;
+      let animusMcp: McpHttpTarget | null = null;
+      const extraStdioMcps: StdioMcpTarget[] = [];
+
+      for (const server of params.mcpServers) {
+        if ("type" in server && server.type === "http" && server.name === "animus") {
+          const headers: Record<string, string> = {};
+          for (const h of server.headers) headers[h.name] = h.value;
+          animusMcp = { url: server.url, headers };
+        } else if (!("type" in server) && "command" in server) {
+          const env: Record<string, string> = {};
+          for (const entry of server.env) env[entry.name] = entry.value;
+          extraStdioMcps.push({
+            name: server.name,
+            command: server.command,
+            args: server.args,
+            env,
+          });
+        }
       }
+
+      sessions.set(sessionId, {
+        cwd: params.cwd,
+        animusMcp,
+        extraStdioMcps,
+        memoryMarker: null,
+      });
       return {};
     },
 
@@ -283,6 +302,7 @@ new acp.AgentSideConnection((conn) => {
           kind: "qa_report",
           title: isPass2 ? "QA Report Pass 2 (PASS)" : "QA Report Pass 1 (FAIL)",
           content: JSON.stringify(qaReportPayload, null, 2),
+          metadata: { passed: isPass2 },
         });
         return {
           stopReason: "end_turn",
@@ -443,25 +463,50 @@ new acp.AgentSideConnection((conn) => {
         return { stopReason: "end_turn" };
       }
 
+      if (promptText.includes('Operator replied "Orchestrator Escalation"')) {
+        const note = /Operator note: ([^\n]+)/.exec(promptText)?.[1];
+        await callAnimusMcp(mcp, "settle_run", {
+          summary: JSON.stringify({
+            sawActivePlaybook: true,
+            prematureFinishBlocked: true,
+            operatorReply: note,
+          }),
+        });
+        return { stopReason: "end_turn" };
+      }
+
       const sawActivePlaybook =
-        promptText.includes("Selected Playbook (Active)") &&
-        promptText.includes("Active Playbook: bugfix") &&
+        promptText.includes("### bugfix (Selected)") &&
         promptText.includes("PLAYBOOK_BUGFIX_MARKER_77");
 
-      // 1. PM
-      const pmRes = await callAnimusMcp(mcp, "delegate_agent", {
-        agent_id: "pm",
-        task: "Refine issue #77.",
-      });
-      const pmArts = (pmRes.data["createdArtifacts"] as Array<{ id: string }>) ?? [];
+      // Resume after the implementation agent's one-time permission grant.
+      const continued = promptText.includes('Operator approved "Permission requested by fullstack');
+      if (continued) await callAnimusMcp(mcp, "wait_agents", { agent_ids: ["fullstack"] });
+      const getArtifacts = async (kind: string) => {
+        const result = await callAnimusMcp(mcp, "list_artifacts", { kind });
+        return result.data as unknown as Array<{ id: string }>;
+      };
+      const pmRes = continued
+        ? null
+        : await callAnimusMcp(mcp, "delegate_agent", {
+            agent_id: "pm",
+            task: "Refine issue #77.",
+          });
+      const pmArts = continued
+        ? await getArtifacts("ticket")
+        : ((pmRes?.data["createdArtifacts"] as Array<{ id: string }>) ?? []);
 
       // 2. Fullstack Pass 1 (with ticket artifact handoff)
-      const dev1 = await callAnimusMcp(mcp, "delegate_agent", {
-        agent_id: "fullstack",
-        task: "Implement initial fix for issue #77.",
-        artifact_ids: pmArts.map((a) => a.id),
-      });
-      const dev1Arts = (dev1.data["createdArtifacts"] as Array<{ id: string }>) ?? [];
+      const dev1 = continued
+        ? null
+        : await callAnimusMcp(mcp, "delegate_agent", {
+            agent_id: "fullstack",
+            task: "Implement initial fix for issue #77.",
+            artifact_ids: pmArts.map((a) => a.id),
+          });
+      if (!continued) return { stopReason: "end_turn" };
+      if (dev1) throw new Error("Unexpected delegation result on resumption.");
+      const dev1Arts = await getArtifacts("pr");
 
       // 3. QA Pass 1 (FAIL)
       const qa1 = await callAnimusMcp(mcp, "delegate_agent", {
@@ -474,6 +519,7 @@ new acp.AgentSideConnection((conn) => {
       // 4. Fullstack Fix Loop Pass 2 (FRESH CONTEXT - resume_session omitted/false!)
       const dev2 = await callAnimusMcp(mcp, "delegate_agent", {
         agent_id: "fullstack",
+        resume_session: false,
         task: "FIX_LOOP_PASS_2 Fix QA failure using handoff artifacts.",
         artifact_ids: [...pmArts.map((a) => a.id), ...qa1Arts.map((a) => a.id)],
       });
@@ -500,26 +546,12 @@ new acp.AgentSideConnection((conn) => {
       });
 
       // 8. Escalate to operator and wait for reply
-      const escalation = await callAnimusMcp(mcp, "escalate_to_operator", {
+      if (prematureFinish.ok || !sawActivePlaybook)
+        throw new Error("Expected active Playbook and blocked premature settlement.");
+      await callAnimusMcp(mcp, "escalate_to_operator", {
         question: "Confirm release note wording for #77?",
         context: "All checks passed.",
       });
-      const operatorReply = String(escalation.data["response"] ?? "");
-
-      // 9. Finish cleanly
-      const finalFinish = await callAnimusMcp(mcp, "finish_run", {
-        status: "completed",
-        summary: JSON.stringify({
-          sawActivePlaybook,
-          prematureFinishBlocked: !prematureFinish.ok,
-          operatorReply,
-        }),
-        pr_url: "https://github.com/acme/app/pull/77",
-      });
-
-      if (!finalFinish.ok) {
-        throw new Error(`Expected final finish_run to succeed: ${finalFinish.rawText}`);
-      }
 
       return {
         stopReason: "end_turn",

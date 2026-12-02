@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -24,6 +24,7 @@ import { Form, useAppForm } from "@animus/ui/components/form";
 import { Label } from "@animus/ui/components/label";
 import { SettingsDialog, type SettingsNavGroup } from "@animus/ui/components/settings-dialog";
 import { Switch } from "@animus/ui/components/switch";
+import { cn } from "@animus/ui/lib/utils";
 
 import { useTheme } from "@/components/theme-provider";
 import { animusClient, type AnimusOnboardingStatus } from "@/lib/animus-client";
@@ -344,6 +345,7 @@ export function UserSettingsDialog({
   const { theme, setTheme } = useTheme();
   const [activeId, setActiveId] = useState<UserSettingsSectionId>(defaultSection);
 
+  const showAllCatalogId = useId();
   const [showAllCatalog, setShowAllCatalog] = useState(false);
   const { data: providers = [], isFetching: providersLoading } = useProviders(showAllCatalog);
   const { data: onboarding } = useOnboardingStatus();
@@ -432,6 +434,19 @@ export function UserSettingsDialog({
     }
   }
 
+  async function handleToggleEnabled(id: string, enabled: boolean) {
+    setBusyId(`toggle:${id}`);
+    try {
+      await animusClient.setProviderEnabled(id, enabled);
+      await refreshAll();
+      toast.success(`${enabled ? "Enabled" : "Disabled"} provider "${id}".`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to update provider state.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function handleDeleteSecret(key: string) {
     setBusyId(`del-sec:${key}`);
     try {
@@ -487,10 +502,19 @@ export function UserSettingsDialog({
                 <RefreshCwIcon className={`size-3.5 ${busyId === "sync" ? "animate-spin" : ""}`} />
                 Sync ACP Registry
               </Button>
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Switch checked={showAllCatalog} onCheckedChange={setShowAllCatalog} />
-                Show full catalog
-              </label>
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Switch
+                  id={showAllCatalogId}
+                  checked={showAllCatalog}
+                  onCheckedChange={setShowAllCatalog}
+                />
+                <Label
+                  htmlFor={showAllCatalogId}
+                  className="cursor-pointer text-xs font-normal text-muted-foreground"
+                >
+                  Show full catalog
+                </Label>
+              </div>
             </div>
             {providersLoading ? (
               <span className="text-xs text-muted-foreground">Loading…</span>
@@ -502,15 +526,20 @@ export function UserSettingsDialog({
           <div className="flex flex-col gap-2">
             {providers.map((prov) => {
               const probe = prov.discovery;
+              const isEnabled = prov.enabled !== false;
               return (
-                <div key={prov.id} className="flex flex-col gap-2 rounded-md border p-3">
+                <div
+                  key={prov.id}
+                  data-disabled={prov.installed && !isEnabled ? "true" : undefined}
+                  className={cn(
+                    "flex flex-col gap-2 rounded-md border p-3 transition-opacity",
+                    prov.installed && !isEnabled && "bg-muted/30 opacity-75",
+                  )}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-sm font-semibold">{prov.id}</span>
-                        <Badge variant="outline" className="text-[10px]">
-                          {prov.source}
-                        </Badge>
                         {prov.installed ? (
                           <Badge
                             variant="secondary"
@@ -523,20 +552,36 @@ export function UserSettingsDialog({
                             not installed
                           </Badge>
                         )}
+                        {prov.installed && !isEnabled ? (
+                          <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                            disabled
+                          </Badge>
+                        ) : null}
                       </div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        {prov.displayName}
-                        {prov.executablePath ? ` · ${prov.executablePath}` : ""}
-                      </div>
+                      {prov.displayName ? (
+                        <div className="truncate text-xs text-muted-foreground">
+                          {prov.displayName}
+                        </div>
+                      ) : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {prov.installed ? (
                         <>
+                          <Switch
+                            size="sm"
+                            checked={isEnabled}
+                            disabled={busyId !== null}
+                            aria-label={`Enable ${prov.id}`}
+                            className="mr-1 after:pointer-events-none after:hidden"
+                            onCheckedChange={(checked) =>
+                              void handleToggleEnabled(prov.id, checked)
+                            }
+                          />
                           <Button
                             type="button"
                             size="xs"
                             variant="outline"
-                            disabled={busyId !== null}
+                            disabled={busyId !== null || !isEnabled}
                             onClick={() => void handleSyncCapabilities(prov.id)}
                           >
                             {busyId === `capabilities:${prov.id}` ? "Syncing…" : "Sync"}
@@ -545,7 +590,7 @@ export function UserSettingsDialog({
                             type="button"
                             size="xs"
                             variant="outline"
-                            disabled={busyId !== null}
+                            disabled={busyId !== null || !isEnabled}
                             onClick={() => void handleLogin(prov.id)}
                           >
                             {busyId === `login:${prov.id}` ? "Logging in…" : "Log in"}
