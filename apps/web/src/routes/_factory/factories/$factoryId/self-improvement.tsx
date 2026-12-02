@@ -24,9 +24,13 @@ import {
 } from "@animus/ui/components/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@animus/ui/components/empty";
 import { KpiCard } from "@animus/ui/components/kpi-card";
-import { PageHeader } from "@animus/ui/components/page-header";
 import { Spinner } from "@animus/ui/components/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@animus/ui/components/tabs";
+
+import {
+  FactoryTopbarActions,
+  useFactoryTopbarTitle,
+} from "@/components/factory-shell/factory-topbar-context";
 
 import { animusClient } from "@/lib/animus-client";
 import {
@@ -42,6 +46,7 @@ export const Route = createFileRoute("/_factory/factories/$factoryId/self-improv
 });
 
 function SelfImprovementPage() {
+  useFactoryTopbarTitle("Self-Improvement");
   const { factoryId } = Route.useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -133,20 +138,21 @@ function SelfImprovementPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader
-        title="Self-Improvement"
-        description="Continuously improve both your agent environment (.animus/, CODING_STANDARDS.md, AGENTS.md) and deterministic repository guardrails (linters, checks, CI) based on real Run telemetry."
-        actions={
-          <Button disabled={analyzing} onClick={() => void handleRunAnalysis(selectedRunIds)}>
-            <SparklesIcon className="size-4" />
-            {analyzing
-              ? "Analyzing…"
-              : selectedRunIds.length > 0
-                ? `Analyze Selected (${selectedRunIds.length})`
-                : "Analyze Recent Runs"}
-          </Button>
-        }
-      />
+      <FactoryTopbarActions>
+        <Button
+          size="sm"
+          className="max-sm:px-2"
+          disabled={analyzing}
+          onClick={() => void handleRunAnalysis(selectedRunIds)}
+        >
+          <SparklesIcon className="size-3.5" />
+          {analyzing
+            ? "Analyzing…"
+            : selectedRunIds.length > 0
+              ? `Analyze Selected (${selectedRunIds.length})`
+              : "Analyze Recent Runs"}
+        </Button>
+      </FactoryTopbarActions>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard

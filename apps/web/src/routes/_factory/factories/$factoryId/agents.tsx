@@ -18,11 +18,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@animus/ui/components/card";
-import { PageHeader } from "@animus/ui/components/page-header";
 import { Spinner } from "@animus/ui/components/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@animus/ui/components/tabs";
 
 import { AgentEditorDialog } from "@/components/factory-shell/agent-editor-dialog";
+import {
+  FactoryTopbarActions,
+  useFactoryTopbarTitle,
+} from "@/components/factory-shell/factory-topbar-context";
 import {
   extractPlaybookFlowNodes,
   parseMarkdownSteps,
@@ -36,10 +39,12 @@ export const Route = createFileRoute("/_factory/factories/$factoryId/agents")({
 });
 
 function FactoryAgentsPage() {
+  useFactoryTopbarTitle("Agents & Playbooks");
   const { factoryId } = Route.useParams();
   const { data: payload, isPending } = useFactoryConfig(factoryId);
   const { data: providers = [] } = useProviders(false);
 
+  const [activeTab, setActiveTab] = useState("agents");
   const [editingAgent, setEditingAgent] = useState<{
     agent: AnimusAgentConfig;
     isNew: boolean;
@@ -107,14 +112,37 @@ function FactoryAgentsPage() {
     });
   }
 
+  function openNewPlaybookDialog() {
+    setEditingPlaybook({
+      isNew: true,
+      playbook: {
+        id: "",
+        name: "",
+        description: "",
+        whenToUse: "",
+        body: "1. Delegate to `pm` to clarify scope.\n2. Delegate to `fullstack` to implement and test.\n3. Delegate to `qa` to verify.",
+        sourceFile: "",
+      },
+    });
+  }
+
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader
-        title="Agents & Playbooks"
-        description="Configure your Factory's Orchestrator, specialist Worker Agents, and advisory Playbooks (.animus/)."
-      />
+      <FactoryTopbarActions>
+        {activeTab === "playbooks" ? (
+          <Button size="sm" onClick={openNewPlaybookDialog}>
+            <PlusIcon className="size-3.5" />
+            New Playbook
+          </Button>
+        ) : (
+          <Button size="sm" onClick={openNewAgentDialog}>
+            <PlusIcon className="size-3.5" />
+            Add Agent
+          </Button>
+        )}
+      </FactoryTopbarActions>
 
-      <Tabs defaultValue="agents" className="flex flex-col gap-5">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="flex flex-col gap-5">
         <TabsList className="w-fit">
           <TabsTrigger value="agents">Agents ({allAgentIds.length})</TabsTrigger>
           <TabsTrigger value="playbooks">Playbooks ({playbooks.length})</TabsTrigger>
@@ -166,17 +194,11 @@ function FactoryAgentsPage() {
           </section>
 
           <section className="flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <BotIcon className="size-4 text-muted-foreground" />
-                <h2 className="text-sm font-semibold tracking-wider uppercase text-muted-foreground">
-                  Worker Agents ({workerAgents.length})
-                </h2>
-              </div>
-              <Button size="sm" onClick={openNewAgentDialog}>
-                <PlusIcon className="size-4" />
-                Add Agent
-              </Button>
+            <div className="flex items-center gap-2">
+              <BotIcon className="size-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold tracking-wider uppercase text-muted-foreground">
+                Worker Agents ({workerAgents.length})
+              </h2>
             </div>
 
             <div className="grid gap-3 md:grid-cols-2">
@@ -229,31 +251,10 @@ function FactoryAgentsPage() {
 
         {/* ---- TAB 2: PLAYBOOKS ---- */}
         <TabsContent value="playbooks" className="flex flex-col gap-4">
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-muted-foreground">
-              Playbooks guide the Orchestrator dynamically — no rigid DAG lock-in. Click any
-              Playbook to edit steps or raw Markdown.
-            </p>
-            <Button
-              size="sm"
-              onClick={() =>
-                setEditingPlaybook({
-                  isNew: true,
-                  playbook: {
-                    id: "",
-                    name: "",
-                    description: "",
-                    whenToUse: "",
-                    body: "1. Delegate to `pm` to clarify scope.\n2. Delegate to `fullstack` to implement and test.\n3. Delegate to `qa` to verify.",
-                    sourceFile: "",
-                  },
-                })
-              }
-            >
-              <PlusIcon className="size-4" />
-              New Playbook
-            </Button>
-          </div>
+          <p className="text-xs text-muted-foreground">
+            Playbooks guide the Orchestrator dynamically — no rigid DAG lock-in. Click any Playbook
+            to edit steps or raw Markdown.
+          </p>
 
           <div className="grid gap-4">
             {playbooks.map((pb) => {

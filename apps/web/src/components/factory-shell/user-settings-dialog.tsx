@@ -80,10 +80,20 @@ const USER_SETTINGS_GROUPS: readonly SettingsNavGroup[] = [
     items: [
       {
         id: "preferences",
-        label: "Defaults & Appearance",
-        description: "Default models, merge autonomy, and light/dark theme",
+        label: "Interface",
+        description: "Theme mode, default models, and merge autonomy",
         icon: <PaintbrushIcon />,
-        keywords: ["theme", "dark", "light", "hotl", "merge", "defaults"],
+        keywords: [
+          "interface",
+          "theme",
+          "dark",
+          "light",
+          "system",
+          "appearance",
+          "hotl",
+          "merge",
+          "defaults",
+        ],
       },
       {
         id: "daemon",
@@ -680,6 +690,7 @@ export function UserSettingsDialog({
                   type="button"
                   size="sm"
                   variant={theme === t ? "default" : "outline"}
+                  aria-pressed={theme === t}
                   onClick={() => setTheme(t)}
                   className="capitalize"
                 >

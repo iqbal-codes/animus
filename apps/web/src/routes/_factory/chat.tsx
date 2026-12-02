@@ -74,6 +74,7 @@ import {
   ChatThinkingPicker,
   isAvailableChatProvider,
 } from "@/components/factory-shell/chat-model-pickers";
+import { useFactoryTopbarTitle } from "@/components/factory-shell/factory-topbar-context";
 import {
   animusClient,
   type AnimusFactory,
@@ -891,6 +892,7 @@ function ControlChatPage() {
 
   const displayedMessages = streamingMsgs ?? persistedMessages;
   const sessionStarted = Boolean(activeChatId) || displayedMessages.length > 0;
+  useFactoryTopbarTitle(sessionStarted ? "Chat" : "New Chat");
 
   // Effective session parameters
   const effectiveFactoryId = sessionStarted
@@ -1286,7 +1288,7 @@ function ControlChatPage() {
         {/* Empty state — pure minimal T3-style centered composer */}
         <AuiIf condition={(s) => s.thread.isEmpty}>
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-4 pb-12 sm:px-6">
-            <h1 className="text-center text-2xl font-normal tracking-tight text-foreground sm:text-3xl">
+            <h2 className="text-center text-2xl font-normal tracking-tight text-foreground sm:text-3xl">
               {selectedFactory ? (
                 <>
                   What should we build in{" "}
@@ -1295,7 +1297,7 @@ function ControlChatPage() {
               ) : (
                 "What should we work on?"
               )}
-            </h1>
+            </h2>
 
             <div className="mt-2 min-h-5 text-center text-xs text-muted-foreground">
               {selectedFactory ? (

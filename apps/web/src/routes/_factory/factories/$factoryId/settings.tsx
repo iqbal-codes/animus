@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
@@ -21,8 +22,12 @@ import {
   CardTitle,
 } from "@animus/ui/components/card";
 import { Form, useAppForm } from "@animus/ui/components/form";
-import { PageHeader } from "@animus/ui/components/page-header";
 import { Spinner } from "@animus/ui/components/spinner";
+
+import {
+  FactoryTopbarActions,
+  useFactoryTopbarTitle,
+} from "@/components/factory-shell/factory-topbar-context";
 
 import {
   animusClient,
@@ -77,6 +82,7 @@ function FactorySettingsForm({
   factoryId: string;
   payload: AnimusFactoryConfigPayload;
 }) {
+  const formId = useId();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const f = payload.config.factory;
@@ -169,20 +175,14 @@ function FactorySettingsForm({
   });
 
   return (
-    <Form form={form} className="gap-6">
-      <PageHeader
-        title="Factory Settings"
-        description={`Repository-level configuration for ${payload.factory.name} (.animus/factory.yaml).`}
-        actions={
-          <div className="flex items-center gap-2">
-            <form.ResetButton size="sm" />
-            <form.SubmitButton size="sm" loadingLabel="Saving…">
-              <SaveIcon className="size-4" />
-              Save Settings
-            </form.SubmitButton>
-          </div>
-        }
-      />
+    <Form id={formId} form={form} className="gap-6">
+      <FactoryTopbarActions>
+        <form.ResetButton size="sm" className="max-sm:px-2" />
+        <form.SubmitButton size="sm" form={formId} loadingLabel="Saving…" className="max-sm:px-2">
+          <SaveIcon className="size-3.5 max-sm:hidden" />
+          Save Settings
+        </form.SubmitButton>
+      </FactoryTopbarActions>
 
       <form.FormError />
 
@@ -410,6 +410,7 @@ function FactorySettingsForm({
 }
 
 function FactorySettingsPage() {
+  useFactoryTopbarTitle("Factory Settings");
   const { factoryId } = Route.useParams();
   const { data: payload, isPending } = useFactoryConfig(factoryId);
 

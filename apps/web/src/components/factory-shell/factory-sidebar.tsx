@@ -188,13 +188,18 @@ export function FactorySidebar({
               </div>
             </SidebarMenuButton>
           </SidebarMenuItem>
-          <SidebarMenuItem className="max-md:hidden">
+          <SidebarMenuItem>
             <SidebarMenuButton
               type="button"
               variant={state === "collapsed" ? "default" : "outline"}
               tooltip="Search or jump to"
               aria-label="Search or jump to"
-              onClick={(event) => onOpenCommandCenter(event.currentTarget)}
+              onClick={(event) => {
+                if (isMobile) {
+                  setOpenMobile(false);
+                }
+                onOpenCommandCenter(event.currentTarget);
+              }}
             >
               <SearchIcon />
               <span className="truncate group-data-[collapsible=icon]:hidden">

@@ -36,6 +36,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@animus/ui/components/
 import { UsageMeter } from "@animus/ui/components/usage-meter";
 
 import {
+  FactoryTopbarActions,
+  useFactoryTopbarTitle,
+} from "@/components/factory-shell/factory-topbar-context";
+import {
   animusClient,
   type AnimusArtifact,
   type AnimusRunInspection,
@@ -319,6 +323,8 @@ function RunDetailPage() {
   const queryClient = useQueryClient();
   const { data: inspection, isPending, isError } = useRunInspection(runId);
 
+  useFactoryTopbarTitle(inspection?.run.id ?? "Run");
+
   const isLive = Boolean(
     inspection &&
     ["queued", "running", "awaiting_input", "awaiting_approval"].includes(inspection.run.status),
@@ -466,92 +472,85 @@ function RunDetailPage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      {/* Compact Run Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="font-mono text-sm font-semibold">{run.id}</span>
-          <StatusBadge
-            tone={
-              run.status === "completed"
-                ? "success"
-                : run.status === "failed"
-                  ? "danger"
-                  : run.status === "running" || run.status === "queued"
-                    ? "info"
-                    : "warning"
+      <FactoryTopbarActions>
+        {run.prUrl ? (
+          <Button
+            size="xs"
+            variant="outline"
+            render={
+              <a href={run.prUrl} target="_blank" rel="noreferrer" aria-label="Open Pull Request" />
             }
           >
-            {run.status.replace(/_/g, " ")}
-          </StatusBadge>
-          {run.selectedPlaybook ? (
-            <Badge variant="secondary" className="font-mono text-xs">
-              playbook: {run.selectedPlaybook}
-            </Badge>
-          ) : null}
-          {run.mergedAt ? (
-            <Badge variant="secondary" className="gap-1 text-emerald-600 dark:text-emerald-400">
-              <GitMergeIcon className="size-3" />
-              HOTL Merged ({run.mergeConfidence?.toFixed(2) ?? "verified"})
-            </Badge>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {run.prUrl ? (
-            <Button
-              size="xs"
-              variant="outline"
-              render={
-                <a
-                  href={run.prUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label="Open Pull Request"
-                />
-              }
-            >
-              <ExternalLinkIcon className="size-3.5" />
-              PR
-            </Button>
-          ) : null}
-          {run.status === "interrupted" ? (
-            <Button
-              size="xs"
-              disabled={actionBusy}
-              onClick={() => void handleSendReply("Continue from persisted artifacts.")}
-            >
-              <RotateCcwIcon className="size-3.5" />
-              Resume
-            </Button>
-          ) : null}
-          {isLive ? (
-            <Button
-              size="xs"
-              variant="destructive"
-              onClick={async () => {
-                await animusClient.cancelRun(run.id);
-                await refreshRun();
-                toast.success("Cancelled Run.");
-              }}
-            >
-              <SquareIcon className="size-3.5" />
-              Cancel
-            </Button>
-          ) : (
-            <Button
-              size="xs"
-              variant="outline"
-              render={
-                <Link
-                  to="/factories/$factoryId/self-improvement"
-                  params={{ factoryId: run.factoryId }}
-                />
-              }
-            >
-              <SparklesIcon className="size-3.5" />
-              Self-Improvement
-            </Button>
-          )}
-        </div>
+            <ExternalLinkIcon className="size-3.5" />
+            PR
+          </Button>
+        ) : null}
+        {run.status === "interrupted" ? (
+          <Button
+            size="xs"
+            disabled={actionBusy}
+            onClick={() => void handleSendReply("Continue from persisted artifacts.")}
+          >
+            <RotateCcwIcon className="size-3.5" />
+            Resume
+          </Button>
+        ) : null}
+        {isLive ? (
+          <Button
+            size="xs"
+            variant="destructive"
+            onClick={async () => {
+              await animusClient.cancelRun(run.id);
+              await refreshRun();
+              toast.success("Cancelled Run.");
+            }}
+          >
+            <SquareIcon className="size-3.5" />
+            Cancel
+          </Button>
+        ) : (
+          <Button
+            size="xs"
+            variant="outline"
+            render={
+              <Link
+                to="/factories/$factoryId/self-improvement"
+                params={{ factoryId: run.factoryId }}
+              />
+            }
+          >
+            <SparklesIcon className="size-3.5" />
+            Self-Improvement
+          </Button>
+        )}
+      </FactoryTopbarActions>
+
+      {/* Compact Run Status & Metadata Strip */}
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card px-4 py-2.5">
+        <StatusBadge
+          tone={
+            run.status === "completed"
+              ? "success"
+              : run.status === "failed"
+                ? "danger"
+                : run.status === "running" || run.status === "queued"
+                  ? "info"
+                  : "warning"
+          }
+        >
+          {run.status.replace(/_/g, " ")}
+        </StatusBadge>
+        {run.selectedPlaybook ? (
+          <Badge variant="secondary" className="font-mono text-xs">
+            playbook: {run.selectedPlaybook}
+          </Badge>
+        ) : null}
+        {run.mergedAt ? (
+          <Badge variant="secondary" className="gap-1 text-emerald-600 dark:text-emerald-400">
+            <GitMergeIcon className="size-3" />
+            HOTL Merged ({run.mergeConfidence?.toFixed(2) ?? "verified"})
+          </Badge>
+        ) : null}
       </div>
 
       {/* 2-Column Split: Left assistant-ui Chat + Inline Needs-Human, Right Live Inspector */}
