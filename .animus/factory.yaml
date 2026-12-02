@@ -66,7 +66,11 @@ workspace:
     binary_artifact_days: 30
     max_binary_mb: 2048
 
-mcps: {}
+mcps:
+  trail:
+    transport: stdio
+    command: trail
+    args: [mcp]
 
 triggers:
   - id: github-issues

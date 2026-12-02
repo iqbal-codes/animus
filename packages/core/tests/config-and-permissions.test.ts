@@ -115,6 +115,22 @@ guardrails:
       expect(
         evaluator.evaluate({ toolTitle: "mcp__animus__spawn_agent", toolKind: "other" }).decision,
       ).toBe("allow");
+      // The Antigravity harness titles built-in tools as `Run mcp_animus_<tool>`, and the
+      // strict Orchestrator guard must still recognise them.
+      for (const title of [
+        "Run mcp_animus_select_playbook",
+        "Run mcp_animus_spawn_agent",
+        "Run mcp_animus_settle_run",
+        "mcp_animus_publish_artifact",
+        "animus: escalate_to_operator",
+      ]) {
+        const result = evaluator.evaluate({ toolTitle: title, toolKind: "other" });
+        expect({ title, decision: result.decision }).toEqual({ title, decision: "allow" });
+      }
+      expect(
+        evaluator.evaluate({ toolTitle: "Run mcp_trail_trail_find_code", toolKind: "other" })
+          .decision,
+      ).toBe("deny");
       // A host-only helper such as Trail is denied with guidance the model can act on.
       const outside = evaluator.evaluate({
         toolTitle: "File ../../.gemini/antigravity-cli/mcp/trail/trail_find_code.json",

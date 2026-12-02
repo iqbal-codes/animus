@@ -19,7 +19,8 @@ permissions:
   allow_preview: true
 skills:
   - agent-browser
-mcps: []
+mcps:
+  - trail
 inherit_host_mcps: false
 context:
   - AGENTS.md

@@ -168,7 +168,12 @@ export class PermissionEvaluator {
     const titleLower = ctx.toolTitle.toLowerCase();
     const command = extractCommandString(ctx.rawInput);
     const paths = extractCandidatePaths(ctx).map((path) => resolve(this.worktreePath, path));
-    const animusTool = /^(?:animus:\s*|mcp__animus__)([a-z0-9_]+)$/.exec(titleLower)?.[1];
+    // Harnesses label the built-in server differently: `mcp__animus__spawn_agent`
+    // (Claude-style), `mcp_animus_spawn_agent` / `Run mcp_animus_spawn_agent`
+    // (Antigravity), and `animus: spawn_agent` in some adapters.
+    const animusTool = /^(?:run\s+)?(?:animus:\s*|mcp__animus__|mcp_animus_)([a-z0-9_]+)$/.exec(
+      titleLower,
+    )?.[1];
     const isWriteOp =
       kind === "edit" ||
       kind === "delete" ||
