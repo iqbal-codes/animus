@@ -2189,6 +2189,14 @@ export class RunEngine {
           title: "Run Workspace & Evidence Capture",
           body: `Run Workspace: ${worktreePath}\nEvidence capture directory: ${artifactCaptureDir}`,
         },
+        {
+          title: "Tooling Boundaries",
+          body: [
+            "Only the Run Workspace and the evidence capture directory are readable or writable.",
+            "Host-only helpers referenced by repository docs, such as the `trail` CLI, host MCP servers, or host config files, are unavailable inside a Run. Do not read harness or home-directory files.",
+            "Inspect the repository with workspace reads and searches, or delegate inspection to a specialist.",
+          ].join("\n"),
+        },
       ],
     });
     const history =
@@ -2795,7 +2803,12 @@ export class RunEngine {
         this.requireRun(runId).delegationCount === 0
       ) {
         this.sessions.enqueue(runId, agent.id, "operator_followup", {
-          message: `# Orchestration recovery\n${permissionDenial}\nDelegate repository inspection where needed.\n\n${params.prompt}`,
+          message: [
+            "# Orchestration recovery",
+            permissionDenial,
+            "Work inside the Run Workspace: read and search repository files directly, or delegate, then call settle_run.",
+            params.prompt,
+          ].join("\n\n"),
         });
         this.emitRunEvent(
           runId,

@@ -115,6 +115,15 @@ guardrails:
       expect(
         evaluator.evaluate({ toolTitle: "mcp__animus__spawn_agent", toolKind: "other" }).decision,
       ).toBe("allow");
+      // A host-only helper such as Trail is denied with guidance the model can act on.
+      const outside = evaluator.evaluate({
+        toolTitle: "File ../../.gemini/antigravity-cli/mcp/trail/trail_find_code.json",
+        toolKind: "read",
+        locations: [{ path: join(directory, ".gemini", "trail_find_code.json") }],
+      });
+      expect(outside.decision).toBe("deny");
+      expect(outside.reason).toContain("outside Run Workspace");
+      expect(outside.reason).toContain("delegate inspection");
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

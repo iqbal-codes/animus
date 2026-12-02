@@ -199,7 +199,7 @@ export class PermissionEvaluator {
         if (!isInsideDir(this.worktreePath, p) && !isInsideDir(this.artifactCaptureDir, p)) {
           return {
             decision: "deny",
-            reason: `Path "${p}" is outside Run Workspace and Artifact boundaries.`,
+            reason: `Path "${p}" is outside Run Workspace and Artifact boundaries. Use workspace-scoped tools instead.`,
           };
         }
       }
@@ -222,7 +222,7 @@ export class PermissionEvaluator {
         ) {
           return {
             decision: "deny",
-            reason: `Path "${p}" is outside Run Workspace and Artifact boundaries.`,
+            reason: `Path "${p}" is outside Run Workspace and Artifact boundaries. Read repository files in the workspace or delegate inspection.`,
           };
         }
       }
