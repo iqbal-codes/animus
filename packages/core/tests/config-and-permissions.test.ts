@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CredentialStore,
+  discoverAvailableSkills,
   FactoryConfigError,
   initFactoryScaffold,
   loadFactoryConfig,
@@ -234,6 +235,131 @@ system_prompt: "Build cleanly."
       const loadedSkill = readScopedSkillFile(resolved.skills, "local-qa");
       expect(loadedSkill.content).toContain("# Local QA");
       expect(() => readScopedSkillFile(resolved.skills, "unassigned-skill")).toThrow();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("enforces explicit allow/deny tool policies while keeping workspace and merge guardrails", () => {
+    const base = mkdtempSync(join(tmpdir(), "animus-tool-pol-"));
+    const worktree = join(base, "wt");
+    const artifacts = join(base, "art");
+    mkdirSync(worktree, { recursive: true });
+    mkdirSync(artifacts, { recursive: true });
+
+    try {
+      const customEval = new PermissionEvaluator({
+        profile: "custom",
+        overrides: {
+          allow_write: [],
+          deny_write: [],
+          allow_commands: [],
+          deny_commands: [],
+          ask_commands: [],
+          tools: {
+            read: true,
+            write: true,
+            execute: false,
+            fetch: false,
+            mcp: true,
+          },
+        },
+        worktreePath: worktree,
+        artifactCaptureDir: artifacts,
+        requireHumanMerge: true,
+      });
+
+      expect(
+        customEval.evaluate({
+          toolTitle: "write_file",
+          toolKind: "edit",
+          locations: [{ path: join(worktree, "src/index.ts") }],
+        }).decision,
+      ).toBe("allow");
+
+      expect(
+        customEval.evaluate({
+          toolTitle: "write_file",
+          toolKind: "edit",
+          locations: [{ path: "/etc/passwd" }],
+        }).decision,
+      ).toBe("deny");
+
+      expect(
+        customEval.evaluate({
+          toolTitle: "bash",
+          toolKind: "execute",
+          rawInput: { command: "bun test" },
+        }).decision,
+      ).toBe("deny");
+
+      expect(
+        customEval.evaluate({
+          toolTitle: "web_fetch",
+          toolKind: "fetch",
+        }).decision,
+      ).toBe("deny");
+
+      expect(
+        customEval.evaluate({
+          toolTitle: "mcp__github__list_prs",
+          toolKind: "other",
+        }).decision,
+      ).toBe("allow");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("discovers available skills with builtin, self-improvement, and machine source tags", () => {
+    const base = mkdtempSync(join(tmpdir(), "animus-skills-disc-"));
+    const repo = join(base, "repo");
+    const globalAnimus = join(base, "global-animus-skills");
+    const machineAgents = join(base, "machine-agents-skills");
+
+    mkdirSync(join(repo, ".animus", "skills", "factory-qa"), { recursive: true });
+    mkdirSync(join(repo, ".animus", "skills", "learned-fix"), { recursive: true });
+    mkdirSync(join(repo, ".agents", "skills", "repo-ui"), { recursive: true });
+    mkdirSync(join(machineAgents, "host-helper"), { recursive: true });
+    mkdirSync(join(globalAnimus, "animus-core"), { recursive: true });
+
+    writeFileSync(
+      join(repo, ".animus", "skills", "factory-qa", "SKILL.md"),
+      "---\ndescription: Factory QA skill\n---\n",
+    );
+    writeFileSync(
+      join(repo, ".animus", "skills", "learned-fix", "SKILL.md"),
+      "---\ndescription: Learned fix\n---\n",
+    );
+    writeFileSync(
+      join(repo, ".agents", "skills", "repo-ui", "SKILL.md"),
+      "---\ndescription: Repo UI skill\n---\n",
+    );
+    writeFileSync(
+      join(machineAgents, "host-helper", "SKILL.md"),
+      "---\ndescription: Machine helper\n---\n",
+    );
+    writeFileSync(
+      join(globalAnimus, "animus-core", "SKILL.md"),
+      "---\ndescription: Built-in global skill\n---\n",
+    );
+
+    try {
+      const items = discoverAvailableSkills({
+        repoPath: repo,
+        globalSkillsDir: globalAnimus,
+        machineAgentsSkillsDir: machineAgents,
+        selfImprovementSkillNames: ["learned-fix"],
+      });
+
+      const byName = Object.fromEntries(items.map((item) => [item.name, item.source]));
+      expect(byName).toEqual({
+        "animus-core": "builtin",
+        "factory-qa": "builtin",
+        "host-helper": "machine",
+        "learned-fix": "self-improvement",
+        "repo-ui": "machine",
+      });
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

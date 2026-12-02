@@ -1,16 +1,25 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import type { LoadedAgentConfig, LoadedFactoryConfig, McpServerConfig } from "../config/schema.ts";
 import type { CredentialStore } from "../secrets/store.ts";
 import type { LearningRow } from "../storage/schema.ts";
 
+export type SkillSourceTag = "builtin" | "self-improvement" | "machine";
+
+export interface DiscoveredSkill {
+  name: string;
+  description: string;
+  source: SkillSourceTag;
+}
+
 export interface ResolvedSkill {
   name: string;
   description: string;
   skillDir: string;
   skillFilePath: string;
-  source: "repo-animus" | "repo-agents" | "global-animus";
+  source: "repo-animus" | "repo-agents" | "global-animus" | "machine-agents";
 }
 
 export interface ResolvedMcpServer {
@@ -31,38 +40,48 @@ export interface ResolvedAgentExtensions {
   missingContext: string[];
 }
 
-function parseSkillDescription(skillMdPath: string): string {
+function parseSkillFrontmatter(skillMdPath: string): {
+  description: string;
+  origin?: string;
+} {
   const raw = readFileSync(skillMdPath, "utf8");
   const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
-  if (!fm) return "";
+  if (!fm) return { description: "" };
   try {
     const parsed = parseYaml(fm[1] ?? "") as Record<string, unknown> | null;
-    if (parsed && typeof parsed["description"] === "string") {
-      return parsed["description"].trim();
+    if (parsed && typeof parsed === "object") {
+      const description =
+        typeof parsed["description"] === "string" ? parsed["description"].trim() : "";
+      const rawOrigin = parsed["origin"] ?? parsed["source"];
+      const origin = typeof rawOrigin === "string" ? rawOrigin.trim().toLowerCase() : undefined;
+      return { description, origin };
     }
   } catch {
     // Ignore malformed frontmatter; skill remains readable
   }
-  return "";
+  return { description: "" };
 }
 
 export function resolveSkillByName(
   skillName: string,
   worktreePath: string,
   globalSkillsDir: string,
+  machineAgentsSkillsDir = join(homedir(), ".agents", "skills"),
 ): ResolvedSkill | null {
   const candidates: Array<{ dir: string; source: ResolvedSkill["source"] }> = [
     { dir: join(worktreePath, ".animus", "skills", skillName), source: "repo-animus" },
     { dir: join(worktreePath, ".agents", "skills", skillName), source: "repo-agents" },
     { dir: join(globalSkillsDir, skillName), source: "global-animus" },
+    { dir: join(machineAgentsSkillsDir, skillName), source: "machine-agents" },
   ];
 
   for (const candidate of candidates) {
     const skillFile = join(candidate.dir, "SKILL.md");
     if (existsSync(skillFile)) {
+      const fm = parseSkillFrontmatter(skillFile);
       return {
         name: skillName,
-        description: parseSkillDescription(skillFile),
+        description: fm.description,
         skillDir: resolve(candidate.dir),
         skillFilePath: resolve(skillFile),
         source: candidate.source,
@@ -71,6 +90,51 @@ export function resolveSkillByName(
   }
 
   return null;
+}
+
+export function discoverAvailableSkills(options: {
+  repoPath: string;
+  globalSkillsDir: string;
+  machineAgentsSkillsDir?: string;
+  selfImprovementSkillNames?: Iterable<string>;
+}): DiscoveredSkill[] {
+  const machineAgentsSkillsDir =
+    options.machineAgentsSkillsDir ?? join(homedir(), ".agents", "skills");
+  const selfImproved = new Set(options.selfImprovementSkillNames ?? []);
+  const discovered = new Map<string, DiscoveredSkill>();
+
+  const scanDir = (dir: string, defaultSource: SkillSourceTag) => {
+    if (!existsSync(dir)) return;
+    try {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+        const skillFile = join(dir, entry.name, "SKILL.md");
+        if (!existsSync(skillFile)) continue;
+        if (discovered.has(entry.name)) continue;
+
+        const fm = parseSkillFrontmatter(skillFile);
+        const isSelfImprovement =
+          selfImproved.has(entry.name) ||
+          fm.origin === "self-improvement" ||
+          fm.origin === "self_improvement" ||
+          fm.origin === "retrospective";
+        discovered.set(entry.name, {
+          name: entry.name,
+          description: fm.description,
+          source: isSelfImprovement ? "self-improvement" : defaultSource,
+        });
+      }
+    } catch {
+      // Ignore unreadable skill directories
+    }
+  };
+
+  scanDir(join(options.repoPath, ".animus", "skills"), "builtin");
+  scanDir(options.globalSkillsDir, "builtin");
+  scanDir(join(options.repoPath, ".agents", "skills"), "machine");
+  scanDir(machineAgentsSkillsDir, "machine");
+
+  return [...discovered.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function resolveAgentExtensions(options: {

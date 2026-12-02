@@ -1,13 +1,5 @@
 import { randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   AcpRuntimeRegistry,
@@ -19,6 +11,7 @@ import {
   CredentialStore,
   deleteAgentConfig,
   deletePlaybookConfig,
+  discoverAvailableSkills,
   ensureAnimusDirs,
   getSystemdServiceStatus,
   GitHubPoller,
@@ -288,15 +281,20 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     try {
       const config = loadFactoryConfig(factory.repoPath);
       const repoInspection = inspectRepository(factory.repoPath);
-      const globalSkills: string[] = [];
-      if (existsSync(paths.skillsDir)) {
-        for (const entry of readdirSync(paths.skillsDir, { withFileTypes: true })) {
-          if (entry.isDirectory() && existsSync(join(paths.skillsDir, entry.name, "SKILL.md"))) {
-            globalSkills.push(entry.name);
-          }
+      const appliedProposals = retroStore.listProposals(factory.id, "applied");
+      const selfImprovementSkillNames = new Set<string>();
+      for (const proposal of appliedProposals) {
+        const match = /^(?:\.animus|\.agents)\/skills\/([^/]+)\//.exec(proposal.targetPath);
+        if (match?.[1]) {
+          selfImprovementSkillNames.add(match[1]);
         }
       }
-      const allSkills = [...new Set([...repoInspection.existingSkills, ...globalSkills])].sort();
+      const availableSkillItems = discoverAvailableSkills({
+        repoPath: factory.repoPath,
+        globalSkillsDir: paths.skillsDir,
+        selfImprovementSkillNames,
+      });
+      const allSkills = availableSkillItems.map((s) => s.name);
       const runs = engine.listRuns({ factoryId: factory.id });
       const activeRuns = runs.filter((r) =>
         ["queued", "running", "awaiting_approval", "awaiting_input"].includes(r.status),
@@ -314,6 +312,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         factory,
         config,
         availableSkills: allSkills,
+        availableSkillItems,
         contextDocsDetected: repoInspection.contextDocs,
         gitRemoteSlug: repoInspection.gitRemoteSlug,
         githubAuthenticated: Boolean(credentials.resolveGitHubToken()),

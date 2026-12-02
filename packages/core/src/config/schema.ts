@@ -251,6 +251,16 @@ export const factoryYamlSchema = z.object({
 
 export type FactoryYaml = z.infer<typeof factoryYamlSchema>;
 
+export const agentToolPoliciesSchema = z.object({
+  read: z.boolean().optional(),
+  write: z.boolean().optional(),
+  execute: z.boolean().optional(),
+  fetch: z.boolean().optional(),
+  mcp: z.boolean().optional(),
+});
+
+export type AgentToolPolicies = z.infer<typeof agentToolPoliciesSchema>;
+
 export const agentPermissionsOverrideSchema = z.object({
   allow_write: z.array(z.string()).default([]),
   deny_write: z.array(z.string()).default([]),
@@ -258,9 +268,57 @@ export const agentPermissionsOverrideSchema = z.object({
   deny_commands: z.array(z.string()).default([]),
   ask_commands: z.array(z.string()).default([]),
   allow_preview: z.boolean().optional(),
+  tools: agentToolPoliciesSchema.optional(),
 });
 
 export type AgentPermissionsOverride = z.infer<typeof agentPermissionsOverrideSchema>;
+
+export interface ResolvedToolPolicyFlags {
+  read: boolean;
+  write: boolean;
+  execute: boolean;
+  fetch: boolean;
+  preview: boolean;
+  mcp: boolean;
+}
+
+export const PERMISSION_PROFILE_TOOL_DEFAULTS: Record<
+  PermissionProfileName,
+  ResolvedToolPolicyFlags
+> = {
+  read_only: {
+    read: true,
+    write: false,
+    execute: false,
+    fetch: false,
+    preview: false,
+    mcp: false,
+  },
+  qa_verify: {
+    read: true,
+    write: false,
+    execute: true,
+    fetch: true,
+    preview: true,
+    mcp: true,
+  },
+  workspace_write: {
+    read: true,
+    write: true,
+    execute: true,
+    fetch: true,
+    preview: true,
+    mcp: true,
+  },
+  custom: {
+    read: true,
+    write: false,
+    execute: false,
+    fetch: false,
+    preview: false,
+    mcp: false,
+  },
+};
 
 export const agentMcpRefSchema = z.union([
   z.string().min(1),

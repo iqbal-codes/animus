@@ -126,9 +126,7 @@ export class PermissionEvaluator {
     if (
       titleLower.startsWith("animus:") ||
       titleLower.startsWith("mcp__animus") ||
-      kind === "think" ||
-      kind === "read" ||
-      kind === "search"
+      kind === "think"
     ) {
       for (const p of paths) {
         if (!isInsideDir(this.worktreePath, p) && !isInsideDir(this.artifactCaptureDir, p)) {
@@ -138,7 +136,26 @@ export class PermissionEvaluator {
           };
         }
       }
-      return { decision: "allow", reason: "Read/search or scoped Animus tool within boundary." };
+      return { decision: "allow", reason: "Scoped Animus tool within boundary." };
+    }
+
+    // 1b. Read & search tools (workspace-scoped, optionally overridden by tool policy)
+    if (kind === "read" || kind === "search") {
+      if (this.overrides.tools?.read === false) {
+        return {
+          decision: "deny",
+          reason: "Read/search tools denied by agent tool policy.",
+        };
+      }
+      for (const p of paths) {
+        if (!isInsideDir(this.worktreePath, p) && !isInsideDir(this.artifactCaptureDir, p)) {
+          return {
+            decision: "deny",
+            reason: `Path "${p}" is outside Run Workspace and Artifact boundaries.`,
+          };
+        }
+      }
+      return { decision: "allow", reason: "Read/search within workspace boundary." };
     }
 
     // 2. Enforce strict path boundary for all file operations
@@ -181,6 +198,15 @@ export class PermissionEvaluator {
           decision: "allow",
           reason: "Write explicitly allowed by agent override or Run Artifact capture boundary.",
         };
+      }
+
+      if (typeof this.overrides.tools?.write === "boolean") {
+        return this.overrides.tools.write
+          ? {
+              decision: "allow",
+              reason: "Write inside Run Workspace allowed by agent tool policy.",
+            }
+          : { decision: "deny", reason: "File writes denied by agent tool policy." };
       }
 
       if (this.profile === "read_only") {
@@ -236,6 +262,12 @@ export class PermissionEvaluator {
         return { decision: "allow", reason: `Command "${cmdText}" explicitly allowed.` };
       }
 
+      if (typeof this.overrides.tools?.execute === "boolean") {
+        return this.overrides.tools.execute
+          ? { decision: "allow", reason: "Shell command allowed by agent tool policy." }
+          : { decision: "deny", reason: "Shell execution denied by agent tool policy." };
+      }
+
       if (this.profile === "read_only") {
         return { decision: "deny", reason: "Shell execution denied under `read_only` profile." };
       }
@@ -248,9 +280,33 @@ export class PermissionEvaluator {
       };
     }
 
-    // 4. Default fallback for external MCP / fetch tools already explicitly scoped to the Agent
-    if (kind === "fetch" || kind === "other") {
+    // 4. Web / network fetch tools
+    if (kind === "fetch") {
+      if (typeof this.overrides.tools?.fetch === "boolean") {
+        return this.overrides.tools.fetch
+          ? { decision: "allow", reason: "Fetch tool allowed by agent tool policy." }
+          : { decision: "deny", reason: "Fetch tool denied by agent tool policy." };
+      }
       return { decision: "allow", reason: "Scoped tool call allowed." };
+    }
+
+    // 5. External MCP / other tools explicitly scoped to the Agent
+    if (kind === "other") {
+      if (typeof this.overrides.tools?.mcp === "boolean") {
+        return this.overrides.tools.mcp
+          ? { decision: "allow", reason: "External tool allowed by agent tool policy." }
+          : { decision: "deny", reason: "External tool denied by agent tool policy." };
+      }
+      return { decision: "allow", reason: "Scoped tool call allowed." };
+    }
+
+    if (typeof this.overrides.tools?.mcp === "boolean") {
+      return this.overrides.tools.mcp
+        ? {
+            decision: "allow",
+            reason: `Operation "${ctx.toolTitle}" allowed by agent tool policy.`,
+          }
+        : { decision: "deny", reason: `Operation "${ctx.toolTitle}" denied by agent tool policy.` };
     }
 
     return this.profile === "read_only"
