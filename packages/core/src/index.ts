@@ -9,6 +9,7 @@ export * from "./storage/db.ts";
 export * from "./storage/artifacts.ts";
 export * from "./runtime/registry.ts";
 export * from "./runtime/acp-client.ts";
+export * from "./runtime/discovery.ts";
 export * from "./permissions/evaluator.ts";
 export * from "./extensions/resolver.ts";
 export * from "./workspace/worktree.ts";

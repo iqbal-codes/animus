@@ -25,20 +25,24 @@ import {
   openAnimusDb,
   OperatorNotifier,
   probeAcpRuntime,
+  readAcpDiscovery,
   resolveAnimusPaths,
   RetrospectiveStore,
   RunEngine,
   saveAgentConfig,
   saveFactoryYaml,
   savePlaybookConfig,
+  syncAcpDiscovery,
   TriggerScheduler,
   uninstallSystemdUserService,
   UserConfigStore,
   WorkspaceHookSupervisor,
+  type AcpProbeResult,
   type AgentYaml,
   type AnimusPaths,
   type FactoryYaml,
   type InitFactoryOptions,
+  type InstalledRuntimeInfo,
   type LearningStatus,
   type RunEventRow,
 } from "@animus/core";
@@ -800,10 +804,46 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     }
   });
 
+  function withDiscovery(runtime: InstalledRuntimeInfo) {
+    return { ...runtime, discovery: readAcpDiscovery(runtimeRegistry, runtime) };
+  }
+
+  function probeOptions(harnessId: string, cwd = process.cwd()) {
+    return {
+      registry: runtimeRegistry,
+      harnessId,
+      cwd,
+      profileDir: resolve(paths.homeDir, "profiles", harnessId),
+      env: credentials.getAllResolved(),
+    };
+  }
+
+  const syncingProviders = new Map<string, Promise<AcpProbeResult>>();
+  function syncProvider(harnessId: string) {
+    const pending = syncingProviders.get(harnessId);
+    if (pending) return pending;
+    const sync = syncAcpDiscovery(probeOptions(harnessId)).finally(() => {
+      syncingProviders.delete(harnessId);
+    });
+    syncingProviders.set(harnessId, sync);
+    return sync;
+  }
+
+  async function discoverAfterSetup(harnessId: string) {
+    try {
+      await syncProvider(harnessId);
+      return undefined;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
   // ---- Runtimes & Cleanup ----
   app.get("/api/v1/runtimes", (c) => {
     const includeCatalog = c.req.query("all") === "1";
-    return c.json({ runtimes: runtimeRegistry.listRuntimes({ includeCatalog }) });
+    return c.json({
+      runtimes: runtimeRegistry.listRuntimes({ includeCatalog }).map(withDiscovery),
+    });
   });
 
   app.post("/api/v1/runtimes/sync", async (c) => {
@@ -817,8 +857,11 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
 
   app.post("/api/v1/runtimes/:id/install", async (c) => {
     try {
-      const runtime = await runtimeRegistry.installRuntime(c.req.param("id"));
-      return c.json({ runtime });
+      const id = c.req.param("id");
+      await syncingProviders.get(id)?.catch(() => undefined);
+      const runtime = await runtimeRegistry.installRuntime(id);
+      const discoveryError = await discoverAfterSetup(runtime.id);
+      return c.json({ runtime: withDiscovery(runtime), discoveryError });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
@@ -834,8 +877,10 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         displayName?: string;
         thinkingConfigKey?: string;
       };
+      await syncingProviders.get(body.id)?.catch(() => undefined);
       const runtime = runtimeRegistry.addLocalRuntime(body);
-      return c.json({ runtime }, 201);
+      const discoveryError = await discoverAfterSetup(runtime.id);
+      return c.json({ runtime: withDiscovery(runtime), discoveryError }, 201);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
@@ -850,15 +895,21 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
   app.post("/api/v1/runtimes/:id/probe", async (c) => {
     try {
       const harnessId = c.req.param("id");
-      const body = (await c.req.json().catch(() => ({}))) as { cwd?: string };
+      const body = (await c.req.json().catch(() => ({}))) as { cwd?: string; model?: string };
       const probe = await probeAcpRuntime({
-        registry: runtimeRegistry,
-        harnessId,
-        cwd: body.cwd ?? process.cwd(),
-        profileDir: resolve(paths.homeDir, "profiles", harnessId),
-        env: credentials.getAllResolved(),
+        ...probeOptions(harnessId, body.cwd),
+        model: body.model,
       });
       return c.json({ probe });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.post("/api/v1/runtimes/:id/sync-capabilities", async (c) => {
+    try {
+      const discovery = await syncProvider(c.req.param("id"));
+      return c.json({ discovery });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
@@ -868,6 +919,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     try {
       const harnessId = c.req.param("id");
       const body = (await c.req.json().catch(() => ({}))) as { methodId?: string };
+      await syncingProviders.get(harnessId)?.catch(() => undefined);
       const res = await authenticateAcpRuntime({
         registry: runtimeRegistry,
         harnessId,
@@ -875,7 +927,9 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         methodId: body.methodId,
         env: credentials.getAllResolved(),
       });
-      return c.json({ ok: true, ...res });
+      await syncingProviders.get(harnessId)?.catch(() => undefined);
+      const discoveryError = await discoverAfterSetup(harnessId);
+      return c.json({ ok: true, ...res, discoveryError });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
@@ -892,7 +946,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
       host: inspectHostEnvironment(),
       userConfig: userConfigStore.load(),
       userConfigExists: userConfigStore.exists(),
-      runtimes: runtimeRegistry.listInstalledOnly(),
+      runtimes: runtimeRegistry.listInstalledOnly().map(withDiscovery),
       systemd: getSystemdServiceStatus(),
       factoriesCount: engine.listFactories().length,
     });

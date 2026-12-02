@@ -3,7 +3,7 @@
  * Deterministic ACP agent server for zero-LLM integration tests.
  * Speaks real JSON-RPC NDJSON ACP over stdio and invokes Animus's real MCP Factory Tools over HTTP.
  */
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
@@ -13,6 +13,7 @@ interface McpHttpTarget {
   headers: Record<string, string>;
 }
 
+const authFile = process.env["ANIMUS_FAKE_ACP_AUTH_FILE"];
 let sessionCounter = 0;
 const sessions = new Map<string, { cwd: string; mcp: McpHttpTarget | null }>();
 
@@ -67,11 +68,16 @@ new acp.AgentSideConnection((conn) => {
         mcpCapabilities: { http: true, sse: false },
       },
       agentInfo: { name: "fake-acp-agent", version: "0.1.0" },
+      authMethods: authFile ? [{ id: "fixture-login", name: "Fixture login" }] : [],
     }),
 
-    authenticate: async () => ({}),
+    authenticate: async () => {
+      if (authFile) writeFileSync(authFile, "authenticated");
+      return {};
+    },
 
     newSession: async (params) => {
+      if (authFile && !existsSync(authFile)) throw acp.RequestError.authRequired();
       sessionCounter += 1;
       const sessionId = `fake_acp_${sessionCounter}`;
       let mcp: McpHttpTarget | null = null;
@@ -85,6 +91,36 @@ new acp.AgentSideConnection((conn) => {
         }
       }
       sessions.set(sessionId, { cwd: params.cwd, mcp });
+      if (process.env["ANIMUS_FAKE_ACP_CONFIG_OPTIONS"] === "1") {
+        return {
+          sessionId,
+          configOptions: [
+            {
+              type: "select",
+              id: "model",
+              name: "Model",
+              category: "model",
+              currentValue: "default-fast",
+              options: [
+                { value: "default-fast", name: "Default Fast" },
+                { value: "deep-thinker", name: "Deep Thinker" },
+              ],
+            },
+            {
+              type: "select",
+              id: "thought_level",
+              name: "Thinking Effort",
+              category: "thought_level",
+              currentValue: "medium",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+              ],
+            },
+          ],
+        };
+      }
       return { sessionId };
     },
 
@@ -95,7 +131,43 @@ new acp.AgentSideConnection((conn) => {
       return {};
     },
 
-    setSessionConfigOption: async () => ({ configOptions: [] }),
+    setSessionConfigOption: async (params) => {
+      if (
+        process.env["ANIMUS_FAKE_ACP_CONFIG_OPTIONS"] === "1" &&
+        params.configId === "model" &&
+        params.value === "deep-thinker"
+      ) {
+        return {
+          configOptions: [
+            {
+              type: "select",
+              id: "model",
+              name: "Model",
+              category: "model",
+              currentValue: "deep-thinker",
+              options: [
+                { value: "default-fast", name: "Default Fast" },
+                { value: "deep-thinker", name: "Deep Thinker" },
+              ],
+            },
+            {
+              type: "select",
+              id: "thought_level",
+              name: "Thinking Effort",
+              category: "thought_level",
+              currentValue: "high",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+                { value: "xhigh", name: "Extra High" },
+              ],
+            },
+          ],
+        };
+      }
+      return { configOptions: [] };
+    },
 
     cancel: async () => {},
 

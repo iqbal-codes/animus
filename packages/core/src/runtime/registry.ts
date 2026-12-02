@@ -17,6 +17,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
 import type { ThinkingLevel } from "../config/schema.ts";
+import { clearAcpDiscovery } from "./discovery.ts";
 
 export const OFFICIAL_ACP_REGISTRY_URL =
   "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
@@ -459,6 +460,7 @@ export class AcpRuntimeRegistry {
         : {}),
       runtimes: updated,
     });
+    clearAcpDiscovery(this, input.id);
     return this.getRuntimeInfo(input.id);
   }
 
@@ -473,6 +475,7 @@ export class AcpRuntimeRegistry {
         : {}),
       runtimes: next,
     });
+    clearAcpDiscovery(this, id);
     return true;
   }
 

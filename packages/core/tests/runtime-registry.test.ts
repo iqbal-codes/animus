@@ -46,6 +46,55 @@ describe("Hybrid ACP Runtime Registry (local, antigravity-cli, registry safety)"
     }
   });
 
+  test("probes default and model-specific ACP thought_level configOptions with labels", async () => {
+    const base = mkdtempSync(join(tmpdir(), "animus-rt-think-"));
+    try {
+      const registry = new AcpRuntimeRegistry(join(base, "runtimes"), join(base, "runtimes.yaml"));
+      const fakeAgent = resolve(import.meta.dir, "./helpers/fake-acp-agent.ts");
+
+      registry.addLocalRuntime({
+        id: "thinking-acp",
+        displayName: "Thinking ACP",
+        command: process.execPath,
+        args: [fakeAgent],
+        env: { ANIMUS_FAKE_ACP_CONFIG_OPTIONS: "1" },
+      });
+
+      const baseProbe = await probeAcpRuntime({
+        registry,
+        harnessId: "thinking-acp",
+        cwd: base,
+        profileDir: join(base, "profiles", "thinking-acp"),
+        env: process.env as Record<string, string>,
+      });
+      expect(baseProbe.authenticated).toBe(true);
+      expect(baseProbe.models.map((m) => m.id)).toEqual(["default-fast", "deep-thinker"]);
+      const baseThinking = baseProbe.configOptions.find((o) => o.category === "thought_level");
+      expect(baseThinking?.values).toEqual(["low", "medium", "high"]);
+      expect(baseThinking?.options?.map((o) => o.name)).toEqual(["Low", "Medium", "High"]);
+
+      const modelProbe = await probeAcpRuntime({
+        registry,
+        harnessId: "thinking-acp",
+        cwd: base,
+        profileDir: join(base, "profiles", "thinking-acp"),
+        env: process.env as Record<string, string>,
+        model: "deep-thinker",
+      });
+      const modelThinking = modelProbe.configOptions.find((o) => o.category === "thought_level");
+      expect(modelThinking?.currentValue).toBe("high");
+      expect(modelThinking?.values).toEqual(["low", "medium", "high", "xhigh"]);
+      expect(modelThinking?.options?.map((o) => o.name)).toEqual([
+        "Low",
+        "Medium",
+        "High",
+        "Extra High",
+      ]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   test("rejects archive traversal and validates Antigravity CLI manifest strictly", () => {
     expect(() => validateArchiveEntryPaths(["antigravity", "bin/helper"])).not.toThrow();
     expect(() => validateArchiveEntryPaths(["../escape"])).toThrow(/path traversal/i);

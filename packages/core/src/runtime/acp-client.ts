@@ -614,13 +614,64 @@ export interface AcpProbeResult {
   authenticated: boolean;
   authError?: string;
   models: Array<{ id: string; name: string }>;
+  modelConfigOptions?: Record<string, AcpProbeResult["configOptions"]>;
   configOptions: Array<{
     id: string;
     name: string;
     category?: string;
     currentValue?: string;
     values: string[];
+    options?: Array<{ value: string; name: string; description?: string }>;
   }>;
+}
+
+function extractProbeConfigOptions(rawOptions: acp.SessionConfigOption[] | null | undefined): {
+  configOptions: AcpProbeResult["configOptions"];
+  models: Array<{ id: string; name: string }>;
+} {
+  const configOptions: AcpProbeResult["configOptions"] = [];
+  const models: Array<{ id: string; name: string }> = [];
+
+  for (const opt of rawOptions ?? []) {
+    if (opt.type !== "select") continue;
+    const values: string[] = [];
+    const detailedOptions: Array<{ value: string; name: string; description?: string }> = [];
+    for (const item of opt.options) {
+      if ("options" in item) {
+        for (const sub of item.options) {
+          values.push(sub.value);
+          detailedOptions.push({
+            value: sub.value,
+            name: sub.name,
+            description: sub.description ?? undefined,
+          });
+          if (opt.category === "model" || opt.id === "model") {
+            models.push({ id: sub.value, name: sub.name });
+          }
+        }
+      } else {
+        values.push(item.value);
+        detailedOptions.push({
+          value: item.value,
+          name: item.name,
+          description: item.description ?? undefined,
+        });
+        if (opt.category === "model" || opt.id === "model") {
+          models.push({ id: item.value, name: item.name });
+        }
+      }
+    }
+    configOptions.push({
+      id: opt.id,
+      name: opt.name,
+      category: opt.category ?? undefined,
+      currentValue: opt.currentValue,
+      values,
+      options: detailedOptions,
+    });
+  }
+
+  return { configOptions, models };
 }
 
 function expandRuntimeSpawn(
@@ -639,13 +690,18 @@ function expandRuntimeSpawn(
   return { args: args.map(expand), env: outEnv };
 }
 
-export async function probeAcpRuntime(options: {
+export interface AcpProbeOptions {
   registry: AcpRuntimeRegistry;
   harnessId: string;
   cwd: string;
   profileDir: string;
   env: Record<string, string>;
-}): Promise<AcpProbeResult> {
+  model?: string;
+}
+
+export async function probeAcpRuntime(
+  options: AcpProbeOptions & { discoverModels?: boolean },
+): Promise<AcpProbeResult> {
   const runtimeInfo = options.registry.getRuntimeInfo(options.harnessId);
   if (!runtimeInfo.installed || !runtimeInfo.executablePath) {
     throw new Error(
@@ -656,7 +712,8 @@ export async function probeAcpRuntime(options: {
   mkdirSync(options.profileDir, { recursive: true });
   const expanded = expandRuntimeSpawn(runtimeInfo.args, runtimeInfo.env, options.profileDir);
 
-  const child = spawn(runtimeInfo.executablePath, expanded.args, {
+  const executablePath = runtimeInfo.executablePath;
+  const child = spawn(executablePath, expanded.args, {
     cwd: options.cwd,
     env: { ...options.env, ...expanded.env },
     stdio: ["pipe", "pipe", "pipe"],
@@ -669,15 +726,21 @@ export async function probeAcpRuntime(options: {
     Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
   );
 
+  let configUpdate: acp.SessionConfigOption[] | undefined;
   const client = new acp.ClientSideConnection(
     () => ({
-      sessionUpdate: async () => {},
+      sessionUpdate: async ({ update }) => {
+        if (update.sessionUpdate === "config_option_update") {
+          configUpdate = update.configOptions;
+        }
+      },
       requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
     }),
     stream,
   );
+  child.stderr.resume();
 
-  try {
+  const probe = async (): Promise<AcpProbeResult> => {
     const initResp = await client.initialize({
       protocolVersion: acp.PROTOCOL_VERSION,
       clientCapabilities: {},
@@ -691,46 +754,78 @@ export async function probeAcpRuntime(options: {
 
     let authenticated = true;
     let authError: string | undefined;
-    const models: Array<{ id: string; name: string }> = [];
-    const configOptions: AcpProbeResult["configOptions"] = [];
+    let models: Array<{ id: string; name: string }> = [];
+    let configOptions: AcpProbeResult["configOptions"] = [];
+    let modelConfigOptions: AcpProbeResult["modelConfigOptions"];
 
     try {
       const sess = await client.newSession({ cwd: options.cwd, mcpServers: [] });
-      for (const opt of sess.configOptions ?? []) {
-        if (opt.type !== "select") continue;
-        const values: string[] = [];
-        for (const item of opt.options) {
-          if ("options" in item) {
-            for (const sub of item.options) {
-              values.push(sub.value);
-              if (opt.category === "model" || opt.id === "model") {
-                models.push({ id: sub.value, name: sub.name });
-              }
-            }
-          } else {
-            values.push(item.value);
-            if (opt.category === "model" || opt.id === "model") {
-              models.push({ id: item.value, name: item.name });
-            }
-          }
-        }
-        configOptions.push({
-          id: opt.id,
-          name: opt.name,
-          category: opt.category ?? undefined,
-          currentValue: opt.currentValue,
-          values,
-        });
-      }
+      const initial = extractProbeConfigOptions(sess.configOptions);
+      models = initial.models;
+      configOptions = initial.configOptions;
 
       if (models.length === 0 && sess.models?.availableModels) {
         for (const m of sess.models.availableModels) {
           models.push({ id: m.modelId, name: m.name });
         }
       }
+
+      const modelOption = (sess.configOptions ?? []).find(
+        (option) =>
+          option.type === "select" && (option.category === "model" || option.id === "model"),
+      );
+      const currentModel =
+        (modelOption?.type === "select" ? modelOption.currentValue : undefined) ??
+        sess.models?.currentModelId;
+
+      async function readModelOptions(model: string) {
+        configUpdate = undefined;
+        if (modelOption) {
+          try {
+            const result = await client.setSessionConfigOption({
+              sessionId: sess.sessionId,
+              configId: modelOption.id,
+              value: model,
+            });
+            return extractProbeConfigOptions(result.configOptions).configOptions;
+          } catch {
+            // Older adapters can expose model selection via the unstable API.
+          }
+        }
+        try {
+          await client.unstable_setSessionModel({ sessionId: sess.sessionId, modelId: model });
+          return configUpdate && extractProbeConfigOptions(configUpdate).configOptions;
+        } catch {
+          return undefined;
+        }
+      }
+
+      if (options.discoverModels) {
+        const optionsByModel = new Map<string, AcpProbeResult["configOptions"]>();
+        for (const { id } of models) {
+          if (optionsByModel.has(id)) continue;
+          const modelOptions =
+            id === currentModel ? initial.configOptions : await readModelOptions(id);
+          if (modelOptions) {
+            optionsByModel.set(
+              id,
+              modelOptions.filter((option) => option.category !== "model" && option.id !== "model"),
+            );
+          }
+        }
+        modelConfigOptions = Object.fromEntries(optionsByModel);
+      } else {
+        const requestedModel = options.model?.trim();
+        if (requestedModel && requestedModel !== "default" && requestedModel !== currentModel) {
+          configOptions = (await readModelOptions(requestedModel)) ?? configOptions;
+        }
+      }
     } catch (err) {
+      const rec = err as { code?: number; message?: string; data?: { message?: string } };
+      if (options.discoverModels && rec?.code !== acp.RequestError.authRequired().code) {
+        throw err;
+      }
       authenticated = false;
-      const rec = err as { message?: string; data?: { message?: string } };
       authError = rec?.data?.message ?? rec?.message ?? String(err);
     }
 
@@ -738,7 +833,7 @@ export async function probeAcpRuntime(options: {
       harnessId: options.harnessId,
       canonicalId: runtimeInfo.canonicalId,
       source: runtimeInfo.source,
-      executablePath: runtimeInfo.executablePath,
+      executablePath,
       args: expanded.args,
       protocolVersion: initResp.protocolVersion,
       agentInfo: initResp.agentInfo
@@ -759,8 +854,29 @@ export async function probeAcpRuntime(options: {
       authError,
       models,
       configOptions,
+      modelConfigOptions,
     };
+  };
+
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const interrupted = new Promise<never>((_, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) => {
+      reject(
+        new Error(
+          `ACP runtime "${options.harnessId}" exited during discovery (${signal ?? code}).`,
+        ),
+      );
+    });
+    timeout = setTimeout(() => {
+      reject(new Error(`Capability discovery timed out for "${options.harnessId}".`));
+    }, 45_000);
+  });
+
+  try {
+    return await Promise.race([probe(), interrupted]);
   } finally {
+    clearTimeout(timeout);
     killProcessTree(child);
   }
 }

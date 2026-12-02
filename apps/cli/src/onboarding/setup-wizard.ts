@@ -8,8 +8,9 @@ import {
   getSystemdServiceStatus,
   inspectHostEnvironment,
   installSystemdUserService,
-  probeAcpRuntime,
+  readAcpDiscovery,
   resolveAnimusPaths,
+  syncAcpDiscovery,
   UserConfigStore,
   type MergePolicyMode,
 } from "@animus/core";
@@ -71,6 +72,17 @@ export async function runUserSetupWizard(options: SetupWizardOptions): Promise<v
 
   // 2. ACP Runtime Setup (local auto-detected + direct Antigravity + Official ACP Registry)
   let installed = registry.listInstalledOnly();
+  const configured = new Set<string>();
+
+  function syncProvider(harnessId: string) {
+    return syncAcpDiscovery({
+      registry,
+      harnessId,
+      cwd: process.cwd(),
+      profileDir: resolve(paths.homeDir, "profiles", harnessId),
+      env: credentials.getAllResolved(),
+    });
+  }
 
   if (!interactive) {
     if (installed.length === 0 && host.localAcpCandidates.length > 0) {
@@ -81,6 +93,7 @@ export async function runUserSetupWizard(options: SetupWizardOptions): Promise<v
         command: first.command,
         args: first.args,
       });
+      configured.add(first.id);
       console.log(
         `Registered local ACP runtime "${first.id}" (${first.command} ${first.args.join(" ")}).`,
       );
@@ -154,6 +167,7 @@ export async function runUserSetupWizard(options: SetupWizardOptions): Promise<v
               command: cand.command,
               args: cand.args,
             });
+            configured.add(cand.id);
             p.log.success(`Registered local ACP runtime "${cand.id}".`);
           }
         } else if (action === "custom-local") {
@@ -183,6 +197,7 @@ export async function runUserSetupWizard(options: SetupWizardOptions): Promise<v
             command: customCmd,
             args: customArgsRaw ? customArgsRaw.split(/\s+/) : [],
           });
+          configured.add(customId);
           p.log.success(`Registered custom local ACP runtime "${customId}".`);
         } else if (action.startsWith("install:")) {
           const runtimeId = action.slice("install:".length);
@@ -190,6 +205,7 @@ export async function runUserSetupWizard(options: SetupWizardOptions): Promise<v
           spin.start(`Installing ACP runtime "${runtimeId}"...`);
           try {
             const info = await registry.installRuntime(runtimeId);
+            configured.add(info.id);
             spin.stop(`Installed "${info.id}" (${info.version ?? "latest"}).`);
           } catch (error) {
             spin.stop(
@@ -242,19 +258,14 @@ export async function runUserSetupWizard(options: SetupWizardOptions): Promise<v
         }),
       );
 
-      // Probe chosen harness(es) to check auth and discover live models
       const probedModels = new Map<string, Array<{ id: string; name: string }>>();
-      for (const harnessId of new Set([orchestratorHarness, workerHarness])) {
+      for (const harnessId of new Set([...configured, orchestratorHarness, workerHarness])) {
         const spin = p.spinner();
-        spin.start(`Probing "${harnessId}" capabilities & available models...`);
+        spin.start(`Checking "${harnessId}" capabilities & available models...`);
         try {
-          const probe = await probeAcpRuntime({
-            registry,
-            harnessId,
-            cwd: process.cwd(),
-            profileDir: resolve(paths.homeDir, "profiles", harnessId),
-            env: credentials.getAllResolved(),
-          });
+          const runtime = registry.getRuntimeInfo(harnessId);
+          const saved = configured.has(harnessId) ? undefined : readAcpDiscovery(registry, runtime);
+          const probe = saved ?? (await syncProvider(harnessId));
 
           if (probe.authenticated) {
             spin.stop(
@@ -280,13 +291,7 @@ export async function runUserSetupWizard(options: SetupWizardOptions): Promise<v
                   env: credentials.getAllResolved(),
                 });
                 p.log.success(`Authenticated "${harnessId}" via method "${authRes.methodId}".`);
-                const reProbe = await probeAcpRuntime({
-                  registry,
-                  harnessId,
-                  cwd: process.cwd(),
-                  profileDir: resolve(paths.homeDir, "profiles", harnessId),
-                  env: credentials.getAllResolved(),
-                });
+                const reProbe = await syncProvider(harnessId);
                 if (reProbe.authenticated) probedModels.set(harnessId, reProbe.models);
               } catch (authErr) {
                 p.log.warn(authErr instanceof Error ? authErr.message : String(authErr));
@@ -359,6 +364,19 @@ export async function runUserSetupWizard(options: SetupWizardOptions): Promise<v
           initialValue: mergeMode,
         }),
       );
+    }
+  }
+
+  if (!interactive) {
+    for (const harnessId of configured) {
+      try {
+        const discovery = await syncProvider(harnessId);
+        if (!discovery.authenticated) console.warn(`"${harnessId}" requires authentication.`);
+      } catch (error) {
+        console.warn(
+          `Capability sync failed for "${harnessId}": ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
   }
 

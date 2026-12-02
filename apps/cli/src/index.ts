@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import {
   AcpRuntimeRegistry,
   authenticateAcpRuntime,
+  syncAcpDiscovery,
   CredentialStore,
   getSystemdServiceStatus,
   inspectHostEnvironment,
@@ -98,30 +99,128 @@ export function createCliProgram(): Command {
     .description("Ensure the local Animus daemon is running and open/serve the Web UI")
     .option("--port <port>", "Local port for serving built web UI", "3001")
     .action(async (opts) => {
+      const paths = resolveAnimusPaths();
       const { state } = await ensureDaemonClient();
       const webDist = resolve(import.meta.dir, "../../..", "web", "dist");
       if (existsSync(join(webDist, "index.html"))) {
         const port = Number.parseInt(opts.port, 10) || 3001;
-        const uiServer = Bun.serve({
+        interface UiWsProxyData {
+          upstream: WebSocket | null;
+          pendingMessages: Array<string | Buffer>;
+        }
+        const uiServer = Bun.serve<UiWsProxyData>({
           hostname: "127.0.0.1",
           port,
-          async fetch(req) {
+          async fetch(req, bunServer) {
             const url = new URL(req.url);
-            if (url.pathname.startsWith("/animus-api/")) {
-              const target = `${state.baseUrl}/api/v1/${url.pathname.slice("/animus-api/".length)}${url.search}`;
-              const headers = new Headers(req.headers);
-              headers.set("Authorization", `Bearer ${state.token}`);
-              headers.delete("host");
-              return await fetch(target, {
-                method: req.method,
-                headers,
-                body: req.method !== "GET" && req.method !== "HEAD" ? req.body : undefined,
+            if (url.pathname === "/animus-api/ws") {
+              const current = readDaemonState(paths.daemonStatePath);
+              if (!current) {
+                return new Response(
+                  JSON.stringify({
+                    error: "Animus daemon is not running. Start it with `animus daemon start`.",
+                    code: "DAEMON_OFFLINE",
+                  }),
+                  { status: 503, headers: { "Content-Type": "application/json" } },
+                );
+              }
+              const upgraded = bunServer.upgrade(req, {
+                data: { upstream: null, pendingMessages: [] },
               });
+              if (upgraded) return undefined;
+              return new Response("WebSocket upgrade failed", { status: 400 });
+            }
+            if (url.pathname.startsWith("/animus-api/")) {
+              const current = readDaemonState(paths.daemonStatePath);
+              if (!current) {
+                return new Response(
+                  JSON.stringify({
+                    error: "Animus daemon is not running. Start it with `animus daemon start`.",
+                    code: "DAEMON_OFFLINE",
+                  }),
+                  { status: 503, headers: { "Content-Type": "application/json" } },
+                );
+              }
+              const target = `${current.baseUrl}/api/v1/${url.pathname.slice("/animus-api/".length)}${url.search}`;
+              const headers = new Headers(req.headers);
+              headers.set("Authorization", `Bearer ${current.token}`);
+              headers.delete("host");
+              try {
+                return await fetch(target, {
+                  method: req.method,
+                  headers,
+                  body: req.method !== "GET" && req.method !== "HEAD" ? req.body : undefined,
+                });
+              } catch (error) {
+                return new Response(
+                  JSON.stringify({
+                    error: `Failed to reach Animus daemon: ${error instanceof Error ? error.message : String(error)}`,
+                    code: "DAEMON_UNREACHABLE",
+                  }),
+                  { status: 503, headers: { "Content-Type": "application/json" } },
+                );
+              }
             }
             const filePath = join(webDist, url.pathname === "/" ? "index.html" : url.pathname);
             const file = Bun.file(filePath);
             if (await file.exists()) return new Response(file);
             return new Response(Bun.file(join(webDist, "index.html")));
+          },
+          websocket: {
+            open(ws) {
+              const current = readDaemonState(paths.daemonStatePath);
+              if (!current) {
+                ws.close(1013, "Animus daemon offline");
+                return;
+              }
+              const upstreamUrl = `ws://127.0.0.1:${current.port}/api/v1/ws?token=${encodeURIComponent(current.token)}`;
+              const upstream = new WebSocket(upstreamUrl);
+              ws.data.upstream = upstream;
+              upstream.addEventListener("open", () => {
+                for (const msg of ws.data.pendingMessages) {
+                  upstream.send(msg);
+                }
+                ws.data.pendingMessages = [];
+              });
+              upstream.addEventListener("message", (ev) => {
+                try {
+                  ws.send(typeof ev.data === "string" ? ev.data : String(ev.data));
+                } catch {
+                  upstream.close();
+                }
+              });
+              upstream.addEventListener("close", (ev) => {
+                try {
+                  ws.close(ev.code || 1001, ev.reason || "Upstream closed");
+                } catch {
+                  // Ignore already-closed client socket
+                }
+              });
+              upstream.addEventListener("error", () => {
+                try {
+                  ws.close(1011, "Upstream error");
+                } catch {
+                  // Ignore already-closed client socket
+                }
+              });
+            },
+            message(ws, message) {
+              const upstream = ws.data.upstream;
+              if (!upstream) return;
+              if (upstream.readyState === WebSocket.OPEN) {
+                upstream.send(message);
+              } else if (upstream.readyState === WebSocket.CONNECTING) {
+                ws.data.pendingMessages.push(message);
+              }
+            },
+            close(ws) {
+              try {
+                ws.data.upstream?.close();
+              } catch {
+                // Ignore
+              }
+              ws.data.upstream = null;
+            },
           },
         });
         console.log(`Animus Web UI listening at http://127.0.0.1:${uiServer.port}`);
@@ -246,12 +345,18 @@ export function createCliProgram(): Command {
       const port = Number.parseInt(opts.port, 10) || 0;
       const running = await startAnimusDaemon({ port });
       console.log(`Animus daemon listening on ${running.state.baseUrl} (PID ${running.state.pid})`);
-      const shutdown = async () => {
+      let stopping = false;
+      const shutdown = async (signal: string) => {
+        if (stopping) return;
+        stopping = true;
+        console.log(
+          `[${new Date().toISOString()}] Animus daemon received ${signal} (PID ${process.pid}); shutting down.`,
+        );
         await running.stop();
         process.exit(0);
       };
-      process.on("SIGINT", () => void shutdown());
-      process.on("SIGTERM", () => void shutdown());
+      process.on("SIGINT", () => void shutdown("SIGINT"));
+      process.on("SIGTERM", () => void shutdown("SIGTERM"));
       // Keep process alive
       await new Promise(() => {});
     });
@@ -499,6 +604,19 @@ export function createCliProgram(): Command {
         onStderr: (text) => process.stderr.write(text),
       });
       console.log(`Authenticated ACP runtime "${harness}" using method "${result.methodId}".`);
+      try {
+        await syncAcpDiscovery({
+          registry,
+          harnessId: harness,
+          cwd: process.cwd(),
+          profileDir: join(paths.homeDir, "profiles", harness),
+          env: creds.getAllResolved(),
+        });
+      } catch (error) {
+        console.warn(
+          `Capability sync failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     });
 
   runtimeCmd
