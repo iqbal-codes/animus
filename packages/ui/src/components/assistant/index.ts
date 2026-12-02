@@ -8,7 +8,7 @@ export { AssistantThreadList } from "./assistant-thread-list";
 export { AssistantMarkdownText } from "./markdown-text";
 export { ShimmerLabel, SwapLabel } from "./surfaces";
 export { ThinkingIndicator, type ThinkingIndicatorProps } from "./thinking-indicator";
-export { ToolCall, type ToolCallProps } from "./tool-call";
+export { ToolCall, ToolCallFrame, type ToolCallFrameProps, type ToolCallProps } from "./tool-call";
 export {
   AssistantToolFallback,
   AssistantToolGroup,

@@ -1,10 +1,114 @@
+import { existsSync, readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { aui } from "@assistant-ui/vite";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import { varlockVitePlugin } from "@varlock/vite-integration";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
-import { defineConfig } from "vite-plus";
+import { defineConfig, type Plugin } from "vite-plus";
+
+interface LocalDaemonState {
+  port: number;
+  baseUrl: string;
+  token: string;
+}
+
+function readLocalAnimusDaemonState(): LocalDaemonState | null {
+  const home = resolve(process.env["ANIMUS_HOME"] ?? join(homedir(), ".animus"));
+  const statePath = join(home, "daemon.json");
+  if (!existsSync(statePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(statePath, "utf8")) as Partial<LocalDaemonState>;
+    if (typeof parsed.port === "number" && typeof parsed.token === "string") {
+      return {
+        port: parsed.port,
+        baseUrl: parsed.baseUrl ?? `http://127.0.0.1:${parsed.port}`,
+        token: parsed.token,
+      };
+    }
+  } catch {
+    // Ignore malformed daemon.json
+  }
+  return null;
+}
+
+function animusDaemonProxyPlugin(): Plugin {
+  return {
+    name: "animus-daemon-proxy",
+    configureServer(server) {
+      server.middlewares.use("/animus-api", (req, res) => {
+        const daemon = readLocalAnimusDaemonState();
+        if (!daemon) {
+          res.statusCode = 503;
+          res.setHeader("Content-Type", "application/json");
+          res.end(
+            JSON.stringify({
+              error: "Animus daemon is not running. Start it with `animus daemon start`.",
+              code: "DAEMON_OFFLINE",
+            }),
+          );
+          return;
+        }
+
+        const rawUrl = req.url ?? "/";
+        const targetPath = `/api/v1${rawUrl.startsWith("/") ? rawUrl : `/${rawUrl}`}`;
+        const headers: Record<string, string | string[] | undefined> = {
+          ...req.headers,
+          authorization: `Bearer ${daemon.token}`,
+          host: `127.0.0.1:${daemon.port}`,
+        };
+
+        const proxyReq = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port: daemon.port,
+            path: targetPath,
+            method: req.method,
+            headers,
+          },
+          (proxyRes) => {
+            res.statusCode = proxyRes.statusCode ?? 502;
+            for (const [key, value] of Object.entries(proxyRes.headers)) {
+              if (value !== undefined) {
+                res.setHeader(key, value);
+              }
+            }
+            if ((proxyRes.headers["content-type"] ?? "").includes("text/event-stream")) {
+              res.setHeader("Cache-Control", "no-cache");
+              res.setHeader("Connection", "keep-alive");
+              res.flushHeaders?.();
+            }
+            proxyRes.pipe(res);
+          },
+        );
+
+        proxyReq.on("error", (err) => {
+          if (!res.headersSent) {
+            res.statusCode = 503;
+            res.setHeader("Content-Type", "application/json");
+          }
+          res.end(
+            JSON.stringify({
+              error: `Failed to reach Animus daemon: ${err.message}`,
+              code: "DAEMON_UNREACHABLE",
+            }),
+          );
+        });
+
+        res.on("close", () => {
+          if (!res.writableEnded) {
+            proxyReq.destroy();
+          }
+        });
+
+        req.pipe(proxyReq);
+      });
+    },
+  };
+}
 
 export default defineConfig({
   server: {
@@ -14,6 +118,7 @@ export default defineConfig({
     tsconfigPaths: true,
   },
   plugins: [
+    animusDaemonProxyPlugin(),
     aui({ backendless: true }),
     varlockVitePlugin({ ssrInjectMode: "auto-load" }),
     tailwindcss(),
@@ -26,9 +131,9 @@ export default defineConfig({
       registerType: "autoUpdate",
       workbox: { globPatterns: ["**/*.{js,css,html,png,svg,ico}"] },
       manifest: {
-        name: "monorepo-boilerplate",
-        short_name: "monorepo-boilerplate",
-        description: "monorepo-boilerplate - PWA Application",
+        name: "animus",
+        short_name: "animus",
+        description: "animus - Local Software Factory",
         theme_color: "#0c0c0c",
       },
       pwaAssets: { disabled: false, config: true },
