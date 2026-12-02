@@ -291,6 +291,8 @@ describe("UserSettingsDialog -> Minimal Provider Cards & Disable Toggle", () => 
       expect(disabledSwitch).not.toBeNull();
       expect(enabledSwitch?.getAttribute("aria-checked")).toBe("true");
       expect(disabledSwitch?.getAttribute("aria-checked")).toBe("false");
+      expect(enabledSwitch?.className).toContain("after:hidden");
+      expect(enabledSwitch?.className).toContain("after:pointer-events-none");
 
       // TC-UI-CARD-04: Disabled card has muted state, disabled badge, disabled Sync/Log in, preserved discovery & Remove button
       const disabledCard = document.body.querySelector('[data-disabled="true"]');

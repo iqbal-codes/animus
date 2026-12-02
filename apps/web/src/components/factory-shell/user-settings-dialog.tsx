@@ -572,6 +572,7 @@ export function UserSettingsDialog({
                             checked={isEnabled}
                             disabled={busyId !== null}
                             aria-label={`Enable ${prov.id}`}
+                            className="mr-1 after:pointer-events-none after:hidden"
                             onCheckedChange={(checked) =>
                               void handleToggleEnabled(prov.id, checked)
                             }

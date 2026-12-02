@@ -498,6 +498,7 @@ await import(${JSON.stringify(fakeAgent)});`,
       writeFileSync(
         p1Script,
         `import { appendFileSync } from "node:fs";
+process.env["ANIMUS_AGENT_ID"] = "orchestrator";
 appendFileSync(${JSON.stringify(p1Log)}, "1\\n");
 await import(${JSON.stringify(fakeAgent)});`,
         "utf8",
@@ -505,6 +506,7 @@ await import(${JSON.stringify(fakeAgent)});`,
       writeFileSync(
         p2Script,
         `import { appendFileSync } from "node:fs";
+process.env["ANIMUS_AGENT_ID"] = "orchestrator";
 appendFileSync(${JSON.stringify(p2Log)}, "2\\n");
 await import(${JSON.stringify(fakeAgent)});`,
         "utf8",
