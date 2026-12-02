@@ -39,6 +39,13 @@ export interface AcpUsageSnapshot {
   costUsd: number;
 }
 
+export interface AcpPromptAttachment {
+  name: string;
+  mimeType: string;
+  type: "image" | "text";
+  data: string;
+}
+
 export interface RunAcpPromptOptions {
   registry: AcpRuntimeRegistry;
   harnessId: string;
@@ -53,6 +60,7 @@ export interface RunAcpPromptOptions {
   builtinMcp: BuiltinMcpEndpoint;
   extraMcps: ResolvedMcpServer[];
   promptText: string;
+  promptAttachments?: AcpPromptAttachment[];
   resumeAcpSessionId?: string;
   permissionEvaluator: PermissionEvaluator;
   onPermissionAsk: (params: {
@@ -290,6 +298,10 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
               title: update.title,
               kind: update.kind ?? "other",
               status: update.status ?? "pending",
+              ...(update.rawInput !== undefined ? { rawInput: update.rawInput } : {}),
+              ...(update.rawOutput !== undefined ? { rawOutput: update.rawOutput } : {}),
+              ...(update.content !== undefined ? { content: update.content } : {}),
+              ...(update.locations !== undefined ? { locations: update.locations } : {}),
             },
           });
         } else if (update.sessionUpdate === "tool_call_update") {
@@ -298,7 +310,12 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
             data: {
               toolCallId: update.toolCallId,
               status: update.status ?? "in_progress",
-              title: update.title ?? "",
+              ...(update.title ? { title: update.title } : {}),
+              ...(update.kind ? { kind: update.kind } : {}),
+              ...(update.rawInput !== undefined ? { rawInput: update.rawInput } : {}),
+              ...(update.rawOutput !== undefined ? { rawOutput: update.rawOutput } : {}),
+              ...(update.content !== undefined ? { content: update.content } : {}),
+              ...(update.locations !== undefined ? { locations: update.locations } : {}),
             },
           });
         } else if (update.sessionUpdate === "usage_update") {
@@ -454,11 +471,14 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
       let modelSet = false;
       if (modelOpt && modelOpt.type === "select") {
         try {
-          await client.setSessionConfigOption({
+          const updated = await client.setSessionConfigOption({
             sessionId: activeSessionId,
             configId: modelOpt.id,
             value: options.model,
           });
+          if (updated.configOptions?.length) {
+            sessionConfigOptions = updated.configOptions;
+          }
           modelSet = true;
         } catch {
           // Fall back to unstable_setSessionModel
@@ -493,10 +513,17 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
         }
       }
       if (!allowedValues.includes(thinkingValue)) {
-        if (thinkingValue === "max" && allowedValues.includes("xhigh")) {
-          thinkingValue = "xhigh";
-        } else if (thinkingValue === "off" && allowedValues.includes("low")) {
-          thinkingValue = "low";
+        const fallbacksByLevel: Record<string, string[]> = {
+          off: ["off", "none", "minimal", "disabled", "low"],
+          low: ["low", "minimal", "medium"],
+          medium: ["medium", "normal", "default", "balanced", "low"],
+          high: ["high", "medium"],
+          max: ["max", "xhigh", "highest", "very_high", "ultra", "high"],
+        };
+        const candidates = fallbacksByLevel[options.thinkingLevel] ?? [];
+        const matched = candidates.find((c) => allowedValues.includes(c));
+        if (matched) {
+          thinkingValue = matched;
         }
       }
     }
@@ -524,9 +551,38 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
       }
     }
 
+    const supportsImagePrompt = Boolean(initResp.agentCapabilities?.promptCapabilities?.image);
+    const promptBlocks: acp.ContentBlock[] = [{ type: "text", text: options.promptText }];
+    for (const attachment of options.promptAttachments ?? []) {
+      if (attachment.type === "image") {
+        if (supportsImagePrompt) {
+          const commaIdx = attachment.data.indexOf(",");
+          const base64Data =
+            attachment.data.startsWith("data:") && commaIdx >= 0
+              ? attachment.data.slice(commaIdx + 1)
+              : attachment.data;
+          promptBlocks.push({
+            type: "image",
+            mimeType: attachment.mimeType || "image/png",
+            data: base64Data,
+          });
+        } else {
+          promptBlocks.push({
+            type: "text",
+            text: `[Attached image: ${attachment.name} (${attachment.mimeType}) — current ACP provider does not advertise image prompt support]`,
+          });
+        }
+      } else {
+        promptBlocks.push({
+          type: "text",
+          text: `<attachment name="${attachment.name}" mime="${attachment.mimeType}">\n${attachment.data}\n</attachment>`,
+        });
+      }
+    }
+
     const promptPromise = client.prompt({
       sessionId: activeSessionId,
-      prompt: [{ type: "text", text: options.promptText }],
+      prompt: promptBlocks,
     });
     void promptPromise.catch(() => {});
 

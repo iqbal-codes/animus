@@ -444,6 +444,9 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     const body = (await c.req.json().catch(() => ({}))) as {
       title?: string;
       factoryId?: string | null;
+      harnessId?: string | null;
+      model?: string | null;
+      thinkingLevel?: "off" | "low" | "medium" | "high" | "max" | null;
     };
     const chat = controlChat.createChat(body);
     return c.json({ chat }, 201);
@@ -463,9 +466,23 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
 
   app.post("/api/v1/chats/:id/messages", async (c) => {
     const chatId = c.req.param("id");
-    const body = (await c.req.json()) as { text: string; factoryId?: string | null };
-    if (!body.text?.trim()) {
-      return c.json({ error: "Message text is required." }, 400);
+    const body = (await c.req.json()) as {
+      text?: string;
+      factoryId?: string | null;
+      harnessId?: string | null;
+      model?: string | null;
+      thinkingLevel?: "off" | "low" | "medium" | "high" | "max" | null;
+      attachments?: Array<{
+        name: string;
+        mimeType: string;
+        type: "image" | "text";
+        data: string;
+      }>;
+    };
+    const text = body.text ?? "";
+    const hasAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
+    if (!text.trim() && !hasAttachments) {
+      return c.json({ error: "Message text or attachment is required." }, 400);
     }
     const abortController = new AbortController();
     return streamSSE(c, async (stream) => {
@@ -475,8 +492,12 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
       try {
         await controlChat.sendMessage({
           chatId,
-          text: body.text,
+          text,
           factoryId: body.factoryId,
+          harnessId: body.harnessId,
+          model: body.model,
+          thinkingLevel: body.thinkingLevel,
+          attachments: body.attachments,
           abortSignal: abortController.signal,
           onEvent: (ev) => {
             void stream.writeSSE({

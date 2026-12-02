@@ -158,6 +158,9 @@ CREATE TABLE IF NOT EXISTS control_chats (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   factory_id TEXT,
+  harness_id TEXT,
+  model TEXT,
+  thinking_level TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -206,6 +209,9 @@ const SCHEMA_MIGRATIONS = [
   "ALTER TABLE improvement_proposals ADD COLUMN scope TEXT NOT NULL DEFAULT 'agent_env'",
   "ALTER TABLE improvement_proposals ADD COLUMN category TEXT NOT NULL DEFAULT 'factory_config'",
   "ALTER TABLE improvement_proposals ADD COLUMN applied_run_id TEXT",
+  "ALTER TABLE control_chats ADD COLUMN harness_id TEXT",
+  "ALTER TABLE control_chats ADD COLUMN model TEXT",
+  "ALTER TABLE control_chats ADD COLUMN thinking_level TEXT",
 ];
 
 export function openAnimusDb(dbPath: string): AnimusDatabase {

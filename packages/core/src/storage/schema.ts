@@ -162,6 +162,9 @@ export const controlChatsTable = sqliteTable("control_chats", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
   factoryId: text("factory_id"),
+  harnessId: text("harness_id"),
+  model: text("model"),
+  thinkingLevel: text("thinking_level"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 });

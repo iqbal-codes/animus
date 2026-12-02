@@ -4,13 +4,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { initFactoryScaffold } from "../config/presets.ts";
-import { MERGE_POLICY_MODES } from "../config/schema.ts";
+import { MERGE_POLICY_MODES, THINKING_LEVELS, type ThinkingLevel } from "../config/schema.ts";
 import { browseLocalDirectories } from "../onboarding/fs-browser.ts";
 import { inspectHostEnvironment, inspectRepository } from "../onboarding/inspector.ts";
 import { UserConfigStore } from "../onboarding/user-config.ts";
 import type { AnimusPaths } from "../paths.ts";
 import { PermissionEvaluator } from "../permissions/evaluator.ts";
-import { runAcpPrompt } from "../runtime/acp-client.ts";
+import { runAcpPrompt, type AcpPromptAttachment } from "../runtime/acp-client.ts";
 import type { AcpRuntimeRegistry } from "../runtime/registry.ts";
 import type { CredentialStore } from "../secrets/store.ts";
 import type { AnimusDatabase } from "../storage/db.ts";
@@ -27,12 +27,161 @@ export interface ControlChatEvent {
   data: Record<string, unknown>;
 }
 
+export interface ControlChatThoughtRecord {
+  type: "thought";
+  id: string;
+  text: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface ControlChatToolLocation {
+  path: string;
+  line?: number;
+}
+
 export interface ControlChatToolRecord {
+  type?: "tool";
   toolCallId: string;
   name: string;
+  kind?: string;
   status: string;
   args?: Record<string, unknown>;
   result?: unknown;
+  locations?: ControlChatToolLocation[];
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export type ControlChatActivityItem = ControlChatThoughtRecord | ControlChatToolRecord;
+
+export interface ControlChatActivityPayload {
+  version: 2;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  items: ControlChatActivityItem[];
+}
+
+export interface ControlChatAttachment {
+  name: string;
+  mimeType: string;
+  type: "image" | "text";
+  data: string;
+}
+
+export interface ControlChatUserMetaPayload {
+  version: 2;
+  attachments: ControlChatAttachment[];
+}
+
+function isThinkingLevel(value: unknown): value is ThinkingLevel {
+  return typeof value === "string" && (THINKING_LEVELS as readonly string[]).includes(value);
+}
+
+const MAX_ATTACHMENT_TEXT_CHARS = 64_000;
+const MAX_PERSISTED_IMAGE_CHARS = 512_000;
+
+function sanitizeAttachments(raw?: ControlChatAttachment[]): ControlChatAttachment[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const sanitized: ControlChatAttachment[] = [];
+  for (const item of raw.slice(0, 10)) {
+    if (!item || typeof item.name !== "string" || typeof item.data !== "string") continue;
+    const type = item.type === "image" ? "image" : "text";
+    sanitized.push({
+      name: item.name.slice(0, 200),
+      mimeType: typeof item.mimeType === "string" ? item.mimeType : "application/octet-stream",
+      type,
+      data: type === "text" ? item.data.slice(0, MAX_ATTACHMENT_TEXT_CHARS) : item.data,
+    });
+  }
+  return sanitized;
+}
+
+function sanitizePersistedAttachments(items: ControlChatAttachment[]): ControlChatAttachment[] {
+  return items.map((item) => {
+    if (item.type === "image" && item.data.length > MAX_PERSISTED_IMAGE_CHARS) {
+      return { ...item, data: "" };
+    }
+    if (item.type === "text" && item.data.length > 8_000) {
+      return { ...item, data: `${item.data.slice(0, 8_000)}\n… [truncated]` };
+    }
+    return item;
+  });
+}
+
+const MAX_TOOL_TEXT_CHARS = 32_000;
+
+function truncateToolText(text: string): string {
+  if (text.length <= MAX_TOOL_TEXT_CHARS) return text;
+  return `${text.slice(0, MAX_TOOL_TEXT_CHARS)}\n… [truncated ${text.length - MAX_TOOL_TEXT_CHARS} chars]`;
+}
+
+function normalizeToolValue(value: unknown): unknown {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") return truncateToolText(value);
+  try {
+    const serialized = JSON.stringify(value, null, 2);
+    if (serialized.length <= MAX_TOOL_TEXT_CHARS) return value;
+    return truncateToolText(serialized);
+  } catch {
+    return truncateToolText(String(value));
+  }
+}
+
+function extractAcpToolContent(content: unknown): string | undefined {
+  if (!Array.isArray(content) || content.length === 0) return undefined;
+  const blocks: string[] = [];
+  for (const item of content) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (rec["type"] === "content" && rec["content"] && typeof rec["content"] === "object") {
+      const inner = rec["content"] as Record<string, unknown>;
+      if (inner["type"] === "text" && typeof inner["text"] === "string" && inner["text"].trim()) {
+        blocks.push(inner["text"]);
+      }
+    } else if (rec["type"] === "diff" && typeof rec["path"] === "string") {
+      const newText = typeof rec["newText"] === "string" ? rec["newText"] : "";
+      blocks.push(`--- ${rec["path"]}\n${newText}`);
+    } else if (rec["type"] === "terminal" && typeof rec["terminalId"] === "string") {
+      blocks.push(`[terminal:${rec["terminalId"]}]`);
+    }
+  }
+  if (blocks.length === 0) return undefined;
+  return truncateToolText(blocks.join("\n\n"));
+}
+
+function normalizeToolLocations(locations: unknown): ControlChatToolLocation[] | undefined {
+  if (!Array.isArray(locations) || locations.length === 0) return undefined;
+  const parsed: ControlChatToolLocation[] = [];
+  for (const loc of locations) {
+    if (!loc || typeof loc !== "object") continue;
+    const rec = loc as Record<string, unknown>;
+    if (typeof rec["path"] !== "string" || !rec["path"]) continue;
+    parsed.push({
+      path: rec["path"],
+      ...(typeof rec["line"] === "number" ? { line: rec["line"] } : {}),
+    });
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}
+
+function normalizeToolArgs(rawInput: unknown): Record<string, unknown> | undefined {
+  if (rawInput === undefined || rawInput === null) return undefined;
+  if (typeof rawInput === "object" && !Array.isArray(rawInput)) {
+    const normalized = normalizeToolValue(rawInput);
+    if (typeof normalized === "object" && normalized !== null && !Array.isArray(normalized)) {
+      return normalized as Record<string, unknown>;
+    }
+    return { input: normalized };
+  }
+  return { input: normalizeToolValue(rawInput) };
+}
+
+function normalizeToolResult(rawOutput: unknown, content: unknown): unknown {
+  const fromContent = extractAcpToolContent(content);
+  if (fromContent !== undefined) return fromContent;
+  return normalizeToolValue(rawOutput);
 }
 
 export class ControlChatMcpRegistry {
@@ -124,7 +273,13 @@ export class ControlChatEngine {
     return { chat, messages };
   }
 
-  createChat(input?: { title?: string; factoryId?: string | null }): ControlChatRow {
+  createChat(input?: {
+    title?: string;
+    factoryId?: string | null;
+    harnessId?: string | null;
+    model?: string | null;
+    thinkingLevel?: ThinkingLevel | null;
+  }): ControlChatRow {
     const id = `chat_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const now = new Date().toISOString();
     this.animusDb.db
@@ -133,6 +288,9 @@ export class ControlChatEngine {
         id,
         title: input?.title?.trim() || "New chat",
         factoryId: input?.factoryId ?? null,
+        harnessId: input?.harnessId?.trim() || null,
+        model: input?.model?.trim() || null,
+        thinkingLevel: isThinkingLevel(input?.thinkingLevel) ? input.thinkingLevel : null,
         createdAt: now,
         updatedAt: now,
       })
@@ -159,6 +317,10 @@ export class ControlChatEngine {
     chatId: string;
     text: string;
     factoryId?: string | null;
+    harnessId?: string | null;
+    model?: string | null;
+    thinkingLevel?: ThinkingLevel | null;
+    attachments?: ControlChatAttachment[];
     onEvent: (ev: ControlChatEvent) => void;
     abortSignal?: AbortSignal;
   }): Promise<ControlMessageRow> {
@@ -167,38 +329,17 @@ export class ControlChatEngine {
       throw new Error(`Control chat "${options.chatId}" not found.`);
     }
 
-    const now = new Date().toISOString();
-    const userMsgId = `cmsg_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
-    this.animusDb.db
-      .insert(controlMessagesTable)
-      .values({
-        id: userMsgId,
-        chatId: options.chatId,
-        role: "user",
-        content: options.text,
-        toolCallsJson: "[]",
-        createdAt: now,
-      })
-      .run();
-
-    const nextTitle =
-      existing.messages.length === 0
-        ? options.text.trim().slice(0, 64) || "New chat"
-        : existing.chat.title;
-    this.animusDb.db
-      .update(controlChatsTable)
-      .set({
-        title: nextTitle,
-        factoryId: options.factoryId !== undefined ? options.factoryId : existing.chat.factoryId,
-        updatedAt: now,
-      })
-      .where(eq(controlChatsTable.id, options.chatId))
-      .run();
-
     const userCfg = new UserConfigStore(this.paths.userConfigPath).load();
     const installed = this.runtimeRegistry.listInstalledOnly();
-    const harnessId = installed.some((r) => r.id === userCfg.defaults.orchestrator_harness)
-      ? userCfg.defaults.orchestrator_harness
+    const isStarted = existing.messages.length > 0;
+
+    // Provider and factory lock once the first message has been sent.
+    const lockedHarnessId = existing.chat.harnessId?.trim() || undefined;
+    const requestedHarnessId = !isStarted ? options.harnessId?.trim() || undefined : undefined;
+    const preferredHarnessId =
+      lockedHarnessId ?? requestedHarnessId ?? userCfg.defaults.orchestrator_harness;
+    const harnessId = installed.some((r) => r.id === preferredHarnessId)
+      ? preferredHarnessId
       : installed[0]?.id;
 
     if (!harnessId) {
@@ -207,7 +348,64 @@ export class ControlChatEngine {
       );
     }
 
-    const toolRecords: ControlChatToolRecord[] = [];
+    const effectiveModel =
+      options.model?.trim() || existing.chat.model?.trim() || userCfg.defaults.orchestrator_model;
+    const effectiveThinkingLevel: ThinkingLevel =
+      (isThinkingLevel(options.thinkingLevel) ? options.thinkingLevel : undefined) ??
+      (isThinkingLevel(existing.chat.thinkingLevel) ? existing.chat.thinkingLevel : undefined) ??
+      userCfg.defaults.orchestrator_thinking_level ??
+      "low";
+    const effectiveFactoryId = isStarted
+      ? existing.chat.factoryId
+      : options.factoryId !== undefined
+        ? options.factoryId
+        : existing.chat.factoryId;
+
+    const attachments = sanitizeAttachments(options.attachments);
+    const persistedUserMeta: ControlChatUserMetaPayload | [] =
+      attachments.length > 0
+        ? { version: 2, attachments: sanitizePersistedAttachments(attachments) }
+        : [];
+
+    const now = new Date().toISOString();
+    const userMsgId = `cmsg_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const trimmedText = options.text.trim();
+    const fallbackTitleFromAttachments = attachments[0]?.name
+      ? `Attached ${attachments[0].name}`
+      : "New chat";
+    this.animusDb.db
+      .insert(controlMessagesTable)
+      .values({
+        id: userMsgId,
+        chatId: options.chatId,
+        role: "user",
+        content: trimmedText,
+        toolCallsJson: JSON.stringify(persistedUserMeta),
+        createdAt: now,
+      })
+      .run();
+
+    const nextTitle =
+      existing.messages.length === 0
+        ? trimmedText.slice(0, 64) || fallbackTitleFromAttachments
+        : existing.chat.title;
+    this.animusDb.db
+      .update(controlChatsTable)
+      .set({
+        title: nextTitle,
+        factoryId: effectiveFactoryId,
+        harnessId: lockedHarnessId ?? harnessId,
+        model: effectiveModel,
+        thinkingLevel: effectiveThinkingLevel,
+        updatedAt: now,
+      })
+      .where(eq(controlChatsTable.id, options.chatId))
+      .run();
+
+    const activityItems: ControlChatActivityItem[] = [];
+    const turnStartedAtMs = Date.now();
+    const turnStartedAt = new Date(turnStartedAtMs).toISOString();
+    let thoughtCounter = 0;
     const textResult = (payload: unknown, isError = false) => ({
       content: [
         {
@@ -350,9 +548,9 @@ export class ControlChatEngine {
 
     const mcpToken = this.controlMcpRegistry.register(createControlMcp);
     const factories = this.engine.listFactories();
-    const targetFactory =
-      (options.factoryId ? this.engine.getFactory(options.factoryId) : undefined) ??
-      (existing.chat.factoryId ? this.engine.getFactory(existing.chat.factoryId) : undefined);
+    const targetFactory = effectiveFactoryId
+      ? this.engine.getFactory(effectiveFactoryId)
+      : undefined;
 
     const historyText = existing.messages
       .slice(-12)
@@ -372,7 +570,7 @@ export class ControlChatEngine {
         : "",
       `- Host git=${inspectHostEnvironment().git.available}, gh_auth=${inspectHostEnvironment().gh.authenticated}`,
       historyText ? `## Conversation History\n${historyText}` : "",
-      `## Latest User Message\n${options.text}`,
+      `## Latest User Message\n${trimmedText || "(User sent attachments only; inspect the attached files/images.)"}`,
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -382,11 +580,18 @@ export class ControlChatEngine {
     const httpUrl = `${this.getDaemonBaseUrl()}/control-mcp/v1/${mcpToken}`;
 
     try {
+      const promptAttachments: AcpPromptAttachment[] = attachments.map((att) => ({
+        name: att.name,
+        mimeType: att.mimeType,
+        type: att.type,
+        data: att.data,
+      }));
+
       const acpRes = await runAcpPrompt({
         registry: this.runtimeRegistry,
         harnessId,
-        model: userCfg.defaults.orchestrator_model,
-        thinkingLevel: "low",
+        model: effectiveModel,
+        thinkingLevel: effectiveThinkingLevel,
         harnessOptions: {},
         cwd,
         profileDir: `${this.paths.homeDir}/profiles/${harnessId}`,
@@ -405,6 +610,7 @@ export class ControlChatEngine {
         },
         extraMcps: [],
         promptText: systemPreamble,
+        promptAttachments,
         permissionEvaluator: new PermissionEvaluator({
           profile: "read_only",
           overrides: {
@@ -423,30 +629,114 @@ export class ControlChatEngine {
           response: "Control Chat is read-only; launch a Factory Run for repository edits.",
         }),
         onEvent: (ev) => {
-          if (ev.type === "text_delta" || ev.type === "thought_delta") {
-            options.onEvent({ type: ev.type, data: ev.data });
+          const timestamp = new Date().toISOString();
+          if (ev.type === "text_delta") {
+            options.onEvent({ type: "text_delta", data: { ...ev.data, timestamp } });
+          } else if (ev.type === "thought_delta") {
+            const deltaText = typeof ev.data["text"] === "string" ? ev.data["text"] : "";
+            if (deltaText) {
+              const last = activityItems[activityItems.length - 1];
+              if (last && last.type === "thought") {
+                last.text += deltaText;
+                last.finishedAt = timestamp;
+              } else {
+                thoughtCounter += 1;
+                activityItems.push({
+                  type: "thought",
+                  id: `thought_${thoughtCounter}`,
+                  text: deltaText,
+                  startedAt: timestamp,
+                  finishedAt: timestamp,
+                });
+              }
+            }
+            options.onEvent({ type: "thought_delta", data: { ...ev.data, timestamp } });
           } else if (ev.type === "tool_call") {
+            const args = normalizeToolArgs(ev.data["rawInput"]);
+            const result = normalizeToolResult(ev.data["rawOutput"], ev.data["content"]);
+            const locations = normalizeToolLocations(ev.data["locations"]);
             const rec: ControlChatToolRecord = {
+              type: "tool",
               toolCallId: String(ev.data["toolCallId"] ?? ""),
               name: String(ev.data["title"] ?? "tool"),
+              kind: typeof ev.data["kind"] === "string" ? ev.data["kind"] : "other",
               status: String(ev.data["status"] ?? "in_progress"),
+              ...(args !== undefined ? { args } : {}),
+              ...(result !== undefined ? { result } : {}),
+              ...(locations !== undefined ? { locations } : {}),
+              startedAt: timestamp,
             };
-            toolRecords.push(rec);
-            options.onEvent({ type: "tool_call", data: ev.data });
+            activityItems.push(rec);
+            options.onEvent({
+              type: "tool_call",
+              data: {
+                toolCallId: rec.toolCallId,
+                title: rec.name,
+                kind: rec.kind,
+                status: rec.status,
+                ...(args !== undefined ? { args } : {}),
+                ...(result !== undefined ? { result } : {}),
+                ...(locations !== undefined ? { locations } : {}),
+                timestamp,
+              },
+            });
           } else if (ev.type === "tool_update") {
             const id = String(ev.data["toolCallId"] ?? "");
-            const match = toolRecords.find((r) => r.toolCallId === id);
-            if (match && typeof ev.data["status"] === "string") {
-              match.status = ev.data["status"];
+            const match = activityItems.find(
+              (item): item is ControlChatToolRecord =>
+                item.type !== "thought" && item.toolCallId === id,
+            );
+            const nextStatus =
+              typeof ev.data["status"] === "string" ? ev.data["status"] : undefined;
+            const nextTitle =
+              typeof ev.data["title"] === "string" && ev.data["title"].trim().length > 0
+                ? ev.data["title"]
+                : undefined;
+            const nextKind = typeof ev.data["kind"] === "string" ? ev.data["kind"] : undefined;
+            const nextArgs = normalizeToolArgs(ev.data["rawInput"]);
+            const nextResult = normalizeToolResult(ev.data["rawOutput"], ev.data["content"]);
+            const nextLocations = normalizeToolLocations(ev.data["locations"]);
+            const isTerminal = nextStatus === "completed" || nextStatus === "failed";
+
+            if (match) {
+              if (nextStatus) match.status = nextStatus;
+              if (nextTitle) match.name = nextTitle;
+              if (nextKind) match.kind = nextKind;
+              if (nextArgs !== undefined) match.args = nextArgs;
+              if (nextResult !== undefined) match.result = nextResult;
+              if (nextLocations !== undefined) match.locations = nextLocations;
+              if (isTerminal) match.finishedAt = timestamp;
             }
-            options.onEvent({ type: "tool_update", data: ev.data });
+
+            options.onEvent({
+              type: "tool_update",
+              data: {
+                toolCallId: id,
+                ...(nextStatus ? { status: nextStatus } : {}),
+                ...(nextTitle ? { title: nextTitle } : {}),
+                ...(nextKind ? { kind: nextKind } : {}),
+                ...(nextArgs !== undefined ? { args: nextArgs } : {}),
+                ...(nextResult !== undefined ? { result: nextResult } : {}),
+                ...(nextLocations !== undefined ? { locations: nextLocations } : {}),
+                timestamp,
+              },
+            });
           }
         },
         abortSignal: options.abortSignal,
       });
 
       const assistantMsgId = `cmsg_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
-      const finishedAt = new Date().toISOString();
+      const finishedAtMs = Date.now();
+      const finishedAt = new Date(finishedAtMs).toISOString();
+      const durationMs = Math.max(0, finishedAtMs - turnStartedAtMs);
+      const activityPayload: ControlChatActivityPayload = {
+        version: 2,
+        startedAt: turnStartedAt,
+        finishedAt,
+        durationMs,
+        items: activityItems,
+      };
       this.animusDb.db
         .insert(controlMessagesTable)
         .values({
@@ -454,7 +744,7 @@ export class ControlChatEngine {
           chatId: options.chatId,
           role: "assistant",
           content: acpRes.outputText || "(Done)",
-          toolCallsJson: JSON.stringify(toolRecords),
+          toolCallsJson: JSON.stringify(activityPayload),
           createdAt: finishedAt,
         })
         .run();
@@ -471,7 +761,10 @@ export class ControlChatEngine {
         .where(eq(controlMessagesTable.id, assistantMsgId))
         .get()!;
 
-      options.onEvent({ type: "done", data: { messageId: saved.id } });
+      options.onEvent({
+        type: "done",
+        data: { messageId: saved.id, durationMs, startedAt: turnStartedAt, finishedAt },
+      });
       return saved;
     } finally {
       this.controlMcpRegistry.unregister(mcpToken);
