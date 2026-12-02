@@ -24,7 +24,7 @@ function resolveBreadcrumbs(
   pathname: string,
   factoryNames: Map<string, string>,
 ): Array<{ label: string; to?: string }> {
-  if (pathname.startsWith("/chat")) return [{ label: "New Chat" }];
+  if (pathname.startsWith("/chat")) return [{ label: "Chat" }];
   if (pathname.startsWith("/inbox")) return [{ label: "Inbox" }];
   if (pathname === "/runs") return [{ label: "Runs" }];
   if (pathname.startsWith("/runs/")) {

@@ -31,6 +31,7 @@ export function FactoryAppShell({ children }: { children: ReactNode }) {
   }, []);
 
   const firstInterrupted = interruptedRuns[0];
+  const isFullBleedRoute = pathname === "/chat" || pathname.startsWith("/chat/");
 
   return (
     <SidebarProvider className="h-svh min-h-0 overflow-hidden">
@@ -79,7 +80,11 @@ export function FactoryAppShell({ children }: { children: ReactNode }) {
 
         <div
           data-slot="app-content"
-          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-3 pt-3 pb-16 md:gap-6 md:p-6"
+          className={
+            isFullBleedRoute
+              ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+              : "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-3 pt-3 pb-16 md:gap-6 md:p-6"
+          }
         >
           {children}
         </div>
