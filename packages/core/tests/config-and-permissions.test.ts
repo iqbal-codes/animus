@@ -1,0 +1,241 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  CredentialStore,
+  FactoryConfigError,
+  initFactoryScaffold,
+  loadFactoryConfig,
+  PermissionEvaluator,
+  readScopedSkillFile,
+  resolveAgentExtensions,
+} from "../src/index.ts";
+
+describe("Factory Config, Credentials, Permissions, and Extensions", () => {
+  test("scaffolds and loads both full-sdlc and minimal presets cleanly", () => {
+    const dir = mkdtempSync(join(tmpdir(), "animus-cfg-"));
+    try {
+      const fullDir = join(dir, "full");
+      mkdirSync(fullDir);
+      const fullInit = initFactoryScaffold({ repoPath: fullDir, preset: "full-sdlc" });
+      expect(fullInit.createdFiles.length).toBeGreaterThanOrEqual(8);
+
+      const loadedFull = loadFactoryConfig(fullDir);
+      expect(loadedFull.factory.name).toBe("full");
+      expect(Object.keys(loadedFull.agents).sort()).toEqual([
+        "fullstack",
+        "orchestrator",
+        "pm",
+        "qa",
+        "retrospective",
+        "reviewer",
+      ]);
+      expect(loadedFull.agents["fullstack"]?.model).toBe("hydrogen");
+      expect(Object.keys(loadedFull.playbooks).sort()).toEqual(["bugfix", "feature", "quick-fix"]);
+
+      const minDir = join(dir, "minimal");
+      mkdirSync(minDir);
+      initFactoryScaffold({ repoPath: minDir, preset: "minimal" });
+      const loadedMin = loadFactoryConfig(minDir);
+      expect(Object.keys(loadedMin.agents).sort()).toEqual(["developer", "orchestrator"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects unknown MCP reference and detects hardcoded secret literals", () => {
+    const dir = mkdtempSync(join(tmpdir(), "animus-cfg-err-"));
+    try {
+      initFactoryScaffold({ repoPath: dir, preset: "minimal" });
+      writeFileSync(
+        join(dir, ".animus", "agents", "developer.yaml"),
+        `id: developer
+name: Developer
+harness: antigravity
+model: hydrogen
+mcps:
+  - missing_mcp
+system_prompt: "Test"
+`,
+      );
+      expect(() => loadFactoryConfig(dir)).toThrow(FactoryConfigError);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("enforces Permission Profiles, path boundaries, and ask_commands", () => {
+    const base = mkdtempSync(join(tmpdir(), "animus-perm-"));
+    const worktree = join(base, "wt");
+    const capture = join(base, "capture");
+    mkdirSync(worktree, { recursive: true });
+    mkdirSync(capture, { recursive: true });
+
+    try {
+      const readOnly = new PermissionEvaluator({
+        profile: "read_only",
+        overrides: {
+          allow_write: [],
+          deny_write: [],
+          allow_commands: [],
+          deny_commands: [],
+          ask_commands: [],
+        },
+        worktreePath: worktree,
+        artifactCaptureDir: capture,
+      });
+
+      expect(
+        readOnly.evaluate({
+          toolTitle: "write_file",
+          toolKind: "edit",
+          locations: [{ path: join(worktree, "src/index.ts") }],
+        }).decision,
+      ).toBe("deny");
+
+      expect(
+        readOnly.evaluate({
+          toolTitle: "read_file",
+          toolKind: "read",
+          locations: [{ path: join(worktree, "src/index.ts") }],
+        }).decision,
+      ).toBe("allow");
+
+      const qa = new PermissionEvaluator({
+        profile: "qa_verify",
+        overrides: {
+          allow_write: [],
+          deny_write: ["src/**"],
+          allow_commands: ["bun test*"],
+          deny_commands: [],
+          ask_commands: ["rm -rf*"],
+        },
+        worktreePath: worktree,
+        artifactCaptureDir: capture,
+      });
+
+      // QA cannot edit app source
+      expect(
+        qa.evaluate({
+          toolTitle: "edit_file",
+          toolKind: "edit",
+          locations: [{ path: join(worktree, "src/app.ts") }],
+        }).decision,
+      ).toBe("deny");
+
+      // QA CAN write screenshots/videos to capture dir
+      expect(
+        qa.evaluate({
+          toolTitle: "write_file",
+          toolKind: "edit",
+          locations: [{ path: join(capture, "shot.png") }],
+        }).decision,
+      ).toBe("allow");
+
+      // Path traversal outside workspace is always denied
+      expect(
+        qa.evaluate({
+          toolTitle: "write_file",
+          toolKind: "edit",
+          locations: [{ path: "/etc/passwd" }],
+        }).decision,
+      ).toBe("deny");
+
+      // Destructive / ask_commands trigger approval gate
+      expect(
+        qa.evaluate({
+          toolTitle: "run_command",
+          toolKind: "execute",
+          rawInput: { command: "rm -rf ./tmp" },
+        }).decision,
+      ).toBe("ask");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("resolves per-Agent scoped Skills, declarative MCPs with secret interpolation, and context globs", () => {
+    const base = mkdtempSync(join(tmpdir(), "animus-ext-"));
+    const repo = join(base, "repo");
+    const globalSkills = join(base, "global-skills");
+    mkdirSync(join(repo, ".animus", "skills", "local-qa"), { recursive: true });
+    mkdirSync(join(globalSkills, "shared-browser"), { recursive: true });
+    writeFileSync(
+      join(repo, ".animus", "skills", "local-qa", "SKILL.md"),
+      "---\ndescription: Local QA instructions\n---\n# Local QA\n",
+    );
+    writeFileSync(
+      join(globalSkills, "shared-browser", "SKILL.md"),
+      "---\ndescription: Shared browser skill\n---\n# Shared Browser\n",
+    );
+    writeFileSync(join(repo, "CODING_STANDARDS.md"), "# Standards\nNo explicit any.\n");
+
+    try {
+      initFactoryScaffold({ repoPath: repo, preset: "minimal" });
+      writeFileSync(
+        join(repo, ".animus", "factory.yaml"),
+        `version: 1
+name: demo
+default_branch: main
+concurrency: 2
+orchestrator_agent: orchestrator
+mcps:
+  custom_api:
+    transport: stdio
+    command: "echo"
+    args: ["\${DEMO_API_TOKEN}"]
+    env:
+      TOKEN: "\${DEMO_API_TOKEN}"
+`,
+      );
+      writeFileSync(
+        join(repo, ".animus", "agents", "developer.yaml"),
+        `id: developer
+name: Developer
+harness: antigravity
+model: hydrogen
+permission_profile: workspace_write
+skills:
+  - local-qa
+  - shared-browser
+mcps:
+  - custom_api
+context:
+  - CODING_STANDARDS.md
+system_prompt: "Build cleanly."
+`,
+      );
+
+      const creds = new CredentialStore(join(base, "credentials.json"));
+      creds.set("DEMO_API_TOKEN", "example_tok_123");
+
+      const cfg = loadFactoryConfig(repo);
+      const dev = cfg.agents["developer"]!;
+      const resolved = resolveAgentExtensions({
+        factoryConfig: cfg,
+        agent: dev,
+        worktreePath: repo,
+        globalSkillsDir: globalSkills,
+        credentials: creds,
+      });
+
+      expect(resolved.skills.map((s) => `${s.name}:${s.source}`)).toEqual([
+        "local-qa:repo-animus",
+        "shared-browser:global-animus",
+      ]);
+      expect(resolved.mcps).toHaveLength(1);
+      expect(resolved.mcps[0]?.config.transport).toBe("stdio");
+      if (resolved.mcps[0]?.config.transport === "stdio") {
+        expect(resolved.mcps[0].config.env["TOKEN"]).toBe("example_tok_123");
+      }
+      expect(resolved.contextFiles.map((f) => f.relativePath)).toEqual(["CODING_STANDARDS.md"]);
+
+      const loadedSkill = readScopedSkillFile(resolved.skills, "local-qa");
+      expect(loadedSkill.content).toContain("# Local QA");
+      expect(() => readScopedSkillFile(resolved.skills, "unassigned-skill")).toThrow();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});

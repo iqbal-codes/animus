@@ -1,0 +1,337 @@
+import { z } from "zod";
+
+export const THINKING_LEVELS = ["off", "low", "medium", "high", "max"] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export const HARNESS_IDS = ["antigravity", "claude", "codex", "opencode"] as const;
+export type BuiltinHarnessId = (typeof HARNESS_IDS)[number];
+
+export const PERMISSION_PROFILES = ["read_only", "workspace_write", "qa_verify", "custom"] as const;
+export type PermissionProfileName = (typeof PERMISSION_PROFILES)[number];
+
+export const ARTIFACT_KINDS = [
+  "ticket",
+  "test_plan",
+  "pr_ref",
+  "qa_report",
+  "review_handoff",
+  "evidence",
+  "custom",
+] as const;
+export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
+
+export const mcpServerConfigSchema = z.discriminatedUnion("transport", [
+  z.object({
+    transport: z.literal("stdio"),
+    command: z.string().min(1),
+    args: z.array(z.string()).default([]),
+    env: z.record(z.string(), z.string()).default({}),
+  }),
+  z.object({
+    transport: z.literal("http"),
+    url: z.url(),
+    headers: z.record(z.string(), z.string()).default({}),
+  }),
+  z.object({
+    transport: z.literal("sse"),
+    url: z.url(),
+    headers: z.record(z.string(), z.string()).default({}),
+  }),
+]);
+
+export type McpServerConfig = z.infer<typeof mcpServerConfigSchema>;
+
+export const MERGE_POLICY_MODES = ["human_only", "auto_when_verified", "always_auto"] as const;
+export type MergePolicyMode = (typeof MERGE_POLICY_MODES)[number];
+
+export const MERGE_METHODS = ["squash", "merge", "rebase"] as const;
+export type MergeMethod = (typeof MERGE_METHODS)[number];
+
+export const ESCALATION_CATEGORIES = [
+  "business_clarification",
+  "architecture",
+  "permission",
+  "guardrail_cap",
+  "blocker",
+  "other",
+] as const;
+export type EscalationCategory = (typeof ESCALATION_CATEGORIES)[number];
+
+export const PROPOSAL_SCOPES = ["agent_env", "repo_guardrail"] as const;
+export type ProposalScope = (typeof PROPOSAL_SCOPES)[number];
+
+export const PROPOSAL_CATEGORIES = [
+  "automated_check",
+  "coding_standard",
+  "navigation",
+  "factory_config",
+  "tool_economy",
+  "info_access",
+  "no_op_cleanup",
+] as const;
+export type ProposalCategory = (typeof PROPOSAL_CATEGORIES)[number];
+
+export const LEARNING_STATUSES = ["active", "pinned", "promoted", "archived"] as const;
+export type LearningStatus = (typeof LEARNING_STATUSES)[number];
+
+export const GITHUB_AUTOMATION_EVENTS = [
+  "issue_opened",
+  "pr_comment_merge",
+  "pr_review_changes",
+  "pr_ci_failed",
+] as const;
+export type GitHubAutomationEvent = (typeof GITHUB_AUTOMATION_EVENTS)[number];
+
+export const completionRuleSchema = z.object({
+  match_paths: z.array(z.string().min(1)).min(1),
+  require_artifacts: z.array(z.enum(ARTIFACT_KINDS)).min(1),
+});
+
+export type CompletionRule = z.infer<typeof completionRuleSchema>;
+
+export const mergePolicySchema = z.object({
+  mode: z.enum(MERGE_POLICY_MODES).default("human_only"),
+  method: z.enum(MERGE_METHODS).default("squash"),
+  require_artifacts: z.array(z.enum(ARTIFACT_KINDS)).default(["qa_report", "review_handoff"]),
+  require_qa_pass: z.boolean().default(true),
+  require_review_approved: z.boolean().default(true),
+  min_confidence: z.number().min(0).max(1).default(0.85),
+  max_fix_loops_for_auto_merge: z.number().int().nonnegative().optional(),
+  max_changed_files: z.number().int().positive().optional(),
+  never_auto_merge_paths: z.array(z.string().min(1)).default([]),
+  merge_command: z.string().min(1).optional(),
+});
+
+export type MergePolicyConfig = z.infer<typeof mergePolicySchema>;
+
+export const guardrailsConfigSchema = z.object({
+  max_delegations: z.number().int().positive().default(16),
+  max_fix_loops: z.number().int().nonnegative().default(3),
+  max_tokens: z.number().int().positive().optional(),
+  max_budget_usd: z.number().positive().default(15),
+  max_invocations_per_agent: z.record(z.string(), z.number().int().positive()).default({}),
+  require_human_merge: z.boolean().default(true),
+  merge_policy: mergePolicySchema.optional(),
+  completion_rules: z.array(completionRuleSchema).default([]),
+});
+
+export type GuardrailsConfig = z.infer<typeof guardrailsConfigSchema>;
+
+export function resolveEffectiveMergePolicy(guardrails: GuardrailsConfig): MergePolicyConfig {
+  if (guardrails.merge_policy) {
+    return guardrails.merge_policy;
+  }
+  return mergePolicySchema.parse({
+    mode: guardrails.require_human_merge ? "human_only" : "auto_when_verified",
+  });
+}
+
+export const previewHookSchema = z.object({
+  command: z.string().min(1),
+  ready_url: z.string().min(1).optional(),
+  timeout_seconds: z.number().int().positive().default(60),
+});
+
+export const workspaceConfigSchema = z.object({
+  hooks: z
+    .object({
+      setup: z.string().min(1).optional(),
+      preview: previewHookSchema.optional(),
+      teardown: z.string().min(1).optional(),
+    })
+    .default({}),
+  retention: z
+    .object({
+      worktree_grace_days: z.number().int().nonnegative().default(7),
+      binary_artifact_days: z.number().int().nonnegative().default(30),
+      max_binary_mb: z.number().int().positive().default(2048),
+    })
+    .default({
+      worktree_grace_days: 7,
+      binary_artifact_days: 30,
+      max_binary_mb: 2048,
+    }),
+});
+
+export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>;
+
+export const triggerConfigSchema = z.discriminatedUnion("type", [
+  z.object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/),
+    type: z.literal("github_poll"),
+    enabled: z.boolean().default(true),
+    interval_seconds: z.number().int().min(15).default(60),
+    repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
+    query: z.string().min(1).default("is:issue is:open label:animus:ready"),
+    events: z.array(z.enum(GITHUB_AUTOMATION_EVENTS)).default(["issue_opened"]),
+    merge_comment_patterns: z.array(z.string().min(1)).default(["^lgtm\\b", "^/merge\\b"]),
+    playbook: z.string().min(1).optional(),
+    comment_on_escalation: z.boolean().default(true),
+  }),
+  z.object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/),
+    type: z.literal("cron"),
+    enabled: z.boolean().default(true),
+    schedule: z.string().min(1),
+    action: z.enum(["run", "retrospective"]).default("run"),
+    prompt: z.string().optional(),
+    playbook: z.string().min(1).optional(),
+  }),
+  z.object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/),
+    type: z.literal("webhook"),
+    enabled: z.boolean().default(true),
+    source: z.enum(["sentry", "github", "generic"]).default("generic"),
+    secret_env: z.string().min(1).optional(),
+    prompt_template: z.string().optional(),
+    playbook: z.string().min(1).optional(),
+  }),
+]);
+
+export type TriggerConfig = z.infer<typeof triggerConfigSchema>;
+
+export const retrospectiveConfigSchema = z.object({
+  agent: z.string().min(1).default("retrospective"),
+  schedule_cron: z.string().min(1).optional(),
+  on_anomaly: z
+    .object({
+      min_fix_loops: z.number().int().positive().default(2),
+      on_failure: z.boolean().default(true),
+      on_escalation: z.boolean().default(true),
+      on_permission_denial: z.boolean().default(true),
+      on_pr_rejection: z.boolean().default(true),
+      token_spike_multiplier: z.number().positive().optional(),
+    })
+    .default({
+      min_fix_loops: 2,
+      on_failure: true,
+      on_escalation: true,
+      on_permission_denial: true,
+      on_pr_rejection: true,
+    }),
+});
+
+export type RetrospectiveConfig = z.infer<typeof retrospectiveConfigSchema>;
+
+export const factoryYamlSchema = z.object({
+  version: z.literal(1).default(1),
+  name: z.string().min(1),
+  default_branch: z.string().min(1).default("main"),
+  concurrency: z.number().int().min(1).max(16).default(2),
+  orchestrator_agent: z.string().min(1).default("orchestrator"),
+  guardrails: guardrailsConfigSchema.default({
+    max_delegations: 16,
+    max_fix_loops: 3,
+    max_budget_usd: 15,
+    max_invocations_per_agent: {},
+    require_human_merge: true,
+    completion_rules: [],
+  }),
+  workspace: workspaceConfigSchema.default({
+    hooks: {},
+    retention: {
+      worktree_grace_days: 7,
+      binary_artifact_days: 30,
+      max_binary_mb: 2048,
+    },
+  }),
+  mcps: z.record(z.string(), mcpServerConfigSchema).default({}),
+  triggers: z.array(triggerConfigSchema).default([]),
+  retrospective: retrospectiveConfigSchema.default({
+    agent: "retrospective",
+    on_anomaly: {
+      min_fix_loops: 2,
+      on_failure: true,
+      on_escalation: true,
+      on_permission_denial: true,
+      on_pr_rejection: true,
+    },
+  }),
+});
+
+export type FactoryYaml = z.infer<typeof factoryYamlSchema>;
+
+export const agentPermissionsOverrideSchema = z.object({
+  allow_write: z.array(z.string()).default([]),
+  deny_write: z.array(z.string()).default([]),
+  allow_commands: z.array(z.string()).default([]),
+  deny_commands: z.array(z.string()).default([]),
+  ask_commands: z.array(z.string()).default([]),
+  allow_preview: z.boolean().optional(),
+});
+
+export type AgentPermissionsOverride = z.infer<typeof agentPermissionsOverrideSchema>;
+
+export const agentMcpRefSchema = z.union([
+  z.string().min(1),
+  z.object({
+    name: z.string().min(1),
+    config: mcpServerConfigSchema,
+  }),
+]);
+
+export type AgentMcpRef = z.infer<typeof agentMcpRefSchema>;
+
+export const agentYamlSchema = z
+  .object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/),
+    name: z.string().min(1),
+    description: z.string().default(""),
+    harness: z.string().min(1),
+    model: z.string().min(1),
+    thinking_level: z.enum(THINKING_LEVELS).default("medium"),
+    harness_options: z.record(z.string(), z.unknown()).default({}),
+    permission_profile: z.enum(PERMISSION_PROFILES).default("read_only"),
+    permissions: agentPermissionsOverrideSchema.default({
+      allow_write: [],
+      deny_write: [],
+      allow_commands: [],
+      deny_commands: [],
+      ask_commands: [],
+    }),
+    skills: z.array(z.string().min(1)).default([]),
+    mcps: z.array(agentMcpRefSchema).default([]),
+    inherit_host_mcps: z.boolean().default(false),
+    context: z.array(z.string().min(1)).default([]),
+    require_approval: z.boolean().default(false),
+    can_escalate: z.boolean().default(false),
+    system_prompt: z.string().optional(),
+    system_prompt_file: z.string().optional(),
+  })
+  .refine((value) => Boolean(value.system_prompt || value.system_prompt_file), {
+    message: "Either system_prompt or system_prompt_file must be provided",
+  });
+
+export type AgentYaml = z.infer<typeof agentYamlSchema>;
+
+export interface LoadedAgentConfig extends Omit<AgentYaml, "system_prompt" | "system_prompt_file"> {
+  systemPrompt: string;
+  sourceFile: string;
+}
+
+export const playbookFrontmatterSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/),
+  name: z.string().min(1),
+  description: z.string().default(""),
+  when_to_use: z.string().default(""),
+});
+
+export type PlaybookFrontmatter = z.infer<typeof playbookFrontmatterSchema>;
+
+export interface LoadedPlaybook {
+  id: string;
+  name: string;
+  description: string;
+  whenToUse: string;
+  body: string;
+  sourceFile: string;
+}
+
+export interface LoadedFactoryConfig {
+  repoPath: string;
+  configDir: string;
+  factory: FactoryYaml;
+  agents: Record<string, LoadedAgentConfig>;
+  playbooks: Record<string, LoadedPlaybook>;
+  warnings: string[];
+}

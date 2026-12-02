@@ -1,0 +1,114 @@
+import { Cron } from "croner";
+import { loadFactoryConfig } from "../config/loader.ts";
+import type { RunEngine } from "../engine/run-engine.ts";
+import type { GitHubPoller } from "./github-poller.ts";
+
+export class TriggerScheduler {
+  private readonly engine: RunEngine;
+  private readonly poller: GitHubPoller;
+  private readonly cronJobs: Cron[] = [];
+  private readonly intervals: Array<ReturnType<typeof setInterval>> = [];
+
+  constructor(engine: RunEngine, poller: GitHubPoller) {
+    this.engine = engine;
+    this.poller = poller;
+  }
+
+  startAll(): void {
+    this.stopAll();
+    const factories = this.engine.listFactories();
+
+    for (const factory of factories) {
+      let config;
+      try {
+        config = loadFactoryConfig(factory.repoPath);
+      } catch {
+        continue;
+      }
+
+      for (const trigger of config.factory.triggers) {
+        if (!trigger.enabled) continue;
+
+        if (trigger.type === "github_poll") {
+          const runPoll = () => {
+            void this.poller
+              .pollOnce({
+                factoryId: factory.id,
+                trigger,
+                onNewIssue: (issue, externalRef) => {
+                  const prompt = [
+                    `GitHub Issue #${issue.number}: ${issue.title}`,
+                    `URL: ${issue.htmlUrl}`,
+                    issue.labels.length > 0 ? `Labels: ${issue.labels.join(", ")}` : "",
+                    "",
+                    issue.body,
+                  ]
+                    .filter((line) => line !== undefined)
+                    .join("\n");
+
+                  this.engine.startRun({
+                    factoryIdOrName: factory.id,
+                    prompt,
+                    triggerType: "github_poll",
+                    triggerId: trigger.id,
+                    externalRef,
+                    playbook: trigger.playbook,
+                  });
+                },
+                onMergeComment: (comment, externalRef) => {
+                  const prompt = [
+                    `GitHub PR #${comment.prNumber} Merge Command from @${comment.authorLogin} (${comment.authorAssociation})`,
+                    `PR URL: ${comment.prHtmlUrl}`,
+                    `Comment: ${comment.body}`,
+                    "",
+                    "Verify checks are green and merge this PR via `merge_pr` according to Factory guardrails.",
+                  ].join("\n");
+                  this.engine.startRun({
+                    factoryIdOrName: factory.id,
+                    prompt,
+                    triggerType: "github_poll",
+                    triggerId: trigger.id,
+                    externalRef,
+                  });
+                },
+              })
+              .catch(() => {
+                // Non-fatal transient polling error
+              });
+          };
+
+          const handle = setInterval(runPoll, trigger.interval_seconds * 1000);
+          handle.unref();
+          this.intervals.push(handle);
+        } else if (trigger.type === "cron") {
+          const job = new Cron(trigger.schedule, () => {
+            if (trigger.action === "retrospective") {
+              void this.engine.runRetrospective({ factoryIdOrName: factory.id }).catch(() => {});
+            } else if (trigger.prompt) {
+              this.engine.startRun({
+                factoryIdOrName: factory.id,
+                prompt: trigger.prompt,
+                triggerType: "cron",
+                triggerId: trigger.id,
+                playbook: trigger.playbook,
+              });
+            }
+          });
+          this.cronJobs.push(job);
+        }
+      }
+    }
+  }
+
+  stopAll(): void {
+    for (const job of this.cronJobs) {
+      job.stop();
+    }
+    this.cronJobs.length = 0;
+
+    for (const handle of this.intervals) {
+      clearInterval(handle);
+    }
+    this.intervals.length = 0;
+  }
+}

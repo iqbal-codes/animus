@@ -1,0 +1,25 @@
+{
+  "name": "@animus/core",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "test": "bun test ./tests"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "catalog:",
+    "@modelcontextprotocol/sdk": "catalog:",
+    "croner": "catalog:",
+    "drizzle-orm": "catalog:",
+    "yaml": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@animus/config": "workspace:*",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:"
+  }
+}

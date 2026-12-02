@@ -1,0 +1,233 @@
+import { Database } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { drizzle, type SQLiteBunDatabase } from "drizzle-orm/bun-sqlite";
+
+export type AnimusDrizzle = SQLiteBunDatabase;
+
+export interface AnimusDatabase {
+  sqlite: Database;
+  db: AnimusDrizzle;
+  close: () => void;
+}
+
+const SCHEMA_DDL = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS factories (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  repo_path TEXT NOT NULL UNIQUE,
+  registered_at TEXT NOT NULL,
+  last_synced_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+  trigger_id TEXT,
+  trigger_type TEXT NOT NULL,
+  external_ref TEXT,
+  prompt TEXT NOT NULL,
+  status TEXT NOT NULL,
+  selected_playbook TEXT,
+  worktree_path TEXT,
+  branch_name TEXT,
+  pr_url TEXT,
+  merged_at TEXT,
+  merge_confidence REAL,
+  merge_strategy TEXT,
+  delegation_count INTEGER NOT NULL DEFAULT 0,
+  fix_loop_count INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  estimated_cost_usd REAL NOT NULL DEFAULT 0,
+  summary TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS agent_sessions (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  agent_id TEXT NOT NULL,
+  harness TEXT NOT NULL,
+  model TEXT NOT NULL,
+  thinking_level TEXT NOT NULL,
+  acp_session_id TEXT,
+  parent_session_id TEXT,
+  resumed_from_session_id TEXT,
+  status TEXT NOT NULL,
+  tokens_in INTEGER NOT NULL DEFAULT 0,
+  tokens_out INTEGER NOT NULL DEFAULT 0,
+  thought_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_write_tokens INTEGER NOT NULL DEFAULT 0,
+  context_used_tokens INTEGER NOT NULL DEFAULT 0,
+  context_window_size INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  transcript_text TEXT NOT NULL DEFAULT '',
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+  agent_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  is_binary INTEGER NOT NULL DEFAULT 0,
+  storage_path TEXT NOT NULL,
+  byte_size INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT NOT NULL,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  expires_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS approvals (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+  type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  context_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL,
+  operator_response TEXT,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS run_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  session_id TEXT,
+  event_type TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trigger_cursors (
+  id TEXT PRIMARY KEY,
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+  trigger_id TEXT NOT NULL,
+  cursor_value TEXT,
+  seen_external_refs_json TEXT NOT NULL DEFAULT '[]',
+  updated_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS trigger_cursors_factory_trigger_idx
+  ON trigger_cursors(factory_id, trigger_id);
+
+CREATE TABLE IF NOT EXISTS learnings (
+  id TEXT PRIMARY KEY,
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+  agent_id TEXT,
+  source_run_ids_json TEXT NOT NULL DEFAULT '[]',
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'active',
+  promoted_proposal_id TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS improvement_proposals (
+  id TEXT PRIMARY KEY,
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+  source_run_ids_json TEXT NOT NULL DEFAULT '[]',
+  title TEXT NOT NULL,
+  rationale TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'agent_env',
+  category TEXT NOT NULL DEFAULT 'factory_config',
+  target_path TEXT NOT NULL,
+  unified_diff TEXT NOT NULL,
+  status TEXT NOT NULL,
+  applied_run_id TEXT,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS control_chats (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  factory_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS control_messages (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL REFERENCES control_chats(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  tool_calls_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS run_telemetry (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  delegation_count INTEGER NOT NULL DEFAULT 0,
+  fix_loop_count INTEGER NOT NULL DEFAULT 0,
+  permission_denials INTEGER NOT NULL DEFAULT 0,
+  escalation_count INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  estimated_cost_usd REAL NOT NULL DEFAULT 0,
+  is_anomalous INTEGER NOT NULL DEFAULT 0,
+  anomaly_reasons_json TEXT NOT NULL DEFAULT '[]',
+  breakdown_json TEXT NOT NULL DEFAULT '{}',
+  recorded_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS runs_factory_status_idx ON runs(factory_id, status);
+CREATE INDEX IF NOT EXISTS run_events_run_id_idx ON run_events(run_id, id);
+CREATE INDEX IF NOT EXISTS artifacts_run_id_idx ON artifacts(run_id, kind);
+CREATE INDEX IF NOT EXISTS approvals_run_status_idx ON approvals(run_id, status);
+`;
+
+const SCHEMA_MIGRATIONS = [
+  "ALTER TABLE agent_sessions ADD COLUMN thought_tokens INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE agent_sessions ADD COLUMN cached_read_tokens INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE agent_sessions ADD COLUMN cached_write_tokens INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE agent_sessions ADD COLUMN context_used_tokens INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE agent_sessions ADD COLUMN context_window_size INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE runs ADD COLUMN merged_at TEXT",
+  "ALTER TABLE runs ADD COLUMN merge_confidence REAL",
+  "ALTER TABLE runs ADD COLUMN merge_strategy TEXT",
+  "ALTER TABLE learnings ADD COLUMN status TEXT NOT NULL DEFAULT 'active'",
+  "ALTER TABLE improvement_proposals ADD COLUMN scope TEXT NOT NULL DEFAULT 'agent_env'",
+  "ALTER TABLE improvement_proposals ADD COLUMN category TEXT NOT NULL DEFAULT 'factory_config'",
+  "ALTER TABLE improvement_proposals ADD COLUMN applied_run_id TEXT",
+];
+
+export function openAnimusDb(dbPath: string): AnimusDatabase {
+  if (dbPath !== ":memory:") {
+    mkdirSync(dirname(dbPath), { recursive: true });
+  }
+  const sqlite = new Database(dbPath, { create: true });
+  sqlite.exec(SCHEMA_DDL);
+  for (const sql of SCHEMA_MIGRATIONS) {
+    try {
+      sqlite.exec(sql);
+    } catch {
+      // Column already exists
+    }
+  }
+  const db = drizzle({ client: sqlite });
+
+  return {
+    sqlite,
+    db,
+    close: () => {
+      sqlite.close();
+    },
+  };
+}
