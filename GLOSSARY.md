@@ -1,8 +1,82 @@
-# monorepo-boilerplate
+# Animus
 
-A deployable starter for internal tools: developers build their own workflows on top of an App Shell, reusable Blocks, and one complete Reference Flow. Supports single-organization deployments out of the box as well as multi-tenant Organizations.
+A local-first software factory platform where each git repository operates as an isolated **Factory** staffed by configurable **Agents** coordinated by an **Orchestrator**.
 
-## Language
+## Software Factory
+
+**Factory**:
+A single local git repository registered with Animus, together with its version-controlled configuration of **Agents**, **Playbooks**, **Triggers**, and **Guardrails**.
+_Avoid_: project, workspace, repo config
+
+**Agent**:
+A configured role within a **Factory**—defined by its system prompt, **Harness**, model, thinking level, **Permission Profile**, and scoped **Skills**, tool integrations, and context rules—that performs specialized software delivery work.
+_Avoid_: assistant, worker, bot, persona
+
+**Skill**:
+A reusable, portable package of specialized instructions and supporting references attached to specific **Agents**—distinct from a **Playbook**, which guides cross-agent orchestration.
+_Avoid_: plugin, prompt snippet, workflow module
+
+**Permission Profile**:
+A named set of access rules attached to an **Agent** defining which file, command, and workspace operations are allowed, denied, or require an **Approval Gate**.
+_Avoid_: sandbox mode, role policy, tool ACL
+
+**Harness**:
+An external coding-agent runtime managed by Animus that executes an **Agent**'s sessions on the local machine.
+_Avoid_: backend, engine, provider, CLI wrapper
+
+**Orchestrator**:
+The primary entry-point **Agent** of a **Factory** that receives work from a **Trigger**, selects and adapts a **Playbook**, delegates dynamically to other **Agents**, and handles **Escalations**.
+_Avoid_: router, manager, dispatcher, coordinator
+
+**Playbook**:
+A named, configurable guide inside a **Factory** describing recommended steps and decision criteria that the **Orchestrator** selects and adapts based on task complexity rather than executing as a rigid graph.
+_Avoid_: workflow, DAG, pipeline, SOP
+
+**Guardrail**:
+A runtime-enforced safety, budget, merge-policy, or completion constraint on a **Run**—such as delegation limits, spend caps, automated merge preconditions, or mandatory verification checks—that no **Agent** can bypass.
+_Avoid_: policy rule, prompt constraint, soft limit
+
+**Trigger**:
+A configured event source—manual operator invocation, inbound HTTP event webhook (e.g. Sentry or CI), external polling, or a recurring schedule—that initiates a **Run** inside a **Factory**.
+_Avoid_: automation hook, cron job
+
+**Run**:
+One end-to-end execution initiated by a **Trigger** inside a **Factory**, spanning one or more **Agent** sessions inside a **Run Workspace** until completion, **Escalation**, or cancellation.
+_Avoid_: job, pipeline execution, task run
+
+**Run Workspace**:
+An isolated local copy of a **Factory**'s repository provisioned for a single **Run** so multiple **Runs** execute concurrently without touching the operator's working tree.
+_Avoid_: checkout, sandbox folder, clone
+
+**Workspace Hook**:
+A lifecycle script declared by a **Factory** to prepare, preview, or clean up a **Run Workspace** for **Agents** during a **Run**.
+_Avoid_: bootstrap script, setup command, lifecycle step
+
+**Artifact**:
+A deliverable, structured document, or binary evidence file—such as a ticket, test plan, PR reference, screenshot, video recording, or log—produced by an **Agent** during a **Run** for handoff to another **Agent** or to the operator.
+_Avoid_: output file, payload, attachment, report blob
+
+**Approval Gate**:
+A configurable checkpoint that pauses a **Run** until an operator explicitly approves continuing.
+_Avoid_: manual step, human review, confirmation prompt
+
+**Escalation**:
+A **Run** state in which the **Orchestrator** pauses execution and requests operator input because requirements are ambiguous or a **Guardrail** threshold was reached.
+_Avoid_: intervention, manual fallback, error pause
+
+**Retrospective**:
+An evaluation of one or more **Runs** that distills **Learnings** and generates **Improvement Proposals** for a **Factory**.
+_Avoid_: postmortem, audit run, self-eval
+
+**Learning**:
+A structured observation recorded automatically from completed or failed **Runs** to guide future sessions without directly modifying **Factory** configuration.
+_Avoid_: memory note, retrospective log, tip
+
+**Improvement Proposal**:
+A suggested edit to **Factory** configuration or **Agent** prompts generated from past **Run** outcomes that requires operator approval before taking effect.
+_Avoid_: auto-patch, self-edit, optimization diff
+
+## UI Infrastructure
 
 **Primitive**:
 An unstyled-behaviour component that maps to a single element or widget, owning its accessibility semantics and nothing else.
@@ -17,44 +91,16 @@ A route-level composition that binds blocks to a domain: it supplies columns, fi
 _Avoid_: page, view, container
 
 **App Shell**:
-The persistent frame around every authenticated screen: navigation, top bar, and content area.
+The persistent frame around every screen: navigation, top bar, and content area.
 _Avoid_: layout, chrome, frame
 
 **Command Center**:
 An App Shell overlay that lets a user navigate screens, find records, and run interface actions from the keyboard.
 _Avoid_: command palette, command bar, kbar
 
-**Assistant**:
-The domain-agnostic AI helper integrated into the App Shell.
-_Avoid_: chatbot, copilot, agent
-
-**Assistant Modal**:
-The floating popover trigger and panel hosting the Assistant inside the App Shell.
-_Avoid_: chat widget, chat bubble, support widget
-
-**Assistant Thread**:
-A persisted conversation sequence of messages and branches owned by an authenticated user.
-_Avoid_: chat session, conversation
-
-**Reference Flow**:
-One complete domain flow, from database through the API to table, form, and file upload, kept working as the canonical example of how the tiers compose.
-_Avoid_: demo, sample app, example module
-
-**Demo Route**:
-A screen that exists only to exhibit a block and may be deleted by the consumer without breaking anything else.
-_Avoid_: showcase, playground
-
 **DataTable**:
 A table block that renders rows, headers, sorting, and pagination; it never fetches.
 _Avoid_: grid, list view, table widget
-
-**Server-driven table**:
-A DataTable mode where sorting, filtering, and paging are performed by the API and the block only reports what the user asked for.
-_Avoid_: remote table, backend pagination
-
-**Client-driven table**:
-A DataTable mode where the block sorts, filters, and pages an in-memory array.
-_Avoid_: local table, frontend pagination
 
 **Kanban Board**:
 A controlled board block that organizes cards into horizontal columns and reports move intents; it never fetches.
@@ -80,78 +126,22 @@ _Avoid_: form control, input wrapper, form component
 A multi-step form block backed by one shared form state that validates step by step without owning route or URL state.
 _Avoid_: stepper form, multi-page form, funnel
 
-**Money**:
-An exact amount together with its currency; never a floating-point approximation of value.
-_Avoid_: price, amount, total
-
-**Currency minor unit**:
-The smallest indivisible unit of a currency, in which Money is exchanged at every boundary.
-_Avoid_: cents, subunits, decimals
-
-**Stored asset path**:
-A provider-relative location for an uploaded file, resolved to a URL only at render time.
-_Avoid_: file URL, absolute upload URL, CDN link
-
-**Upload handler**:
-The callback a screen supplies to an upload block, owning the transport while the block owns the interaction.
-_Avoid_: uploader, file service, storage client
-
 **UI preference**:
 A cross-route interface choice owned by the client store; never server data.
 _Avoid_: user setting, app state, global state
-
-**Bulk Action**:
-One operation applied to multiple records the user has selected.
-_Avoid_: mass edit, batch job
-
-**Customer Import**:
-Creation of new Customers from a file as a single batch. It never updates existing Customers.
-_Avoid_: spreadsheet sync, bulk update
-
-**Customer Export**:
-A copy of the Customers matching the current list filters, regardless of pagination or selection.
-_Avoid_: page download, selection export
-
-**Deployment Operator**:
-A person responsible for setting up and running an instance of the tool. This responsibility is separate from managing staff access inside the tool.
-_Avoid_: admin, superuser
-
-**Administrator**:
-A staff user authorized to manage who has access to the tool.
-_Avoid_: deployment operator, owner
-
-**Staff Invitation**:
-A time-limited, single-use grant from an Administrator that lets a person join the tool as a staff user.
-_Avoid_: public sign-up, shared registration link
-
-**Archive**:
-A reversible change that removes a Customer from the default list without deleting the Customer or its attachment.
-_Avoid_: delete, remove
-
-**Draft Upload**:
-A file uploaded for a Customer but not yet attached to a saved record. Only the uploader can read it while it is a draft.
-_Avoid_: public file, customer attachment
-
-**Organization**:
-A tenant workspace boundary (backed by Better Auth `organization`) that scopes domain records, memberships, and per-organization Feature Flag overrides.
-_Avoid_: team, tenant account, company profile
-
-**Feature Flag**:
-A server-evaluated operational toggle (`FLAG_REGISTRY` + `requireFlag` / `useFlag`) with env/default, global, and per-organization overrides. Distinct from commercial plan entitlements.
-_Avoid_: plan limit, entitlement, client-only toggle
 
 **Status Screen**:
 A full-page or embedded recovery surface (`404`, `403`, `500`, `error`) providing explicit user recovery actions.
 _Avoid_: error page, crash screen
 
 **System Banner**:
-A sticky, non-dismissible operational alert bar above the top bar for active impersonation, session refresh failure, or browser offline state.
+A sticky, non-dismissible operational alert bar above the top bar for critical operational alerts.
 _Avoid_: toast, announcement bar
 
 **Notification Center**:
-A responsive App Shell overlay (Popover on `md+`, bottom Drawer on mobile) displaying All/Unread notifications and mark-read actions.
+A responsive App Shell overlay displaying All/Unread notifications and mark-read actions.
 _Avoid_: inbox popup, alert tray
 
 **Subpath Export**:
-An explicit entry point in `packages/ui/package.json` (`rich-text`, `calendar-view`, `tree-view`, `virtual-list`) that isolates heavy dependencies from unrelated route bundles.
+An explicit entry point in `packages/ui/package.json` that isolates heavy dependencies from unrelated route bundles.
 _Avoid_: barrel re-export, global bundle
