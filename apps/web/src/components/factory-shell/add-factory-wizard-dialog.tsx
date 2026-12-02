@@ -96,7 +96,7 @@ function AddFactoryWizardForm({
   const [registeringExisting, setRegisteringExisting] = useState(false);
 
   const defaults = onboarding?.userConfig.defaults;
-  const installedProviders = onboarding?.runtimes ?? [];
+  const installedProviders = (onboarding?.runtimes ?? []).filter((p) => p.enabled !== false);
 
   const form = useAppForm({
     defaultValues: {

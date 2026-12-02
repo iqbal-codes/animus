@@ -259,7 +259,7 @@ export function createCliProgram(): Command {
         `  User config:    ${userConfigStore.exists() ? `OK (${userCfg.defaults.orchestrator_harness}/${userCfg.defaults.orchestrator_model} · workers=${userCfg.defaults.worker_harness}/${userCfg.defaults.worker_model} · merge=${userCfg.defaults.merge_mode})` : "not initialized (run `animus setup`)"}`,
       );
       console.log(
-        `  ACP runtimes:   ${installed.length > 0 ? installed.map((r) => `${r.id}[${r.source}]`).join(", ") : "none installed (run `animus setup`)"}`,
+        `  ACP runtimes:   ${installed.length > 0 ? installed.map((r) => `${r.id}[${r.source}${r.enabled ? "" : ", disabled"}]`).join(", ") : "none installed (run `animus setup`)"}`,
       );
       console.log(
         `  Daemon:         ${runningClient ? "running" : "stopped (auto-starts on demand)"}`,

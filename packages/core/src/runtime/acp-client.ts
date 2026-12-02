@@ -8,7 +8,24 @@ import * as acp from "@agentclientprotocol/sdk";
 import type { ThinkingLevel } from "../config/schema.ts";
 import type { ResolvedMcpServer } from "../extensions/resolver.ts";
 import type { PermissionEvaluator } from "../permissions/evaluator.ts";
-import type { AcpRuntimeRegistry } from "./registry.ts";
+import {
+  formatProviderDisabledError,
+  type AcpRuntimeRegistry,
+  type InstalledRuntimeInfo,
+} from "./registry.ts";
+
+function assertRuntimeRunnable(
+  runtimeInfo: InstalledRuntimeInfo,
+  harnessId: string,
+  installHint: string,
+): asserts runtimeInfo is InstalledRuntimeInfo & { executablePath: string } {
+  if (!runtimeInfo.installed || !runtimeInfo.executablePath) {
+    throw new Error(`ACP runtime "${harnessId}" is not installed. ${installHint}`);
+  }
+  if (!runtimeInfo.enabled) {
+    throw new Error(formatProviderDisabledError(harnessId));
+  }
+}
 
 export interface BuiltinMcpEndpoint {
   name: string;
@@ -237,11 +254,11 @@ function registerAntigravitySpill(
 export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcpPromptResult> {
   options.abortSignal?.throwIfAborted();
   const runtimeInfo = options.registry.getRuntimeInfo(options.harnessId);
-  if (!runtimeInfo.installed || !runtimeInfo.executablePath) {
-    throw new Error(
-      `ACP runtime "${options.harnessId}" is not installed. Run \`animus runtime install ${options.harnessId}\` first.`,
-    );
-  }
+  assertRuntimeRunnable(
+    runtimeInfo,
+    options.harnessId,
+    `Run \`animus runtime install ${options.harnessId}\` first.`,
+  );
 
   const startedAt = Date.now();
   const profileDir = options.profileDir ?? options.isolatedHomeDir;
@@ -847,11 +864,11 @@ export async function probeAcpRuntime(
   options: AcpProbeOptions & { discoverModels?: boolean },
 ): Promise<AcpProbeResult> {
   const runtimeInfo = options.registry.getRuntimeInfo(options.harnessId);
-  if (!runtimeInfo.installed || !runtimeInfo.executablePath) {
-    throw new Error(
-      `ACP runtime "${options.harnessId}" is not installed. Run \`animus runtime install ${options.harnessId}\` or \`animus runtime add\` first.`,
-    );
-  }
+  assertRuntimeRunnable(
+    runtimeInfo,
+    options.harnessId,
+    `Run \`animus runtime install ${options.harnessId}\` or \`animus runtime add\` first.`,
+  );
 
   mkdirSync(options.profileDir, { recursive: true });
   const expanded = expandRuntimeSpawn(runtimeInfo.args, runtimeInfo.env, options.profileDir);
@@ -1034,11 +1051,11 @@ export async function authenticateAcpRuntime(options: {
   onStderr?: (text: string) => void;
 }): Promise<{ methodId: string; availableMethods: Array<{ id: string; name: string }> }> {
   const runtimeInfo = options.registry.getRuntimeInfo(options.harnessId);
-  if (!runtimeInfo.installed || !runtimeInfo.executablePath) {
-    throw new Error(
-      `ACP runtime "${options.harnessId}" is not installed. Run \`animus runtime install ${options.harnessId}\` first.`,
-    );
-  }
+  assertRuntimeRunnable(
+    runtimeInfo,
+    options.harnessId,
+    `Run \`animus runtime install ${options.harnessId}\` first.`,
+  );
 
   const profileDir = options.profileDir ?? process.cwd();
   mkdirSync(profileDir, { recursive: true });

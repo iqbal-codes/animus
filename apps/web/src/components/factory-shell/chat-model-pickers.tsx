@@ -135,7 +135,17 @@ function ProviderMonogram({ label }: { label: string }) {
 }
 
 export function isAvailableChatProvider(provider: AnimusProviderInfo): boolean {
-  return provider.installed && provider.discovery?.authenticated !== false;
+  return (
+    provider.installed && provider.enabled !== false && provider.discovery?.authenticated !== false
+  );
+}
+
+export function resolveDefaultChatProviderId(
+  configured: string | undefined,
+  availableProviders: readonly AnimusProviderInfo[],
+): string {
+  if (configured && availableProviders.some((p) => p.id === configured)) return configured;
+  return availableProviders[0]?.id ?? "";
 }
 
 export function ChatProviderModelPicker({

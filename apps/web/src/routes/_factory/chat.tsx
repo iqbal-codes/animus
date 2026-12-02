@@ -73,6 +73,7 @@ import {
   ChatProviderModelPicker,
   ChatThinkingPicker,
   isAvailableChatProvider,
+  resolveDefaultChatProviderId,
 } from "@/components/factory-shell/chat-model-pickers";
 import {
   FactoryTopbarActions,
@@ -865,11 +866,14 @@ function ControlChatPage() {
 
   const availableProviders = useMemo(() => providers.filter(isAvailableChatProvider), [providers]);
 
-  const defaultProviderId = useMemo(() => {
-    const configured = onboarding?.userConfig.defaults.orchestrator_harness;
-    if (configured && availableProviders.some((p) => p.id === configured)) return configured;
-    return availableProviders[0]?.id ?? configured ?? "";
-  }, [onboarding?.userConfig.defaults.orchestrator_harness, availableProviders]);
+  const defaultProviderId = useMemo(
+    () =>
+      resolveDefaultChatProviderId(
+        onboarding?.userConfig.defaults.orchestrator_harness,
+        availableProviders,
+      ),
+    [onboarding?.userConfig.defaults.orchestrator_harness, availableProviders],
+  );
 
   const defaultModelId = onboarding?.userConfig.defaults.orchestrator_model ?? "default";
   const defaultThinkingLevel: AnimusThinkingLevel =
@@ -905,9 +909,14 @@ function ControlChatPage() {
       ? (factories[0]?.id ?? "")
       : draftFactoryId;
 
+  const validDraftProviderId =
+    draftProviderId && availableProviders.some((p) => p.id === draftProviderId)
+      ? draftProviderId
+      : null;
+
   const effectiveProviderId = sessionStarted
-    ? activeChatData?.chat.harnessId || draftProviderId || defaultProviderId
-    : (draftProviderId ?? defaultProviderId);
+    ? activeChatData?.chat.harnessId || validDraftProviderId || defaultProviderId
+    : (validDraftProviderId ?? defaultProviderId);
 
   const effectiveModelId = sessionStarted
     ? (sessionModelOverride ?? activeChatData?.chat.model ?? draftModelId ?? defaultModelId)

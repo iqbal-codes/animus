@@ -257,6 +257,7 @@ export interface AnimusProviderInfo {
   displayName: string;
   version: string;
   installed: boolean;
+  enabled: boolean;
   executablePath: string | null;
   args: string[];
   source: "local" | "antigravity-cli" | "acp-registry" | "builtin" | "custom";
@@ -897,6 +898,11 @@ export const animusClient = {
   removeLocalProvider: (id: string) =>
     apiRequest<{ removed: boolean }>(`/runtimes/local/${encodeURIComponent(id)}`, {
       method: "DELETE",
+    }),
+  setProviderEnabled: (id: string, enabled: boolean) =>
+    apiRequest<{ runtime: AnimusProviderInfo }>(`/runtimes/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
     }),
   syncProviderCapabilities: async (id: string) =>
     (

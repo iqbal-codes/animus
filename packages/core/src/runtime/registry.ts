@@ -90,6 +90,7 @@ export const runtimeManifestEntrySchema = z.object({
   displayName: z.string().min(1),
   version: z.string().min(1),
   source: z.enum(["local", "antigravity-cli", "acp-registry", "custom"]).optional(),
+  disabled: z.boolean().optional(),
   npmPackage: z.string().optional(),
   binName: z.string().optional(),
   command: z.string().optional(),
@@ -111,9 +112,28 @@ export const runtimeManifestEntrySchema = z.object({
 
 export type RuntimeManifestEntry = z.infer<typeof runtimeManifestEntrySchema>;
 
+const runtimeManifestOverrideSchema = z.object({
+  id: z.string().min(1).optional(),
+  displayName: z.string().min(1).optional(),
+  version: z.string().min(1).optional(),
+  source: z.enum(["local", "antigravity-cli", "acp-registry", "custom"]).optional(),
+  disabled: z.boolean().optional(),
+  npmPackage: z.string().optional(),
+  binName: z.string().optional(),
+  command: z.string().optional(),
+  args: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  isolationArgs: z.array(z.string()).optional(),
+  loginArgs: z.array(z.string()).optional(),
+  requiredEnv: z.array(z.string()).optional(),
+  thinkingConfigKey: z.string().optional(),
+  thinkingMap: z.record(z.enum(["off", "low", "medium", "high", "max"]), z.string()).optional(),
+  isolationEnv: z.record(z.string(), z.string()).optional(),
+});
+
 const customRuntimesFileSchema = z.object({
   registryUrl: z.string().url().optional(),
-  runtimes: z.record(z.string(), runtimeManifestEntrySchema.partial()).default({}),
+  runtimes: z.record(z.string(), runtimeManifestOverrideSchema).default({}),
 });
 
 export interface RegisterLocalRuntimeInput {
@@ -145,6 +165,7 @@ export interface InstalledRuntimeInfo {
   displayName: string;
   version: string;
   installed: boolean;
+  enabled: boolean;
   installDir: string;
   executablePath: string | null;
   args: string[];
@@ -222,6 +243,10 @@ export function detectAntigravityCliTarget(): string {
 
 export function normalizeHarnessId(harnessId: string): string {
   return HARNESS_ALIASES[harnessId] ?? harnessId;
+}
+
+export function formatProviderDisabledError(harnessId: string): string {
+  return `Provider "${harnessId}" is disabled. Enable it in Settings → Providers.`;
 }
 
 export function validateArchiveEntryPaths(entries: string[]): void {
@@ -479,6 +504,45 @@ export class AcpRuntimeRegistry {
     return true;
   }
 
+  setRuntimeEnabled(harnessId: string, enabled: boolean): InstalledRuntimeInfo {
+    const info = this.getRuntimeInfo(harnessId);
+    if (!info.installed) {
+      throw new Error(
+        `ACP runtime "${harnessId}" is not installed. Install it before ${enabled ? "enabling" : "disabling"} it.`,
+      );
+    }
+
+    const current = this.loadCustomConfig();
+    const overrideKey = current.overrides[harnessId] ? harnessId : info.canonicalId;
+    const existingOverride = current.overrides[overrideKey];
+    const nextOverrides = { ...current.overrides };
+
+    if (enabled) {
+      if (existingOverride) {
+        const { disabled: _disabled, ...rest } = existingOverride;
+        if (Object.keys(rest).length === 0) {
+          delete nextOverrides[overrideKey];
+        } else {
+          nextOverrides[overrideKey] = rest;
+        }
+      }
+    } else {
+      nextOverrides[overrideKey] = {
+        ...(existingOverride ?? {}),
+        disabled: true,
+      };
+    }
+
+    this.saveCustomConfig({
+      ...(current.registryUrl !== OFFICIAL_ACP_REGISTRY_URL
+        ? { registryUrl: current.registryUrl }
+        : {}),
+      runtimes: nextOverrides,
+    });
+
+    return this.getRuntimeInfo(harnessId);
+  }
+
   private readCachedCatalog(): AcpRegistryAgent[] {
     if (!existsSync(this.cachePath)) return [];
     try {
@@ -529,6 +593,7 @@ export class AcpRuntimeRegistry {
         displayName: manifest.displayName,
         version: manifest.version,
         installed: resolvedExec !== null,
+        enabled: !(manifest.disabled ?? false),
         installDir: join(this.runtimesDir, canonicalId, manifest.version),
         executablePath: resolvedExec,
         args: manifest.args,
@@ -556,6 +621,7 @@ export class AcpRuntimeRegistry {
         displayName: manifest.displayName,
         version: installed?.meta.version ?? "latest",
         installed: installed !== null,
+        enabled: !(manifest.disabled ?? false),
         installDir: installed?.installDir ?? join(this.runtimesDir, "antigravity"),
         executablePath: installed?.meta.executablePath ?? null,
         args: installed?.meta.args ?? [
@@ -601,6 +667,7 @@ export class AcpRuntimeRegistry {
       displayName: manifest.displayName,
       version: installed?.meta.version ?? catalogEntry?.version ?? manifest.version,
       installed: installed !== null,
+      enabled: !(manifest.disabled ?? false),
       installDir:
         installed?.installDir ??
         join(this.runtimesDir, canonicalId, catalogEntry?.version ?? manifest.version),

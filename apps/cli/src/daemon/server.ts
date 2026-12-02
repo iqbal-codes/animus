@@ -1037,6 +1037,27 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     return c.json({ removed: true });
   });
 
+  app.patch("/api/v1/runtimes/:id", async (c) => {
+    try {
+      const id = c.req.param("id");
+      const raw = await c.req.json().catch(() => null);
+      if (
+        !raw ||
+        typeof raw !== "object" ||
+        Array.isArray(raw) ||
+        typeof (raw as { enabled?: unknown }).enabled !== "boolean"
+      ) {
+        return c.json({ error: "Request body must include boolean `enabled`." }, 400);
+      }
+      const runtime = runtimeRegistry.setRuntimeEnabled(id, (raw as { enabled: boolean }).enabled);
+      return c.json({ runtime: withDiscovery(runtime) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const status = message.startsWith("Unknown ACP harness") ? 404 : 400;
+      return c.json({ error: message }, status);
+    }
+  });
+
   app.post("/api/v1/runtimes/:id/probe", async (c) => {
     try {
       const harnessId = c.req.param("id");

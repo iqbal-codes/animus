@@ -109,3 +109,137 @@ await import(${JSON.stringify(fakeAgent)});`,
     rmSync(homeDir, { recursive: true, force: true });
   }
 });
+
+test("TC-API-01..04: runtime disable toggle persists across daemon restarts, preserves discovery, and blocks probe/sync/login", async () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "animus-provider-toggle-"));
+  const options = { homeDir, disableNotifications: true, startTriggers: false };
+  const launches = join(homeDir, "launches");
+  const script = join(homeDir, "agent.ts");
+  const fakeAgent = resolve(
+    import.meta.dir,
+    "../../../packages/core/tests/helpers/fake-acp-agent.ts",
+  );
+  writeFileSync(
+    script,
+    `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(launches)}, "x");
+process.env.ANIMUS_FAKE_ACP_CONFIG_OPTIONS = "1";
+await import(${JSON.stringify(fakeAgent)});`,
+  );
+
+  let daemon = await startAnimusDaemon(options);
+  const request = (path: string, init?: RequestInit) =>
+    fetch(`${daemon.state.baseUrl}/api/v1${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${daemon.state.token}`,
+        "Content-Type": "application/json",
+      },
+    });
+  type Provider = InstalledRuntimeInfo & { discovery?: AcpProbeResult };
+
+  try {
+    // Setup local runtime via POST /api/v1/runtimes/local (captures discovery)
+    const addRes = await request("/runtimes/local", {
+      method: "POST",
+      body: JSON.stringify({ id: "synced", command: process.execPath, args: [script] }),
+    });
+    expect(addRes.status).toBe(201);
+    const { runtime: initialRuntime } = (await addRes.json()) as { runtime: Provider };
+    expect(initialRuntime.enabled).toBe(true);
+    expect(initialRuntime.discovery?.models.length).toBe(2);
+    expect(readFileSync(launches, "utf8")).toBe("x");
+
+    // TC-API-01: GET /runtimes, /runtimes?all=1, and /onboarding/status expose enabled state passively
+    const rtList = (await (await request("/runtimes")).json()) as { runtimes: Provider[] };
+    expect(rtList.runtimes.find((r) => r.id === "synced")?.enabled).toBe(true);
+    const rtAllList = (await (await request("/runtimes?all=1")).json()) as {
+      runtimes: Provider[];
+    };
+    expect(rtAllList.runtimes.every((r) => typeof r.enabled === "boolean")).toBe(true);
+    const onboardingBefore = (await (await request("/onboarding/status")).json()) as {
+      runtimes: Provider[];
+    };
+    expect(onboardingBefore.runtimes.find((r) => r.id === "synced")?.enabled).toBe(true);
+    expect(readFileSync(launches, "utf8")).toBe("x");
+
+    // TC-API-02: Disable via PATCH /api/v1/runtimes/synced and restart daemon
+    const disableRes = await request("/runtimes/synced", {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(disableRes.status).toBe(200);
+    const { runtime: disabledPayload } = (await disableRes.json()) as { runtime: Provider };
+    expect(disabledPayload.enabled).toBe(false);
+    expect(disabledPayload.discovery).toEqual(initialRuntime.discovery);
+
+    await daemon.stop();
+    daemon = await startAnimusDaemon(options);
+
+    const rtAfterRestart = (await (await request("/runtimes")).json()) as {
+      runtimes: Provider[];
+    };
+    const persisted = rtAfterRestart.runtimes.find((r) => r.id === "synced");
+    expect(persisted?.enabled).toBe(false);
+    expect(persisted?.discovery).toEqual(initialRuntime.discovery);
+
+    const onboardingAfterRestart = (await (await request("/onboarding/status")).json()) as {
+      runtimes: Provider[];
+    };
+    expect(onboardingAfterRestart.runtimes.find((r) => r.id === "synced")?.enabled).toBe(false);
+    expect(readFileSync(launches, "utf8")).toBe("x");
+
+    // TC-API-03: Probe, sync-capabilities, and login reject disabled provider without spawning
+    for (const actionPath of [
+      "/runtimes/synced/probe",
+      "/runtimes/synced/sync-capabilities",
+      "/runtimes/synced/login",
+    ]) {
+      const blocked = await request(actionPath, { method: "POST", body: "{}" });
+      expect(blocked.status).toBe(400);
+      const errBody = (await blocked.json()) as { error: string };
+      expect(errBody.error).toContain("disabled");
+      expect(errBody.error).toContain("Settings → Providers");
+    }
+    expect(readFileSync(launches, "utf8")).toBe("x");
+    const afterBlocked = (await (await request("/runtimes")).json()) as { runtimes: Provider[] };
+    expect(afterBlocked.runtimes.find((r) => r.id === "synced")?.discovery).toEqual(
+      initialRuntime.discovery,
+    );
+
+    // TC-API-04: Re-enable restores sync-capabilities; invalid inputs return clean errors
+    const enableRes = await request("/runtimes/synced", {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(enableRes.status).toBe(200);
+    expect(((await enableRes.json()) as { runtime: Provider }).runtime.enabled).toBe(true);
+
+    const resync = await request("/runtimes/synced/sync-capabilities", { method: "POST" });
+    expect(resync.status).toBe(200);
+    expect(readFileSync(launches, "utf8")).toBe("xx");
+
+    const unknownRes = await request("/runtimes/unknown-rt", {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(unknownRes.status).toBe(404);
+    expect(((await unknownRes.json()) as { error: string }).error).toContain("Unknown ACP harness");
+
+    const badPayloadRes = await request("/runtimes/synced", {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: "no" }),
+    });
+    expect(badPayloadRes.status).toBe(400);
+    expect(((await badPayloadRes.json()) as { error: string }).error).toContain("boolean");
+
+    const invalidJsonRes = await request("/runtimes/synced", {
+      method: "PATCH",
+      body: "{bad-json",
+    });
+    expect(invalidJsonRes.status).toBe(400);
+  } finally {
+    await daemon.stop();
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
