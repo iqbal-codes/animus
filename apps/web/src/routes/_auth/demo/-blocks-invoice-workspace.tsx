@@ -1,19 +1,19 @@
-import type { ActivityTimelineItem } from "@monorepo-boilerplate/ui/components/activity-timeline";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import type { ActivityTimelineItem } from "@animus/ui/components/activity-timeline";
+import { Button } from "@animus/ui/components/button";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
-import { Checkbox } from "@monorepo-boilerplate/ui/components/checkbox";
+} from "@animus/ui/components/card";
+import { Checkbox } from "@animus/ui/components/checkbox";
 import {
   columnsFor,
   DataTable,
   type ExpandedState,
   type SortingState,
-} from "@monorepo-boilerplate/ui/components/data-table";
+} from "@animus/ui/components/data-table";
 import {
   Empty,
   EmptyContent,
@@ -21,11 +21,11 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
-import { SavedViewBar } from "@monorepo-boilerplate/ui/components/saved-view-bar";
-import { SplitView } from "@monorepo-boilerplate/ui/components/split-view";
-import { StatusBadge } from "@monorepo-boilerplate/ui/components/status-badge";
-import { formatMoney } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/empty";
+import { SavedViewBar } from "@animus/ui/components/saved-view-bar";
+import { SplitView } from "@animus/ui/components/split-view";
+import { StatusBadge } from "@animus/ui/components/status-badge";
+import { formatMoney } from "@animus/ui/lib/format";
 import { EyeIcon, PanelRightOpenIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";

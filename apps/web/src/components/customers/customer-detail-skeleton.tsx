@@ -1,12 +1,12 @@
-import { ActivityTimeline } from "@monorepo-boilerplate/ui/components/activity-timeline";
-import { Card, CardContent, CardHeader } from "@monorepo-boilerplate/ui/components/card";
+import { ActivityTimeline } from "@animus/ui/components/activity-timeline";
+import { Card, CardContent, CardHeader } from "@animus/ui/components/card";
 import {
   DetailAside,
   DetailGrid,
   DetailMain,
   DetailScreen,
-} from "@monorepo-boilerplate/ui/components/detail-layout";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
+} from "@animus/ui/components/detail-layout";
+import { Skeleton } from "@animus/ui/components/skeleton";
 
 export function CustomerDetailSkeleton() {
   return (

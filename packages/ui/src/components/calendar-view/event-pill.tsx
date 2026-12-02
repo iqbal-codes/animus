@@ -5,7 +5,7 @@ import { cn } from "cn";
 import { CalendarIcon, ClockIcon, MapPinIcon } from "lucide-react";
 import { format } from "date-fns";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
+import { Badge } from "@animus/ui/components/badge";
 import {
   Popover,
   PopoverContent,
@@ -13,7 +13,7 @@ import {
   PopoverHeader,
   PopoverTitle,
   PopoverTrigger,
-} from "@monorepo-boilerplate/ui/components/popover";
+} from "@animus/ui/components/popover";
 import type { CalendarEvent, CalendarEventTone } from "./types";
 import { formatEventTimeRange, resolveEventBounds } from "./utils";
 

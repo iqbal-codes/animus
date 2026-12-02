@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { FlagEvaluationContext, FlagKey } from "@monorepo-boilerplate/api/feature-flags";
+import type { FlagEvaluationContext, FlagKey } from "@animus/api/feature-flags";
 import { Hono } from "hono";
 
 import { createAssistantRoutes, type AssistantSession } from "../src/lib/assistant-routes";

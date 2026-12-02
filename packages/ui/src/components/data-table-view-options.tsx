@@ -2,20 +2,16 @@ import * as React from "react";
 import { cn } from "cn";
 import { PanelLeftIcon, PanelRightIcon, RotateCcwIcon, SlidersHorizontalIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { Checkbox } from "@monorepo-boilerplate/ui/components/checkbox";
+import { Button } from "@animus/ui/components/button";
+import { Checkbox } from "@animus/ui/components/checkbox";
 import type {
   ColumnPinningState,
   ColumnVisibilityState,
   DataTableDensity,
-} from "@monorepo-boilerplate/ui/components/data-table";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@monorepo-boilerplate/ui/components/popover";
-import { Separator } from "@monorepo-boilerplate/ui/components/separator";
-import { ToggleGroup, ToggleGroupItem } from "@monorepo-boilerplate/ui/components/toggle-group";
+} from "@animus/ui/components/data-table";
+import { Popover, PopoverContent, PopoverTrigger } from "@animus/ui/components/popover";
+import { Separator } from "@animus/ui/components/separator";
+import { ToggleGroup, ToggleGroupItem } from "@animus/ui/components/toggle-group";
 
 export type DataTableViewColumn = {
   id: string;

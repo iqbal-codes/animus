@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { ConfirmationDialog } from "@monorepo-boilerplate/ui/components/confirmation-dialog";
+import { ConfirmationDialog } from "@animus/ui/components/confirmation-dialog";
 
 import { formContext } from "./form-context";
 

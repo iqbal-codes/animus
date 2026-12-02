@@ -1,6 +1,6 @@
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { FieldGroup } from "@monorepo-boilerplate/ui/components/field";
-import { Form, useAppForm } from "@monorepo-boilerplate/ui/components/form";
+import { Button } from "@animus/ui/components/button";
+import { FieldGroup } from "@animus/ui/components/field";
+import { Form, useAppForm } from "@animus/ui/components/form";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";

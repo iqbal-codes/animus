@@ -5,9 +5,9 @@ import { ArrowUpDownIcon, SearchIcon, SlidersHorizontalIcon, XIcon } from "lucid
 import {
   ActiveFilterChips,
   type ActiveFilterChip,
-} from "@monorepo-boilerplate/ui/components/active-filter-chips";
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+} from "@animus/ui/components/active-filter-chips";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
 import {
   Drawer,
   DrawerContent,
@@ -15,7 +15,7 @@ import {
   DrawerFooter,
   DrawerHeader,
   DrawerTitle,
-} from "@monorepo-boilerplate/ui/components/drawer";
+} from "@animus/ui/components/drawer";
 import {
   Field,
   FieldContent,
@@ -23,15 +23,15 @@ import {
   FieldLegend,
   FieldSet,
   FieldTitle,
-} from "@monorepo-boilerplate/ui/components/field";
+} from "@animus/ui/components/field";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
-} from "@monorepo-boilerplate/ui/components/input-group";
-import { RadioGroup, RadioGroupItem } from "@monorepo-boilerplate/ui/components/radio-group";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+} from "@animus/ui/components/input-group";
+import { RadioGroup, RadioGroupItem } from "@animus/ui/components/radio-group";
+import { Spinner } from "@animus/ui/components/spinner";
 
 function assignInputRef(ref: Ref<HTMLInputElement> | undefined, node: HTMLInputElement | null) {
   if (typeof ref === "function") {

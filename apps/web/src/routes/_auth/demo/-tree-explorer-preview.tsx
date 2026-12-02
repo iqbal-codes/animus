@@ -2,32 +2,28 @@ import { useState } from "react";
 import { SearchIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
+import { Badge } from "@animus/ui/components/badge";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
+} from "@animus/ui/components/card";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
-} from "@monorepo-boilerplate/ui/components/input-group";
-import { ToggleGroup, ToggleGroupItem } from "@monorepo-boilerplate/ui/components/toggle-group";
-import {
-  TreeView,
-  type TreeNode,
-  type TreeSelectionMode,
-} from "@monorepo-boilerplate/ui/components/tree-view";
-import { formatNumber } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/input-group";
+import { ToggleGroup, ToggleGroupItem } from "@animus/ui/components/toggle-group";
+import { TreeView, type TreeNode, type TreeSelectionMode } from "@animus/ui/components/tree-view";
+import { formatNumber } from "@animus/ui/lib/format";
 
 const INITIAL_EXPLORER_NODES: TreeNode[] = [
   {
     id: "org-root",
-    label: "monorepo-boilerplate",
+    label: "animus",
     badge: <Badge variant="outline">Workspace</Badge>,
     children: [
       {

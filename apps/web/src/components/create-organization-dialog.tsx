@@ -4,7 +4,7 @@ import { useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 import z from "zod";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   Dialog,
   DialogContent,
@@ -12,9 +12,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@monorepo-boilerplate/ui/components/dialog";
-import { FieldGroup } from "@monorepo-boilerplate/ui/components/field";
-import { Form, useAppForm } from "@monorepo-boilerplate/ui/components/form";
+} from "@animus/ui/components/dialog";
+import { FieldGroup } from "@animus/ui/components/field";
+import { Form, useAppForm } from "@animus/ui/components/form";
 
 import { authClient } from "@/lib/auth-client";
 

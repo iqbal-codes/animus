@@ -1,4 +1,4 @@
-import { featureFlagQueries } from "@monorepo-boilerplate/db/queries/feature-flag";
+import { featureFlagQueries } from "@animus/db/queries/feature-flag";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 

@@ -1,4 +1,4 @@
-import { customerStatus } from "@monorepo-boilerplate/db/schema/customer";
+import { customerStatus } from "@animus/db/schema/customer";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 

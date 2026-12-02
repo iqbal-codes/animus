@@ -2,7 +2,7 @@ import * as React from "react";
 import { cn } from "cn";
 import { CheckIcon, LockIcon, MinusIcon } from "lucide-react";
 
-import { Checkbox } from "@monorepo-boilerplate/ui/components/checkbox";
+import { Checkbox } from "@animus/ui/components/checkbox";
 import {
   Table,
   TableBody,
@@ -11,7 +11,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@monorepo-boilerplate/ui/components/table";
+} from "@animus/ui/components/table";
 
 export type PermissionRole = {
   id: string;

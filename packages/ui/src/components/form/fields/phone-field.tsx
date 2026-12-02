@@ -7,19 +7,15 @@ import {
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
-} from "@monorepo-boilerplate/ui/components/input-group";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@monorepo-boilerplate/ui/components/popover";
-import { ScrollArea } from "@monorepo-boilerplate/ui/components/scroll-area";
+} from "@animus/ui/components/input-group";
+import { Popover, PopoverContent, PopoverTrigger } from "@animus/ui/components/popover";
+import { ScrollArea } from "@animus/ui/components/scroll-area";
 import {
   buildPhoneE164,
   getPhoneCountries,
   parsePhoneParts,
   type CountryCode,
-} from "@monorepo-boilerplate/ui/lib/phone";
+} from "@animus/ui/lib/phone";
 
 import { buildDescribedBy, FieldFrame, useFieldFeedback, useFieldIds } from "../field-frame";
 import { useFieldContext } from "../form-context";

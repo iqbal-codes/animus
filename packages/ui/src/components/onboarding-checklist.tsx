@@ -5,7 +5,7 @@ import * as React from "react";
 import { cn } from "cn";
 import { ArrowRightIcon, ChevronDownIcon, XIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   Card,
   CardAction,
@@ -13,14 +13,14 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
-import { Checkbox } from "@monorepo-boilerplate/ui/components/checkbox";
+} from "@animus/ui/components/card";
+import { Checkbox } from "@animus/ui/components/checkbox";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-} from "@monorepo-boilerplate/ui/components/collapsible";
-import { ProgressIndicator, ProgressTrack } from "@monorepo-boilerplate/ui/components/progress";
+} from "@animus/ui/components/collapsible";
+import { ProgressIndicator, ProgressTrack } from "@animus/ui/components/progress";
 
 export type OnboardingStep = {
   id: string;

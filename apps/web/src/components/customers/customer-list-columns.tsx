@@ -1,14 +1,9 @@
-import {
-  Avatar,
-  AvatarFallback,
-  AvatarImage,
-  getInitials,
-} from "@monorepo-boilerplate/ui/components/avatar";
-import { columnsFor } from "@monorepo-boilerplate/ui/components/data-table";
-import type { DataTableViewColumn } from "@monorepo-boilerplate/ui/components/data-table-view-options";
-import { RowActions, type RowActionItem } from "@monorepo-boilerplate/ui/components/row-actions";
-import { StatusBadge } from "@monorepo-boilerplate/ui/components/status-badge";
-import { formatDate, formatMoney } from "@monorepo-boilerplate/ui/lib/format";
+import { Avatar, AvatarFallback, AvatarImage, getInitials } from "@animus/ui/components/avatar";
+import { columnsFor } from "@animus/ui/components/data-table";
+import type { DataTableViewColumn } from "@animus/ui/components/data-table-view-options";
+import { RowActions, type RowActionItem } from "@animus/ui/components/row-actions";
+import { StatusBadge } from "@animus/ui/components/status-badge";
+import { formatDate, formatMoney } from "@animus/ui/lib/format";
 import { ArchiveIcon, EyeIcon, PencilIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import type { ReactNode } from "react";
 

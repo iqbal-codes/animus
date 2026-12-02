@@ -5,7 +5,7 @@ import { Select as SelectPrimitive } from "@base-ui/react/select";
 import { cn } from "cn";
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon, XIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 
 const Select = SelectPrimitive.Root;
 

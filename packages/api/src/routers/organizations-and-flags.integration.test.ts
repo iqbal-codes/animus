@@ -1,15 +1,12 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { createAuth } from "@monorepo-boilerplate/auth";
-import { createDb } from "@monorepo-boilerplate/db";
-import {
-  DEFAULT_ORGANIZATION,
-  ensureDefaultOrganization,
-} from "@monorepo-boilerplate/db/default-org";
+import { createAuth } from "@animus/auth";
+import { createDb } from "@animus/db";
+import { DEFAULT_ORGANIZATION, ensureDefaultOrganization } from "@animus/db/default-org";
 import {
   cleanupOrganizationFixtures,
   findUserOrganizationMembership,
-} from "@monorepo-boilerplate/db/queries/organization";
-import { invitation, member, organization, user } from "@monorepo-boilerplate/db/schema/auth";
+} from "@animus/db/queries/organization";
+import { invitation, member, organization, user } from "@animus/db/schema/auth";
 
 import { createPostgresFlagEvaluator, type FlagEvaluator, type FlagKey } from "../feature-flags";
 import { router } from "../index";

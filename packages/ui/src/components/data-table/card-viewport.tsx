@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import type { Row, RowData } from "@tanstack/react-table";
 import { cn } from "cn";
 import { ArrowDownIcon, ArrowUpIcon, ArrowUpDownIcon } from "lucide-react";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   Select,
   SelectContent,
@@ -10,9 +10,9 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@monorepo-boilerplate/ui/components/select";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+} from "@animus/ui/components/select";
+import { Skeleton } from "@animus/ui/components/skeleton";
+import { Spinner } from "@animus/ui/components/spinner";
 import type { DataTableFeatures, DataTableMobileInfinite } from "../data-table";
 import { EmptyRows, ExpandToggle, stringifyHeader, type ViewportProps } from "./shared";
 import { useRowWindow } from "./use-row-window";

@@ -2,9 +2,9 @@ import * as React from "react";
 import type { Row, RowData } from "@tanstack/react-table";
 import { cn } from "cn";
 import { ArrowDownIcon, ArrowUpIcon, ChevronsUpDownIcon } from "lucide-react";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { Checkbox } from "@monorepo-boilerplate/ui/components/checkbox";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
+import { Button } from "@animus/ui/components/button";
+import { Checkbox } from "@animus/ui/components/checkbox";
+import { Skeleton } from "@animus/ui/components/skeleton";
 import {
   Table,
   TableBody,
@@ -12,7 +12,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@monorepo-boilerplate/ui/components/table";
+} from "@animus/ui/components/table";
 import type { DataTableFeatures } from "../data-table";
 import { EmptyRows, ExpandToggle, stringifyHeader, type ViewportProps } from "./shared";
 import { usePinnedColumns } from "./use-pinned-columns";

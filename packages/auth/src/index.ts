@@ -1,7 +1,7 @@
 import { drizzleAdapter } from "@better-auth/drizzle-adapter/relations-v2";
-import type { Database } from "@monorepo-boilerplate/db";
-import { DEFAULT_ORGANIZATION } from "@monorepo-boilerplate/db/default-org";
-import * as schema from "@monorepo-boilerplate/db/schema/auth";
+import type { Database } from "@animus/db";
+import { DEFAULT_ORGANIZATION } from "@animus/db/default-org";
+import * as schema from "@animus/db/schema/auth";
 import { betterAuth } from "better-auth";
 import { admin } from "better-auth/plugins/admin";
 import { organization } from "better-auth/plugins/organization";

@@ -4,12 +4,12 @@ import * as React from "react";
 import { cn } from "cn";
 import { XIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
-} from "@monorepo-boilerplate/ui/components/resizable";
+} from "@animus/ui/components/resizable";
 import {
   Sheet,
   SheetAction,
@@ -18,8 +18,8 @@ import {
   SheetFooter,
   SheetHeader,
   SheetTitle,
-} from "@monorepo-boilerplate/ui/components/sheet";
-import { useIsMobile } from "@monorepo-boilerplate/ui/hooks/use-mobile";
+} from "@animus/ui/components/sheet";
+import { useIsMobile } from "@animus/ui/hooks/use-mobile";
 
 export type DetailSheetProps = {
   open: boolean;

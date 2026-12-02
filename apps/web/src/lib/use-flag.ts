@@ -1,4 +1,4 @@
-import type { FlagKey } from "@monorepo-boilerplate/api/feature-flags";
+import type { FlagKey } from "@animus/api/feature-flags";
 import { useQuery } from "@tanstack/react-query";
 
 import { trpc } from "@/utils/trpc";

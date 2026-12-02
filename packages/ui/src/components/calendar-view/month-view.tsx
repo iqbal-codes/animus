@@ -10,7 +10,7 @@ import {
   PopoverHeader,
   PopoverTitle,
   PopoverTrigger,
-} from "@monorepo-boilerplate/ui/components/popover";
+} from "@animus/ui/components/popover";
 import { CalendarEventTrigger } from "./event-pill";
 import type { CalendarEvent, CalendarSlotClickContext } from "./types";
 import { getEventsForDay, getMonthGridDays } from "./utils";

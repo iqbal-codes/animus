@@ -3,8 +3,8 @@ import { cn } from "cn";
 import { defaultFilter } from "cmdk";
 import { CheckIcon, PlusCircleIcon } from "lucide-react";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
 import {
   Command,
   CommandEmpty,
@@ -13,13 +13,9 @@ import {
   CommandItem,
   CommandList,
   CommandSeparator,
-} from "@monorepo-boilerplate/ui/components/command";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@monorepo-boilerplate/ui/components/popover";
-import { Separator } from "@monorepo-boilerplate/ui/components/separator";
+} from "@animus/ui/components/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@animus/ui/components/popover";
+import { Separator } from "@animus/ui/components/separator";
 
 export type FacetedFilterOption = {
   label: string;

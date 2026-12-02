@@ -6,7 +6,7 @@ import {
   OverlayCloseButtonVisual,
   OverlayHeader,
   OverlayHeaderAction,
-} from "@monorepo-boilerplate/ui/components/overlay-header";
+} from "@animus/ui/components/overlay-header";
 import { XIcon } from "lucide-react";
 
 const SheetContext = React.createContext<{ showCloseButton: boolean }>({

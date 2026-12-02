@@ -1,8 +1,8 @@
 import { cn } from "cn";
 import { XIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+import { Button } from "@animus/ui/components/button";
+import { Spinner } from "@animus/ui/components/spinner";
 
 export type ActiveFilterChip = {
   id: string;

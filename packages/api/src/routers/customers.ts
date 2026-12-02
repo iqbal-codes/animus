@@ -2,7 +2,7 @@ import {
   CUSTOMER_EXPORT_LIMIT,
   customerQueries,
   type CustomerListQuery,
-} from "@monorepo-boilerplate/db/queries/customer";
+} from "@animus/db/queries/customer";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 

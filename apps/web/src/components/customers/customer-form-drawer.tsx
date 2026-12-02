@@ -1,15 +1,12 @@
-import {
-  STORED_ASSET_PATH_ERROR,
-  storedAssetPathSchema,
-} from "@monorepo-boilerplate/api/asset-path";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { FieldGroup } from "@monorepo-boilerplate/ui/components/field";
+import { STORED_ASSET_PATH_ERROR, storedAssetPathSchema } from "@animus/api/asset-path";
+import { Button } from "@animus/ui/components/button";
+import { FieldGroup } from "@animus/ui/components/field";
 import {
   Form,
   UnsavedChangesGuard,
   useAppForm,
   type FieldOption,
-} from "@monorepo-boilerplate/ui/components/form";
+} from "@animus/ui/components/form";
 import {
   Sheet,
   SheetContent,
@@ -17,9 +14,9 @@ import {
   SheetFooter,
   SheetHeader,
   SheetTitle,
-} from "@monorepo-boilerplate/ui/components/sheet";
-import { DEFAULT_CURRENCY } from "@monorepo-boilerplate/ui/lib/format";
-import { isValidPhoneNumber } from "@monorepo-boilerplate/ui/lib/phone";
+} from "@animus/ui/components/sheet";
+import { DEFAULT_CURRENCY } from "@animus/ui/lib/format";
+import { isValidPhoneNumber } from "@animus/ui/lib/phone";
 import { useStore } from "@tanstack/react-form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";

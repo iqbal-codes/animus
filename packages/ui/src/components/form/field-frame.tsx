@@ -9,7 +9,7 @@ import {
   FieldLabel,
   FieldLegend,
   FieldSet,
-} from "@monorepo-boilerplate/ui/components/field";
+} from "@animus/ui/components/field";
 
 import { extractErrorMessages, shouldShowFieldError, type ShowErrorMode } from "./error-utils";
 import { useFieldContext } from "./form-context";

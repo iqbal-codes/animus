@@ -1,7 +1,7 @@
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import type { PaginationState } from "@tanstack/react-table";
 import { cn } from "cn";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   Select,
   SelectContent,
@@ -9,7 +9,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@monorepo-boilerplate/ui/components/select";
+} from "@animus/ui/components/select";
 
 export function TableFooter({
   pageCount,

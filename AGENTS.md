@@ -1,6 +1,6 @@
 # AGENTS.md
 
-TypeScript monorepo on Vite+ (`vp`) and Bun workspaces (`@monorepo-boilerplate`). Run root tasks with `vp run <script>` (scripts live in `package.json`); coding and boundary rules live in [CODING_STANDARDS.md](./CODING_STANDARDS.md), domain terms in [GLOSSARY.md](./GLOSSARY.md), and architectural decisions in [docs/adr/](./docs/adr/).
+TypeScript monorepo on Vite+ (`vp`) and Bun workspaces (`@animus`). Run root tasks with `vp run <script>` (scripts live in `package.json`); coding and boundary rules live in [CODING_STANDARDS.md](./CODING_STANDARDS.md), domain terms in [GLOSSARY.md](./GLOSSARY.md), and architectural decisions in [docs/adr/](./docs/adr/).
 
 ## Environment & Codegen Gotchas
 
@@ -32,7 +32,7 @@ TypeScript monorepo on Vite+ (`vp`) and Bun workspaces (`@monorepo-boilerplate`)
 
 ### Issue tracker
 
-GitHub issues in `iqbal-codes/monorepo-boilerplate`, owned by the Archon Factory pack (`factory:*` labels). See `docs/agents/issue-tracker.md`.
+GitHub issues in `iqbal-codes/animus`, owned by the Archon Factory pack (`factory:*` labels). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

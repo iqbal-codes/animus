@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { customerQueries } from "@monorepo-boilerplate/db/queries/customer";
+import { customerQueries } from "@animus/db/queries/customer";
 
 import { customersRouter, customerUpdateInput } from "./customers";
 import {

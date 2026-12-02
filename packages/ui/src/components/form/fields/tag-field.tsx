@@ -1,4 +1,4 @@
-import { TagInput, type TagInputProps } from "@monorepo-boilerplate/ui/components/tag-input";
+import { TagInput, type TagInputProps } from "@animus/ui/components/tag-input";
 
 import { buildDescribedBy, FieldFrame, useFieldFeedback, useFieldIds } from "../field-frame";
 import { useFieldContext } from "../form-context";

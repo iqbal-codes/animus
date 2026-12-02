@@ -417,12 +417,12 @@ describe("TreeView WAI-ARIA, keyboard nav, selection, lazy-load & virtualization
       expect(pkgItem.querySelector('[data-slot="spinner"]')).not.toBeNull();
 
       await act(async () => {
-        resolveLoad([{ id: "ui-pkg", label: "@monorepo-boilerplate/ui" }]);
+        resolveLoad([{ id: "ui-pkg", label: "@animus/ui" }]);
         await loadPromise;
       });
 
       expect(pkgItem.getAttribute("aria-busy")).toBeNull();
-      expect(view.host.textContent).toContain("@monorepo-boilerplate/ui");
+      expect(view.host.textContent).toContain("@animus/ui");
     } finally {
       await view.cleanup();
     }

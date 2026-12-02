@@ -6,7 +6,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-} from "@monorepo-boilerplate/ui/components/sidebar";
+} from "@animus/ui/components/sidebar";
 
 import { resolveActiveRoute, type NavShortcut } from "@/lib/nav";
 

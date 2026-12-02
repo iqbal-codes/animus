@@ -11,7 +11,7 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
+} from "@animus/ui/components/empty";
 import { CalendarEventTrigger } from "./event-pill";
 import type { CalendarEvent } from "./types";
 import { getEventsForDay } from "./utils";

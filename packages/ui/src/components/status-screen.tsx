@@ -10,17 +10,14 @@ import {
   ShieldAlertIcon,
 } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-} from "@monorepo-boilerplate/ui/components/collapsible";
-import { CopyButton } from "@monorepo-boilerplate/ui/components/copy-button";
-import {
-  StatusBadge,
-  type StatusBadgeTone,
-} from "@monorepo-boilerplate/ui/components/status-badge";
+} from "@animus/ui/components/collapsible";
+import { CopyButton } from "@animus/ui/components/copy-button";
+import { StatusBadge, type StatusBadgeTone } from "@animus/ui/components/status-badge";
 
 export type StatusScreenStatus = "404" | "403" | "500" | "error";
 

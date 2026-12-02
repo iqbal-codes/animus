@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
-import { assistantQueries } from "@monorepo-boilerplate/db/queries/assistant";
-import { assistantThreadStatus } from "@monorepo-boilerplate/db/schema/assistant";
+import { assistantQueries } from "@animus/db/queries/assistant";
+import { assistantThreadStatus } from "@animus/db/schema/assistant";
 import { z } from "zod";
 
 import { protectedProcedure, router } from "../index";

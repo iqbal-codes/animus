@@ -5,35 +5,26 @@ import { cn } from "cn";
 import { formatDistanceToNow } from "date-fns";
 import { ActivityIcon, ChevronDownIcon, HistoryIcon } from "lucide-react";
 
-import { Alert, AlertDescription, AlertTitle } from "@monorepo-boilerplate/ui/components/alert";
-import {
-  Avatar,
-  AvatarFallback,
-  AvatarImage,
-  getInitials,
-} from "@monorepo-boilerplate/ui/components/avatar";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Alert, AlertDescription, AlertTitle } from "@animus/ui/components/alert";
+import { Avatar, AvatarFallback, AvatarImage, getInitials } from "@animus/ui/components/avatar";
+import { Button } from "@animus/ui/components/button";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-} from "@monorepo-boilerplate/ui/components/collapsible";
+} from "@animus/ui/components/collapsible";
 import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
-import { Textarea } from "@monorepo-boilerplate/ui/components/textarea";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@monorepo-boilerplate/ui/components/tooltip";
-import { formatDateTime } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/empty";
+import { Skeleton } from "@animus/ui/components/skeleton";
+import { Spinner } from "@animus/ui/components/spinner";
+import { Textarea } from "@animus/ui/components/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@animus/ui/components/tooltip";
+import { formatDateTime } from "@animus/ui/lib/format";
 
 export type ActivityTimelineActor = {
   name: string;

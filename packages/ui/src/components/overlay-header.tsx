@@ -1,7 +1,7 @@
 import * as React from "react";
 import { cn } from "cn";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 
 export type OverlaySurface = "sheet" | "dialog" | "drawer";
 

@@ -4,8 +4,8 @@ import * as React from "react";
 import { cn } from "cn";
 import { CheckIcon } from "lucide-react";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
 import {
   Card,
   CardContent,
@@ -13,10 +13,10 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
-import { StatusBadge } from "@monorepo-boilerplate/ui/components/status-badge";
-import { Tabs, TabsList, TabsTrigger } from "@monorepo-boilerplate/ui/components/tabs";
-import { formatMoney, type Money } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/card";
+import { StatusBadge } from "@animus/ui/components/status-badge";
+import { Tabs, TabsList, TabsTrigger } from "@animus/ui/components/tabs";
+import { formatMoney, type Money } from "@animus/ui/lib/format";
 
 export type BillingInterval = "monthly" | "annual";
 

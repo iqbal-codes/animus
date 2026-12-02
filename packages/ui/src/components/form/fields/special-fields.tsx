@@ -1,17 +1,14 @@
 import * as React from "react";
 import { cn } from "cn";
 
-import { Field, FieldDescription } from "@monorepo-boilerplate/ui/components/field";
+import { Field, FieldDescription } from "@animus/ui/components/field";
 import {
   InputOTP,
   InputOTPGroup,
   InputOTPSeparator,
   InputOTPSlot,
-} from "@monorepo-boilerplate/ui/components/input-otp";
-import {
-  UploadDropzone,
-  type UploadHandler,
-} from "@monorepo-boilerplate/ui/components/upload-dropzone";
+} from "@animus/ui/components/input-otp";
+import { UploadDropzone, type UploadHandler } from "@animus/ui/components/upload-dropzone";
 
 import {
   buildDescribedBy,

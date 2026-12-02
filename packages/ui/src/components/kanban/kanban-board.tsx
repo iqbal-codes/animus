@@ -11,17 +11,17 @@ import { useSortable } from "@dnd-kit/react/sortable";
 import { PointerActivationConstraints } from "@dnd-kit/dom";
 import { BanIcon, ChevronRightIcon, Columns3Icon } from "lucide-react";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
 import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
-import { ScrollArea, ScrollAreaContent } from "@monorepo-boilerplate/ui/components/scroll-area";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
+} from "@animus/ui/components/empty";
+import { ScrollArea, ScrollAreaContent } from "@animus/ui/components/scroll-area";
+import { Skeleton } from "@animus/ui/components/skeleton";
 import { buildKanbanMoveEvent, buildOrderMap, findCardLocation, moveCardInOrderMap } from "./move";
 import { KanbanColumnHeader } from "./surfaces";
 import type {

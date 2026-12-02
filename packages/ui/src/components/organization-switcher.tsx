@@ -4,14 +4,9 @@ import { defaultFilter } from "cmdk";
 import { ChevronsUpDownIcon, GalleryVerticalEndIcon, Loader2Icon, PlusIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import {
-  Avatar,
-  AvatarFallback,
-  AvatarImage,
-  getInitials,
-} from "@monorepo-boilerplate/ui/components/avatar";
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Avatar, AvatarFallback, AvatarImage, getInitials } from "@animus/ui/components/avatar";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
 import {
   Command,
   CommandEmpty,
@@ -19,20 +14,16 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
-} from "@monorepo-boilerplate/ui/components/command";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@monorepo-boilerplate/ui/components/popover";
-import { Separator } from "@monorepo-boilerplate/ui/components/separator";
+} from "@animus/ui/components/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@animus/ui/components/popover";
+import { Separator } from "@animus/ui/components/separator";
 import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
   useSidebar,
-} from "@monorepo-boilerplate/ui/components/sidebar";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
+} from "@animus/ui/components/sidebar";
+import { Skeleton } from "@animus/ui/components/skeleton";
 
 export type OrganizationSwitcherItem = {
   id: string;
@@ -121,7 +112,7 @@ export function OrganizationSwitcher({
   onCreate,
   isLoading = false,
   isSwitching = false,
-  fallbackName = "monorepo-boilerplate",
+  fallbackName = "animus",
   fallbackSubtitle = "Internal tools",
   renderStaticLink,
   createLabel = "Create organization",

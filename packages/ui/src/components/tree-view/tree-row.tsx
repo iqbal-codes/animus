@@ -11,7 +11,7 @@ import {
   FolderOpenIcon,
 } from "lucide-react";
 
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+import { Spinner } from "@animus/ui/components/spinner";
 import type {
   FlattenedTreeItem,
   TreeNode,

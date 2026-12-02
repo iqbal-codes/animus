@@ -1,21 +1,21 @@
 import { useState } from "react";
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
+} from "@animus/ui/components/card";
 import {
   CodeBlock,
   CodeBlockActions,
   CodeBlockContent,
   CodeBlockCopyButton,
-} from "@monorepo-boilerplate/ui/components/code-block";
-import { FieldGroup } from "@monorepo-boilerplate/ui/components/field";
-import { Form, UnsavedChangesGuard, useAppForm } from "@monorepo-boilerplate/ui/components/form";
+} from "@animus/ui/components/code-block";
+import { FieldGroup } from "@animus/ui/components/field";
+import { Form, UnsavedChangesGuard, useAppForm } from "@animus/ui/components/form";
 import {
   EMPTY_RICH_TEXT_DOC,
   RichTextField,
@@ -23,9 +23,9 @@ import {
   toMarkdown,
   toPlainText,
   type JSONContent,
-} from "@monorepo-boilerplate/ui/components/rich-text";
-import { Separator } from "@monorepo-boilerplate/ui/components/separator";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@monorepo-boilerplate/ui/components/tabs";
+} from "@animus/ui/components/rich-text";
+import { Separator } from "@animus/ui/components/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@animus/ui/components/tabs";
 import { toast } from "sonner";
 import z from "zod";
 
@@ -66,7 +66,7 @@ const SAMPLE_RICH_TEXT_DOC: JSONContent = {
               content: [
                 {
                   type: "text",
-                  text: "Isolated behind @monorepo-boilerplate/ui/components/rich-text",
+                  text: "Isolated behind @animus/ui/components/rich-text",
                 },
               ],
             },

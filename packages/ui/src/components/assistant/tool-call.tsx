@@ -8,7 +8,7 @@ import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-} from "@monorepo-boilerplate/ui/components/collapsible";
+} from "@animus/ui/components/collapsible";
 
 import { collapsePanel, field, mono, ShimmerLabel, SwapLabel } from "./surfaces";
 

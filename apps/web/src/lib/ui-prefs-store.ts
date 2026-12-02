@@ -1,4 +1,4 @@
-import type { DataTableDensity } from "@monorepo-boilerplate/ui/components/data-table";
+import type { DataTableDensity } from "@animus/ui/components/data-table";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 

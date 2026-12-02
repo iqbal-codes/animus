@@ -1,9 +1,6 @@
-import type { CustomerScopeInput } from "@monorepo-boilerplate/api/routers/customers";
-import type { AppRouter } from "@monorepo-boilerplate/api/routers/index";
-import type {
-  ExportFormat,
-  ExportHttpSource,
-} from "@monorepo-boilerplate/ui/components/export-button";
+import type { CustomerScopeInput } from "@animus/api/routers/customers";
+import type { AppRouter } from "@animus/api/routers/index";
+import type { ExportFormat, ExportHttpSource } from "@animus/ui/components/export-button";
 import { useRouter } from "@tanstack/react-router";
 import type { TRPCClient } from "@trpc/client";
 import { useEffect, useState } from "react";

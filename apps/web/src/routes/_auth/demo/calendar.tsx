@@ -3,12 +3,12 @@ import { createFileRoute } from "@tanstack/react-router";
 import { RotateCcwIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   CalendarView,
   type CalendarEvent,
   type CalendarViewMode,
-} from "@monorepo-boilerplate/ui/components/calendar-view";
+} from "@animus/ui/components/calendar-view";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,10 +17,10 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
-} from "@monorepo-boilerplate/ui/components/dropdown-menu";
-import { PageHeader } from "@monorepo-boilerplate/ui/components/page-header";
-import { ToggleGroup, ToggleGroupItem } from "@monorepo-boilerplate/ui/components/toggle-group";
-import { formatDate, formatDateTime } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/dropdown-menu";
+import { PageHeader } from "@animus/ui/components/page-header";
+import { ToggleGroup, ToggleGroupItem } from "@animus/ui/components/toggle-group";
+import { formatDate, formatDateTime } from "@animus/ui/lib/format";
 
 export const Route = createFileRoute("/_auth/demo/calendar")({
   component: CalendarDemo,

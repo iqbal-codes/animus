@@ -1,5 +1,5 @@
 import { frontendTools } from "@assistant-ui/ai-sdk";
-import type { FlagEvaluator } from "@monorepo-boilerplate/api/feature-flags";
+import type { FlagEvaluator } from "@animus/api/feature-flags";
 import {
   convertToModelMessages,
   createUIMessageStream,

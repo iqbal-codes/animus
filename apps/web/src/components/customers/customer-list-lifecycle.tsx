@@ -1,4 +1,4 @@
-import { ConfirmationDialog } from "@monorepo-boilerplate/ui/components/confirmation-dialog";
+import { ConfirmationDialog } from "@animus/ui/components/confirmation-dialog";
 import { useCallback, useRef, useState, type RefObject } from "react";
 
 import {

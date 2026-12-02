@@ -2,11 +2,11 @@ import {
   ActivityTimeline,
   ActivityTimelineComposer,
   type ActivityTimelineItem,
-} from "@monorepo-boilerplate/ui/components/activity-timeline";
-import { CopyButton } from "@monorepo-boilerplate/ui/components/copy-button";
-import { DescriptionList } from "@monorepo-boilerplate/ui/components/description-list";
-import { StatusBadge } from "@monorepo-boilerplate/ui/components/status-badge";
-import { formatDate, formatMoney } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/activity-timeline";
+import { CopyButton } from "@animus/ui/components/copy-button";
+import { DescriptionList } from "@animus/ui/components/description-list";
+import { StatusBadge } from "@animus/ui/components/status-badge";
+import { formatDate, formatMoney } from "@animus/ui/lib/format";
 import { type Invoice } from "./-blocks-invoice-data";
 
 export function InvoiceInspector({

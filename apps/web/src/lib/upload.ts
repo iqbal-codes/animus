@@ -1,5 +1,5 @@
 import { serverUrl } from "@/lib/server-url";
-import type { UploadHandler } from "@monorepo-boilerplate/ui/components/upload-dropzone";
+import type { UploadHandler } from "@animus/ui/components/upload-dropzone";
 
 /**
  * Upload transport for the bundled endpoint (`POST /uploads`).

@@ -1,4 +1,4 @@
-import type { Context as ApiContext } from "@monorepo-boilerplate/api/context";
+import type { Context as ApiContext } from "@animus/api/context";
 import type { Context as HonoContext } from "hono";
 
 import { auth, db, flagEvaluator } from "./services";

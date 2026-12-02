@@ -1,5 +1,5 @@
-import { KpiCard, KpiGrid } from "@monorepo-boilerplate/ui/components/kpi-card";
-import { formatMoney, formatNumber, formatPercent } from "@monorepo-boilerplate/ui/lib/format";
+import { KpiCard, KpiGrid } from "@animus/ui/components/kpi-card";
+import { formatMoney, formatNumber, formatPercent } from "@animus/ui/lib/format";
 import { CheckCircle2Icon, CircleDollarSignIcon, ClockIcon, FileTextIcon } from "lucide-react";
 import { INVOICES, type InvoiceStatus, type InvoiceViewSettings } from "./-blocks-invoice-data";
 

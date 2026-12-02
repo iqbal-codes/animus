@@ -7,8 +7,8 @@ import type { JSONContent, RichTextFieldProps } from "./types";
  * TanStack Form-bound Rich Text Field Block wrapping `RichTextEditor` with
  * standardized label, description, and validation feedback.
  *
- * Exported exclusively from `@monorepo-boilerplate/ui/components/rich-text` so
- * `@monorepo-boilerplate/ui/components/form` never pulls `@tiptap/*` into forms
+ * Exported exclusively from `@animus/ui/components/rich-text` so
+ * `@animus/ui/components/form` never pulls `@tiptap/*` into forms
  * that do not use rich text.
  */
 export function RichTextField({

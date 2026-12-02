@@ -17,10 +17,10 @@ import {
   Trash2Icon,
 } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { ConfirmationDialog } from "@monorepo-boilerplate/ui/components/confirmation-dialog";
-import { Input } from "@monorepo-boilerplate/ui/components/input";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
+import { Button } from "@animus/ui/components/button";
+import { ConfirmationDialog } from "@animus/ui/components/confirmation-dialog";
+import { Input } from "@animus/ui/components/input";
+import { Skeleton } from "@animus/ui/components/skeleton";
 
 import { TooltipIconButton } from "./tooltip-icon-button";
 

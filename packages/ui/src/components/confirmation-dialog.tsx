@@ -9,8 +9,8 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from "@monorepo-boilerplate/ui/components/alert-dialog";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+} from "@animus/ui/components/alert-dialog";
+import { Spinner } from "@animus/ui/components/spinner";
 
 export function ConfirmationDialog({
   open,

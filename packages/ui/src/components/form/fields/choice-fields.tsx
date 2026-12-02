@@ -2,7 +2,7 @@ import * as React from "react";
 import { cn } from "cn";
 import { XIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   Combobox,
   ComboboxChip,
@@ -15,15 +15,15 @@ import {
   ComboboxList,
   ComboboxValue,
   useComboboxAnchor,
-} from "@monorepo-boilerplate/ui/components/combobox";
+} from "@animus/ui/components/combobox";
 import {
   Field,
   FieldContent,
   FieldDescription,
   FieldLabel,
   FieldTitle,
-} from "@monorepo-boilerplate/ui/components/field";
-import { RadioGroup, RadioGroupItem } from "@monorepo-boilerplate/ui/components/radio-group";
+} from "@animus/ui/components/field";
+import { RadioGroup, RadioGroupItem } from "@animus/ui/components/radio-group";
 import {
   Select,
   SelectContent,
@@ -32,8 +32,8 @@ import {
   SelectLabel,
   SelectTrigger,
   SelectValue,
-} from "@monorepo-boilerplate/ui/components/select";
-import { ToggleGroup, ToggleGroupItem } from "@monorepo-boilerplate/ui/components/toggle-group";
+} from "@animus/ui/components/select";
+import { ToggleGroup, ToggleGroupItem } from "@animus/ui/components/toggle-group";
 
 import {
   buildDescribedBy,

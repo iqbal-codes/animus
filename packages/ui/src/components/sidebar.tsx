@@ -4,23 +4,19 @@ import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
 
-import { useIsMobile } from "@monorepo-boilerplate/ui/hooks/use-mobile";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { Input } from "@monorepo-boilerplate/ui/components/input";
-import { Separator } from "@monorepo-boilerplate/ui/components/separator";
+import { useIsMobile } from "@animus/ui/hooks/use-mobile";
+import { Button } from "@animus/ui/components/button";
+import { Input } from "@animus/ui/components/input";
+import { Separator } from "@animus/ui/components/separator";
 import {
   Sheet,
   SheetContent,
   SheetDescription,
   SheetHeader,
   SheetTitle,
-} from "@monorepo-boilerplate/ui/components/sheet";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@monorepo-boilerplate/ui/components/tooltip";
+} from "@animus/ui/components/sheet";
+import { Skeleton } from "@animus/ui/components/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@animus/ui/components/tooltip";
 import { PanelLeftIcon } from "lucide-react";
 
 import { badgeBaseClass } from "./badge-styles";

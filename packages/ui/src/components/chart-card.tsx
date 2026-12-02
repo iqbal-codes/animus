@@ -7,8 +7,8 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
-import { ChartContainer, type ChartConfig } from "@monorepo-boilerplate/ui/components/chart";
+} from "@animus/ui/components/card";
+import { ChartContainer, type ChartConfig } from "@animus/ui/components/chart";
 
 type ChartCardProps = {
   title: React.ReactNode;

@@ -13,7 +13,7 @@ import {
   ComboboxList,
   ComboboxValue,
   useComboboxAnchor,
-} from "@monorepo-boilerplate/ui/components/combobox";
+} from "@animus/ui/components/combobox";
 
 export type TagInputProps = {
   id?: string;

@@ -3,17 +3,13 @@ import { format } from "date-fns";
 import { cn } from "cn";
 import { CalendarIcon, ClockIcon, XIcon } from "lucide-react";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { Calendar } from "@monorepo-boilerplate/ui/components/calendar";
-import { Input } from "@monorepo-boilerplate/ui/components/input";
-import { Label } from "@monorepo-boilerplate/ui/components/label";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@monorepo-boilerplate/ui/components/popover";
-import { Separator } from "@monorepo-boilerplate/ui/components/separator";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
+import { Calendar } from "@animus/ui/components/calendar";
+import { Input } from "@animus/ui/components/input";
+import { Label } from "@animus/ui/components/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@animus/ui/components/popover";
+import { Separator } from "@animus/ui/components/separator";
 
 import {
   combineLocalDateAndTimeToUtcIso,

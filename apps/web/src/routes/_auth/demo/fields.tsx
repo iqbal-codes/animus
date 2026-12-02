@@ -4,8 +4,8 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
-import { FieldGroup } from "@monorepo-boilerplate/ui/components/field";
+} from "@animus/ui/components/card";
+import { FieldGroup } from "@animus/ui/components/field";
 import {
   Form,
   useAppForm,
@@ -16,12 +16,12 @@ import {
   type DateRangeValue,
   type FieldOption,
   type WizardStepConfig,
-} from "@monorepo-boilerplate/ui/components/form";
-import { PageHeader } from "@monorepo-boilerplate/ui/components/page-header";
-import { Separator } from "@monorepo-boilerplate/ui/components/separator";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@monorepo-boilerplate/ui/components/tabs";
-import { DEFAULT_CURRENCY, formatMoney } from "@monorepo-boilerplate/ui/lib/format";
-import { isValidPhoneNumber } from "@monorepo-boilerplate/ui/lib/phone";
+} from "@animus/ui/components/form";
+import { PageHeader } from "@animus/ui/components/page-header";
+import { Separator } from "@animus/ui/components/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@animus/ui/components/tabs";
+import { DEFAULT_CURRENCY, formatMoney } from "@animus/ui/lib/format";
+import { isValidPhoneNumber } from "@animus/ui/lib/phone";
 import { createFileRoute } from "@tanstack/react-router";
 import { toast } from "sonner";
 import z from "zod";

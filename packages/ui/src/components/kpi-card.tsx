@@ -2,7 +2,7 @@ import * as React from "react";
 import { cn } from "cn";
 import { ArrowDownRightIcon, ArrowRightIcon, ArrowUpRightIcon } from "lucide-react";
 
-import { formatPercent } from "@monorepo-boilerplate/ui/lib/format";
+import { formatPercent } from "@animus/ui/lib/format";
 
 export type KpiTrend = {
   /** Fraction: 0.12 renders as +12%. Negative renders as a decline. */

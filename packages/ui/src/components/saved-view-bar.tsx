@@ -11,8 +11,8 @@ import {
   Trash2Icon,
 } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { ConfirmationDialog } from "@monorepo-boilerplate/ui/components/confirmation-dialog";
+import { Button } from "@animus/ui/components/button";
+import { ConfirmationDialog } from "@animus/ui/components/confirmation-dialog";
 import {
   Dialog,
   DialogContent,
@@ -20,7 +20,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@monorepo-boilerplate/ui/components/dialog";
+} from "@animus/ui/components/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,10 +28,10 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@monorepo-boilerplate/ui/components/dropdown-menu";
-import { Field, FieldError, FieldLabel } from "@monorepo-boilerplate/ui/components/field";
-import { Input } from "@monorepo-boilerplate/ui/components/input";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+} from "@animus/ui/components/dropdown-menu";
+import { Field, FieldError, FieldLabel } from "@animus/ui/components/field";
+import { Input } from "@animus/ui/components/input";
+import { Spinner } from "@animus/ui/components/spinner";
 
 export type SavedViewItem = {
   id: string;

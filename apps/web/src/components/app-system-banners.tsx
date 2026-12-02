@@ -4,8 +4,8 @@ import { AlertTriangleIcon, UserCheckIcon, WifiOffIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { SystemBanner } from "@monorepo-boilerplate/ui/components/system-banner";
+import { Button } from "@animus/ui/components/button";
+import { SystemBanner } from "@animus/ui/components/system-banner";
 
 import { authClient } from "@/lib/auth-client";
 import { useOnlineStatus } from "@/lib/use-online-status";

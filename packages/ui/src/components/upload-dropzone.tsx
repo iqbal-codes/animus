@@ -14,8 +14,8 @@ import * as React from "react";
 import { cn } from "cn";
 import { ImageIcon, Loader2Icon, Trash2Icon, UploadCloudIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { Progress } from "@monorepo-boilerplate/ui/components/progress";
+import { Button } from "@animus/ui/components/button";
+import { Progress } from "@animus/ui/components/progress";
 
 export type UploadResult = { url: string };
 

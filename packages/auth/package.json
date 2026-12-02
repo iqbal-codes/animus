@@ -1,5 +1,5 @@
 {
-  "name": "@monorepo-boilerplate/auth",
+  "name": "@animus/auth",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -9,14 +9,14 @@
     "check-types": "tsc --noEmit"
   },
   "dependencies": {
+    "@animus/db": "workspace:*",
     "@better-auth/core": "1.7.22",
     "@better-auth/drizzle-adapter": "1.7.22",
-    "@monorepo-boilerplate/db": "workspace:*",
     "better-auth": "catalog:",
     "drizzle-orm": "catalog:"
   },
   "devDependencies": {
-    "@monorepo-boilerplate/config": "workspace:*",
+    "@animus/config": "workspace:*",
     "typescript": "catalog:"
   }
 }

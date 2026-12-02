@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { PageHeader } from "@monorepo-boilerplate/ui/components/page-header";
-import { Separator } from "@monorepo-boilerplate/ui/components/separator";
+import { PageHeader } from "@animus/ui/components/page-header";
+import { Separator } from "@animus/ui/components/separator";
 
 import {
   AppearanceSettingsSection,

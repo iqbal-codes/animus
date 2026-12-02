@@ -1,4 +1,4 @@
-# monorepo-boilerplate
+# animus
 
 TypeScript monorepo: React + TanStack Router web app, Hono + tRPC server, Drizzle on Postgres, Better Auth, shadcn/ui primitives in `packages/ui`.
 
@@ -72,7 +72,7 @@ To run the Customers archive, export, and import integration tests, apply the sc
 ### New project from this template
 
 ```bash
-bun create iqbal-codes/monorepo-boilerplate my-app
+bun create iqbal-codes/animus my-app
 cd my-app
 bun run rename my-app   # optional: replace the template scope and name
 bun run setup           # env files, Postgres in Docker, schema push, 53 seed customers
@@ -81,7 +81,7 @@ bun run dev
 
 `bun create` downloads a tarball, so there is no upstream history and no remote to reset. It runs `bun install`, which creates `apps/web/.env` and `apps/server/.env` from the committed `.env.example` files and generates a random `BETTER_AUTH_SECRET`. Nothing else is required to type-check.
 
-`bun run rename <name>` replaces the `@monorepo-boilerplate` package scope, the root package name, page titles, and the PWA manifest. `bun run rename @acme` changes only the scope.
+`bun run rename <name>` replaces the `@animus` package scope, the root package name, page titles, and the PWA manifest. `bun run rename @acme` changes only the scope.
 
 ### Working in this repository
 
@@ -134,7 +134,7 @@ npx shadcn@latest add accordion dialog popover sheet table -c packages/ui
 Import shared components like this:
 
 ```tsx
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 ```
 
 `Tooltip` needs `TooltipProvider` above the tree; the root route (`apps/web/src/routes/__root.tsx`) already provides it.
@@ -175,7 +175,7 @@ Environment variables are read from each app's `.env` file (baked into web build
 ## Project Structure
 
 ```
-monorepo-boilerplate/
+animus/
 ├── apps/
 │   ├── web/         # Frontend application (React + TanStack Router)
 │   └── server/      # Backend API (Hono, TRPC)

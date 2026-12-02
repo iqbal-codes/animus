@@ -10,8 +10,8 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
+} from "@animus/ui/components/empty";
+import { Skeleton } from "@animus/ui/components/skeleton";
 import { TreeRow } from "./tree-row";
 import { TreeVirtualBody, type TreeVirtualBodyHandle } from "./tree-virtual-body";
 import type { FlattenedTreeItem, TreeNode, TreeViewProps } from "./types";

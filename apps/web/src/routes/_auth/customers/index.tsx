@@ -1,4 +1,4 @@
-import { PageHeader } from "@monorepo-boilerplate/ui/components/page-header";
+import { PageHeader } from "@animus/ui/components/page-header";
 import {
   keepPreviousData,
   useInfiniteQuery,

@@ -1,13 +1,8 @@
-import { ChartCard } from "@monorepo-boilerplate/ui/components/chart-card";
-import { KpiCard, KpiGrid } from "@monorepo-boilerplate/ui/components/kpi-card";
-import { PageHeader } from "@monorepo-boilerplate/ui/components/page-header";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
-import {
-  DEFAULT_CURRENCY,
-  formatMoney,
-  formatNumber,
-  formatPercent,
-} from "@monorepo-boilerplate/ui/lib/format";
+import { ChartCard } from "@animus/ui/components/chart-card";
+import { KpiCard, KpiGrid } from "@animus/ui/components/kpi-card";
+import { PageHeader } from "@animus/ui/components/page-header";
+import { Skeleton } from "@animus/ui/components/skeleton";
+import { DEFAULT_CURRENCY, formatMoney, formatNumber, formatPercent } from "@animus/ui/lib/format";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { ActivityIcon, DollarSignIcon, UserCheckIcon, UsersIcon } from "lucide-react";

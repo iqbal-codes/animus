@@ -1,7 +1,7 @@
 import { beforeAll } from "bun:test";
-import { createDb } from "@monorepo-boilerplate/db";
-import { cleanupOrganizationFixtures } from "@monorepo-boilerplate/db/queries/organization";
-import { member, organization, user } from "@monorepo-boilerplate/db/schema/auth";
+import { createDb } from "@animus/db";
+import { cleanupOrganizationFixtures } from "@animus/db/queries/organization";
+import { member, organization, user } from "@animus/db/schema/auth";
 
 import { customersRouter } from "./customers";
 

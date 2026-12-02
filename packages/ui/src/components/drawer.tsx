@@ -9,7 +9,7 @@ import {
   OverlayCloseButtonVisual,
   OverlayHeader,
   OverlayHeaderAction,
-} from "@monorepo-boilerplate/ui/components/overlay-header";
+} from "@animus/ui/components/overlay-header";
 
 type DrawerContextProps = {
   hasSnapPoints: boolean;

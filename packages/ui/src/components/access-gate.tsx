@@ -4,12 +4,8 @@ import * as React from "react";
 import { cn } from "cn";
 import { LockIcon } from "lucide-react";
 
-import { Alert, AlertDescription } from "@monorepo-boilerplate/ui/components/alert";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@monorepo-boilerplate/ui/components/tooltip";
+import { Alert, AlertDescription } from "@animus/ui/components/alert";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@animus/ui/components/tooltip";
 
 export type AccessGateMode = "hide" | "disable" | "fallback";
 

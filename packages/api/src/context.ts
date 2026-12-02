@@ -1,5 +1,5 @@
-import type { Session } from "@monorepo-boilerplate/auth";
-import type { Database } from "@monorepo-boilerplate/db";
+import type { Session } from "@animus/auth";
+import type { Database } from "@animus/db";
 
 import type { FlagEvaluator } from "./feature-flags";
 

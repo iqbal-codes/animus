@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { useRouterState } from "@tanstack/react-router";
 
-import { SidebarInset, SidebarProvider } from "@monorepo-boilerplate/ui/components/sidebar";
+import { SidebarInset, SidebarProvider } from "@animus/ui/components/sidebar";
 
 import { AppShortcutsDialog } from "@/components/app-shortcuts-dialog";
 import { AppSidebar } from "@/components/app-sidebar";

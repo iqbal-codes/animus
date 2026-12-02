@@ -6,7 +6,7 @@ import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-} from "@monorepo-boilerplate/ui/components/collapsible";
+} from "@animus/ui/components/collapsible";
 import {
   SidebarGroup,
   SidebarGroupLabel,
@@ -17,7 +17,7 @@ import {
   SidebarMenuSubButton,
   SidebarMenuSubItem,
   useSidebar,
-} from "@monorepo-boilerplate/ui/components/sidebar";
+} from "@animus/ui/components/sidebar";
 
 import { activeNavSubItem, isNavMainItemActive, type NavMainItem } from "@/lib/nav";
 

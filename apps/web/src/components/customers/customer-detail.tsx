@@ -1,25 +1,20 @@
 import {
   ActivityTimeline,
   ActivityTimelineComposer,
-} from "@monorepo-boilerplate/ui/components/activity-timeline";
-import {
-  Avatar,
-  AvatarFallback,
-  AvatarImage,
-  getInitials,
-} from "@monorepo-boilerplate/ui/components/avatar";
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button, buttonVariants } from "@monorepo-boilerplate/ui/components/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@monorepo-boilerplate/ui/components/card";
-import { CopyButton } from "@monorepo-boilerplate/ui/components/copy-button";
-import { DescriptionList } from "@monorepo-boilerplate/ui/components/description-list";
+} from "@animus/ui/components/activity-timeline";
+import { Avatar, AvatarFallback, AvatarImage, getInitials } from "@animus/ui/components/avatar";
+import { Badge } from "@animus/ui/components/badge";
+import { Button, buttonVariants } from "@animus/ui/components/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@animus/ui/components/card";
+import { CopyButton } from "@animus/ui/components/copy-button";
+import { DescriptionList } from "@animus/ui/components/description-list";
 import {
   DetailAside,
   DetailGrid,
   DetailHeader,
   DetailMain,
   DetailScreen,
-} from "@monorepo-boilerplate/ui/components/detail-layout";
+} from "@animus/ui/components/detail-layout";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -27,11 +22,11 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@monorepo-boilerplate/ui/components/dropdown-menu";
-import { KpiCard, KpiGrid } from "@monorepo-boilerplate/ui/components/kpi-card";
-import { StatusBadge } from "@monorepo-boilerplate/ui/components/status-badge";
-import { StatusScreen } from "@monorepo-boilerplate/ui/components/status-screen";
-import { formatDate, formatDateTime, formatMoney } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/dropdown-menu";
+import { KpiCard, KpiGrid } from "@animus/ui/components/kpi-card";
+import { StatusBadge } from "@animus/ui/components/status-badge";
+import { StatusScreen } from "@animus/ui/components/status-screen";
+import { formatDate, formatDateTime, formatMoney } from "@animus/ui/lib/format";
 import {
   ArchiveIcon,
   ArrowLeftIcon,

@@ -1,9 +1,6 @@
-import type { ActivityTimelineItem } from "@monorepo-boilerplate/ui/components/activity-timeline";
-import type {
-  SortingState,
-  ColumnVisibilityState,
-} from "@monorepo-boilerplate/ui/components/data-table";
-import type { SavedViewItem } from "@monorepo-boilerplate/ui/components/saved-view-bar";
+import type { ActivityTimelineItem } from "@animus/ui/components/activity-timeline";
+import type { SortingState, ColumnVisibilityState } from "@animus/ui/components/data-table";
+import type { SavedViewItem } from "@animus/ui/components/saved-view-bar";
 
 export type InvoiceStatus = "paid" | "open";
 

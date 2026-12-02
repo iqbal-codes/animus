@@ -25,12 +25,8 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@monorepo-boilerplate/ui/components/select";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@monorepo-boilerplate/ui/components/tooltip";
+} from "@animus/ui/components/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@animus/ui/components/tooltip";
 
 import { AssistantThread } from "./assistant-thread";
 import { AssistantThreadList } from "./assistant-thread-list";

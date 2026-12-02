@@ -2,8 +2,8 @@ import * as React from "react";
 import { cn } from "cn";
 import { MoreHorizontalIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { ConfirmationDialog } from "@monorepo-boilerplate/ui/components/confirmation-dialog";
+import { Button } from "@animus/ui/components/button";
+import { ConfirmationDialog } from "@animus/ui/components/confirmation-dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -11,7 +11,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@monorepo-boilerplate/ui/components/dropdown-menu";
+} from "@animus/ui/components/dropdown-menu";
 
 export type RowActionConfirmConfig = {
   title: string;

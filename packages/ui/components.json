@@ -12,11 +12,11 @@
   },
   "iconLibrary": "lucide",
   "aliases": {
-    "components": "@monorepo-boilerplate/ui/components",
-    "utils": "@monorepo-boilerplate/ui/lib/utils",
-    "hooks": "@monorepo-boilerplate/ui/hooks",
-    "lib": "@monorepo-boilerplate/ui/lib",
-    "ui": "@monorepo-boilerplate/ui/components"
+    "components": "@animus/ui/components",
+    "utils": "@animus/ui/lib/utils",
+    "hooks": "@animus/ui/hooks",
+    "lib": "@animus/ui/lib",
+    "ui": "@animus/ui/components"
   },
   "menuColor": "default-translucent",
   "menuAccent": "subtle",

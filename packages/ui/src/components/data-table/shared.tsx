@@ -1,14 +1,14 @@
 import type { ReactTable, Row, RowData } from "@tanstack/react-table";
 import { ChevronDownIcon, ChevronRightIcon, LoaderIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
+} from "@animus/ui/components/empty";
 import type {
   DataTableFeatures,
   DataTableProps,

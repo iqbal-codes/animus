@@ -1,6 +1,6 @@
 import { join, resolve } from "node:path";
 
-import { createLocalStorage, MAX_UPLOAD_BYTES } from "@monorepo-boilerplate/storage";
+import { createLocalStorage, MAX_UPLOAD_BYTES } from "@animus/storage";
 import { Hono } from "hono";
 
 import { ENV } from "../env.server";

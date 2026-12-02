@@ -14,13 +14,13 @@
   "dependencies": {
     "@ai-sdk/google": "^4.0.125",
     "@ai-sdk/google-vertex": "^5.0.145",
+    "@animus/api": "workspace:*",
+    "@animus/auth": "workspace:*",
+    "@animus/db": "workspace:*",
+    "@animus/storage": "workspace:*",
     "@assistant-ui/ai-sdk": "catalog:",
     "@assistant-ui/react": "catalog:",
     "@hono/trpc-server": "^0.4.2",
-    "@monorepo-boilerplate/api": "workspace:*",
-    "@monorepo-boilerplate/auth": "workspace:*",
-    "@monorepo-boilerplate/db": "workspace:*",
-    "@monorepo-boilerplate/storage": "workspace:*",
     "ai": "catalog:",
     "assistant-stream": "catalog:",
     "better-auth": "catalog:",
@@ -29,7 +29,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@monorepo-boilerplate/config": "workspace:*",
+    "@animus/config": "workspace:*",
     "@types/bun": "catalog:",
     "tsdown": "^0.23.7",
     "typescript": "catalog:"

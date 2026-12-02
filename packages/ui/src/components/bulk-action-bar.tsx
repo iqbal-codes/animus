@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 
 export function BulkActionBar({
   count,

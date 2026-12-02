@@ -5,7 +5,7 @@ import { invitation, member, organization, user } from "./schema/auth";
 
 export const DEFAULT_ORGANIZATION = {
   id: "default-org",
-  name: "monorepo-boilerplate",
+  name: "animus",
   slug: "default",
 } as const;
 

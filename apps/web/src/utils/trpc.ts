@@ -1,4 +1,4 @@
-import type { AppRouter } from "@monorepo-boilerplate/api/routers/index";
+import type { AppRouter } from "@animus/api/routers/index";
 import { QueryCache, QueryClient } from "@tanstack/react-query";
 import { createTRPCClient, httpBatchLink, httpLink, splitLink } from "@trpc/client";
 import { createTRPCOptionsProxy } from "@trpc/tanstack-react-query";

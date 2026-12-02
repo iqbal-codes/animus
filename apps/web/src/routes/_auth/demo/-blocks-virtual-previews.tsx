@@ -1,20 +1,16 @@
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
+import { Badge } from "@animus/ui/components/badge";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
-import {
-  columnsFor,
-  DataTable,
-  type SortingState,
-} from "@monorepo-boilerplate/ui/components/data-table";
-import { ListToolbar } from "@monorepo-boilerplate/ui/components/list-toolbar";
-import { StatusBadge } from "@monorepo-boilerplate/ui/components/status-badge";
-import { VirtualList } from "@monorepo-boilerplate/ui/components/virtual-list";
-import { formatMoney, formatNumber } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/card";
+import { columnsFor, DataTable, type SortingState } from "@animus/ui/components/data-table";
+import { ListToolbar } from "@animus/ui/components/list-toolbar";
+import { StatusBadge } from "@animus/ui/components/status-badge";
+import { VirtualList } from "@animus/ui/components/virtual-list";
+import { formatMoney, formatNumber } from "@animus/ui/lib/format";
 import { useDeferredValue, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -122,8 +118,7 @@ export function VirtualListPreview() {
         <div className="flex min-w-0 flex-col gap-1">
           <CardTitle>Subpath-Isolated VirtualList (10,000 items)</CardTitle>
           <CardDescription>
-            Imported from{" "}
-            <code className="wrap-anywhere">@monorepo-boilerplate/ui/components/virtual-list</code>{" "}
+            Imported from <code className="wrap-anywhere">@animus/ui/components/virtual-list</code>{" "}
             with keyboard navigation.
           </CardDescription>
         </div>

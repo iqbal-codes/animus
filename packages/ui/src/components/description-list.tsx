@@ -3,7 +3,7 @@
 import * as React from "react";
 import { cn } from "cn";
 
-import { CopyButton } from "@monorepo-boilerplate/ui/components/copy-button";
+import { CopyButton } from "@animus/ui/components/copy-button";
 
 export type DescriptionListItem = {
   /** Stable identifier for the row; defaults to index when omitted. */

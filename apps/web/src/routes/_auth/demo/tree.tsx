@@ -3,9 +3,9 @@ import { createFileRoute } from "@tanstack/react-router";
 import { RotateCcwIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { PageHeader } from "@monorepo-boilerplate/ui/components/page-header";
-import { ToggleGroup, ToggleGroupItem } from "@monorepo-boilerplate/ui/components/toggle-group";
+import { Button } from "@animus/ui/components/button";
+import { PageHeader } from "@animus/ui/components/page-header";
+import { ToggleGroup, ToggleGroupItem } from "@animus/ui/components/toggle-group";
 import { TreeExplorerPreview } from "./-tree-explorer-preview";
 import { TreeVirtualPreview } from "./-tree-virtual-preview";
 

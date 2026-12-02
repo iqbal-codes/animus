@@ -8,14 +8,14 @@ import {
   BreadcrumbList,
   BreadcrumbPage,
   BreadcrumbSeparator,
-} from "@monorepo-boilerplate/ui/components/breadcrumb";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+} from "@animus/ui/components/breadcrumb";
+import { Button } from "@animus/ui/components/button";
 import {
   NotificationCenter,
   type NotificationItem,
-} from "@monorepo-boilerplate/ui/components/notification-center";
-import { Separator } from "@monorepo-boilerplate/ui/components/separator";
-import { SidebarTrigger } from "@monorepo-boilerplate/ui/components/sidebar";
+} from "@animus/ui/components/notification-center";
+import { Separator } from "@animus/ui/components/separator";
+import { SidebarTrigger } from "@animus/ui/components/sidebar";
 
 import { usePageTitleOverride } from "@/components/page-title";
 import { activeMainItem } from "@/lib/nav";

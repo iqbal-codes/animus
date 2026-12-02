@@ -41,26 +41,22 @@ import {
   XIcon,
 } from "lucide-react";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-} from "@monorepo-boilerplate/ui/components/collapsible";
+} from "@animus/ui/components/collapsible";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
-} from "@monorepo-boilerplate/ui/components/dialog";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@monorepo-boilerplate/ui/components/tooltip";
+} from "@animus/ui/components/dialog";
+import { Spinner } from "@animus/ui/components/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@animus/ui/components/tooltip";
 
 import { AssistantMarkdownText } from "./markdown-text";
 import { ShimmerLabel, ThinkingIndicator, useElapsedSeconds } from "./thinking-indicator";

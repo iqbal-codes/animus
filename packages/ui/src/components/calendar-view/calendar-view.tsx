@@ -4,11 +4,11 @@ import * as React from "react";
 import { cn } from "cn";
 import { CalendarOffIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
-import { ToggleGroup, ToggleGroupItem } from "@monorepo-boilerplate/ui/components/toggle-group";
-import { useIsMobile } from "@monorepo-boilerplate/ui/hooks/use-mobile";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
+import { Skeleton } from "@animus/ui/components/skeleton";
+import { ToggleGroup, ToggleGroupItem } from "@animus/ui/components/toggle-group";
+import { useIsMobile } from "@animus/ui/hooks/use-mobile";
 import { CalendarAgendaView } from "./agenda-view";
 import { CalendarMonthView } from "./month-view";
 import { CalendarTimeGridView } from "./time-grid-view";

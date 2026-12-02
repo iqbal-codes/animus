@@ -4,12 +4,12 @@ import * as React from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { cn } from "cn";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   OverlayCloseButtonVisual,
   OverlayHeader,
   OverlayHeaderAction,
-} from "@monorepo-boilerplate/ui/components/overlay-header";
+} from "@animus/ui/components/overlay-header";
 import { XIcon } from "lucide-react";
 
 const DialogContext = React.createContext<{ showCloseButton: boolean }>({

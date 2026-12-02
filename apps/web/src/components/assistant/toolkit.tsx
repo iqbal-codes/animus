@@ -1,7 +1,7 @@
 "use generative";
 
 import { defineToolkit, externalTool } from "@assistant-ui/react";
-import { AssistantToolFallback } from "@monorepo-boilerplate/ui/components/assistant";
+import { AssistantToolFallback } from "@animus/ui/components/assistant";
 import { z } from "zod";
 
 import { navigateFromAssistant } from "@/lib/assistant-navigation";

@@ -1,4 +1,4 @@
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+import { Spinner } from "@animus/ui/components/spinner";
 
 export default function Loader() {
   return (

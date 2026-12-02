@@ -2,17 +2,17 @@ import * as React from "react";
 import { cn } from "cn";
 import { FlagIcon } from "lucide-react";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
 import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
-import { StatusBadge } from "@monorepo-boilerplate/ui/components/status-badge";
-import { Switch } from "@monorepo-boilerplate/ui/components/switch";
+} from "@animus/ui/components/empty";
+import { StatusBadge } from "@animus/ui/components/status-badge";
+import { Switch } from "@animus/ui/components/switch";
 
 /**
  * Operational Feature Flag item shape compatible with `flagsRouter.listOverrides`

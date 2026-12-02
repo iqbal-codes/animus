@@ -4,7 +4,7 @@ import * as React from "react";
 import { Questionnaire as QuestionnairePrimitive } from "@shadcn/react/questionnaire";
 import { cn } from "cn";
 
-import { buttonVariants, type Button } from "@monorepo-boilerplate/ui/components/button";
+import { buttonVariants, type Button } from "@animus/ui/components/button";
 import { CheckIcon } from "lucide-react";
 
 function Questionnaire({

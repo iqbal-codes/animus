@@ -7,8 +7,8 @@ import {
   GripVerticalIcon,
 } from "lucide-react";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -16,7 +16,7 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuTrigger,
-} from "@monorepo-boilerplate/ui/components/dropdown-menu";
+} from "@animus/ui/components/dropdown-menu";
 import type { KanbanColumnDef } from "./types";
 
 export function KanbanCardSurface({

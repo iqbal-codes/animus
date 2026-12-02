@@ -1,5 +1,5 @@
 {
-  "name": "@monorepo-boilerplate/db",
+  "name": "@animus/db",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -19,7 +19,7 @@
     "pg": "^8.23.1"
   },
   "devDependencies": {
-    "@monorepo-boilerplate/config": "workspace:*",
+    "@animus/config": "workspace:*",
     "@types/pg": "^8.23.1",
     "drizzle-kit": "1.0.0-rc.5",
     "typescript": "catalog:",

@@ -3,9 +3,9 @@ import { useStore } from "@tanstack/react-form";
 import { cn } from "cn";
 import { ArrowLeftIcon, ArrowRightIcon, CheckIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { Progress } from "@monorepo-boilerplate/ui/components/progress";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+import { Button } from "@animus/ui/components/button";
+import { Progress } from "@animus/ui/components/progress";
+import { Spinner } from "@animus/ui/components/spinner";
 
 import { extractErrorMessages } from "./error-utils";
 import { SubmitButton } from "./form-actions";

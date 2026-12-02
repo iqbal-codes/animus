@@ -1,10 +1,7 @@
-import { MAX_CUSTOMER_FILTER_TAGS } from "@monorepo-boilerplate/api/customer-filter-limits";
-import type { ActiveFilterChip } from "@monorepo-boilerplate/ui/components/active-filter-chips";
-import { Checkbox } from "@monorepo-boilerplate/ui/components/checkbox";
-import {
-  FacetedFilter,
-  type FacetedFilterOption,
-} from "@monorepo-boilerplate/ui/components/faceted-filter";
+import { MAX_CUSTOMER_FILTER_TAGS } from "@animus/api/customer-filter-limits";
+import type { ActiveFilterChip } from "@animus/ui/components/active-filter-chips";
+import { Checkbox } from "@animus/ui/components/checkbox";
+import { FacetedFilter, type FacetedFilterOption } from "@animus/ui/components/faceted-filter";
 import {
   Field,
   FieldContent,
@@ -12,7 +9,7 @@ import {
   FieldLegend,
   FieldSet,
   FieldTitle,
-} from "@monorepo-boilerplate/ui/components/field";
+} from "@animus/ui/components/field";
 import { useId, useMemo } from "react";
 
 import { CUSTOMER_STATUS_META } from "@/components/customers/customer-detail-timeline";

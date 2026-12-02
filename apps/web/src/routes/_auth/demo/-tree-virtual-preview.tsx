@@ -1,22 +1,22 @@
 import { useState } from "react";
 import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "lucide-react";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
+} from "@animus/ui/components/card";
 import {
   TreeView,
   collectAllNodeIds,
   collectExpandableIds,
   type TreeNode,
-} from "@monorepo-boilerplate/ui/components/tree-view";
-import { formatNumber } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/tree-view";
+import { formatNumber } from "@animus/ui/lib/format";
 
 function buildVirtualStressTree(groupCount = 30, childrenPerGroup = 35): TreeNode[] {
   return Array.from({ length: groupCount }, (_, groupIndex) => {

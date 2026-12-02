@@ -5,7 +5,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
 import { AlertCircleIcon, AlertTriangleIcon, InfoIcon, XIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 
 export type SystemBannerTone = "neutral" | "info" | "warning" | "danger";
 

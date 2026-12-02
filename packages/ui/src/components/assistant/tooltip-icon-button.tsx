@@ -3,12 +3,8 @@
 import type * as React from "react";
 import { cn } from "cn";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@monorepo-boilerplate/ui/components/tooltip";
+import { Button } from "@animus/ui/components/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@animus/ui/components/tooltip";
 
 export type TooltipIconButtonProps = React.ComponentProps<typeof Button> & {
   tooltip: string;

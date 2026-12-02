@@ -1,6 +1,6 @@
-import type { AppRouter } from "@monorepo-boilerplate/api/routers/index";
-import type { ActivityTimelineItem } from "@monorepo-boilerplate/ui/components/activity-timeline";
-import type { StatusBadgeTone } from "@monorepo-boilerplate/ui/components/status-badge";
+import type { AppRouter } from "@animus/api/routers/index";
+import type { ActivityTimelineItem } from "@animus/ui/components/activity-timeline";
+import type { StatusBadgeTone } from "@animus/ui/components/status-badge";
 import type { TRPCClient } from "@trpc/client";
 import {
   ArchiveIcon,

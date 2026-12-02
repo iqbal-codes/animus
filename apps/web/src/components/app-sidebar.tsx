@@ -3,11 +3,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
 import { SearchIcon } from "lucide-react";
 
-import { Kbd } from "@monorepo-boilerplate/ui/components/kbd";
+import { Kbd } from "@animus/ui/components/kbd";
 import {
   OrganizationSwitcher,
   type OrganizationSwitcherItem,
-} from "@monorepo-boilerplate/ui/components/organization-switcher";
+} from "@animus/ui/components/organization-switcher";
 import {
   Sidebar,
   SidebarContent,
@@ -18,7 +18,7 @@ import {
   SidebarMenuItem,
   SidebarRail,
   useSidebar,
-} from "@monorepo-boilerplate/ui/components/sidebar";
+} from "@animus/ui/components/sidebar";
 
 import { CreateOrganizationDialog } from "@/components/create-organization-dialog";
 import { NavMain } from "@/components/sidebar/nav-main";

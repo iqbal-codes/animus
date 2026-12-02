@@ -2,7 +2,7 @@ import * as React from "react";
 import { cn } from "cn";
 import { EyeIcon, EyeOffIcon, XIcon } from "lucide-react";
 
-import { Input } from "@monorepo-boilerplate/ui/components/input";
+import { Input } from "@animus/ui/components/input";
 import {
   InputGroup,
   InputGroupAddon,
@@ -10,8 +10,8 @@ import {
   InputGroupInput,
   InputGroupText,
   InputGroupTextarea,
-} from "@monorepo-boilerplate/ui/components/input-group";
-import { Textarea } from "@monorepo-boilerplate/ui/components/textarea";
+} from "@animus/ui/components/input-group";
+import { Textarea } from "@animus/ui/components/textarea";
 
 import { buildDescribedBy, FieldFrame, useFieldFeedback, useFieldIds } from "../field-frame";
 import { useFieldContext } from "../form-context";

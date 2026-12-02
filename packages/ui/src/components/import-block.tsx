@@ -14,9 +14,9 @@
  */
 import * as React from "react";
 
-import { Alert, AlertDescription, AlertTitle } from "@monorepo-boilerplate/ui/components/alert";
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Alert, AlertDescription, AlertTitle } from "@animus/ui/components/alert";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
 import {
   Dialog,
   DialogContent,
@@ -24,9 +24,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@monorepo-boilerplate/ui/components/dialog";
-import { ScrollArea } from "@monorepo-boilerplate/ui/components/scroll-area";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+} from "@animus/ui/components/dialog";
+import { ScrollArea } from "@animus/ui/components/scroll-area";
+import { Spinner } from "@animus/ui/components/spinner";
 import {
   Table,
   TableBody,
@@ -34,7 +34,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@monorepo-boilerplate/ui/components/table";
+} from "@animus/ui/components/table";
 import {
   MAX_IMPORT_BYTES,
   MAX_IMPORT_ROWS,
@@ -43,17 +43,17 @@ import {
   type CsvParseError,
   type CsvParseOutcome,
   type CsvParser,
-} from "@monorepo-boilerplate/ui/lib/csv";
-import { parseInWorker } from "@monorepo-boilerplate/ui/lib/csv.worker";
-import { formatNumber } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/lib/csv";
+import { parseInWorker } from "@animus/ui/lib/csv.worker";
+import { formatNumber } from "@animus/ui/lib/format";
 import {
   XLSX_MIME_TYPE,
   buildXlsxTemplate,
   type XlsxParseError,
   type XlsxParseOutcome,
   type XlsxParser,
-} from "@monorepo-boilerplate/ui/lib/xlsx";
-import { parseXlsxInWorker } from "@monorepo-boilerplate/ui/lib/xlsx.worker";
+} from "@animus/ui/lib/xlsx";
+import { parseXlsxInWorker } from "@animus/ui/lib/xlsx.worker";
 import { FileDownIcon, UploadIcon } from "lucide-react";
 
 export type ImportContract = {

@@ -13,8 +13,8 @@
   "iconLibrary": "lucide",
   "aliases": {
     "components": "@/components",
-    "utils": "@monorepo-boilerplate/ui/lib/utils",
-    "ui": "@monorepo-boilerplate/ui/components",
+    "utils": "@animus/ui/lib/utils",
+    "ui": "@animus/ui/components",
     "lib": "@/lib",
     "hooks": "@/hooks"
   },

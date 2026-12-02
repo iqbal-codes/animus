@@ -4,16 +4,11 @@ import { LogOutIcon } from "lucide-react";
 import { toast } from "sonner";
 import z from "zod";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import {
-  Field,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-} from "@monorepo-boilerplate/ui/components/field";
-import { Form, useAppForm } from "@monorepo-boilerplate/ui/components/form";
-import { Input } from "@monorepo-boilerplate/ui/components/input";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@animus/ui/components/field";
+import { Form, useAppForm } from "@animus/ui/components/form";
+import { Input } from "@animus/ui/components/input";
 import {
   Select,
   SelectContent,
@@ -21,13 +16,9 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@monorepo-boilerplate/ui/components/select";
-import {
-  SettingsGroup,
-  SettingsRow,
-  SettingsSection,
-} from "@monorepo-boilerplate/ui/components/settings-dialog";
-import { Switch } from "@monorepo-boilerplate/ui/components/switch";
+} from "@animus/ui/components/select";
+import { SettingsGroup, SettingsRow, SettingsSection } from "@animus/ui/components/settings-dialog";
+import { Switch } from "@animus/ui/components/switch";
 
 import { useTheme } from "@/components/theme-provider";
 import { authClient } from "@/lib/auth-client";

@@ -7,7 +7,7 @@
  * while preserving each record's original `lineNumber`.
  *
  * The rules here are the creation API's rules restated for the browser: they
- * cannot be imported from `@monorepo-boilerplate/api` without pulling the server
+ * cannot be imported from `@animus/api` without pulling the server
  * router (and its database queries) into the client bundle. The server
  * revalidates every row against the owning schema, so a drift here can only cost
  * a round trip, never a bad write.
@@ -17,7 +17,7 @@ import {
   type ImportConfirmResult,
   type ImportIssue,
   type ImportRecord,
-} from "@monorepo-boilerplate/ui/components/import-block";
+} from "@animus/ui/components/import-block";
 import { TRPCClientError } from "@trpc/client";
 import { z } from "zod";
 

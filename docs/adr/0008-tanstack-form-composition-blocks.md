@@ -14,4 +14,4 @@ Form Wizard holds one shared `useAppForm` instance across all steps, validates p
 
 ## Consequences
 
-Every screen instantiates forms through `useAppForm` from `@monorepo-boilerplate/ui/components/form` instead of calling `useForm` directly. Field Blocks depend on `fieldContext` (and form-level actions on `formContext`), so custom domain sub-forms compose via `withForm` rather than prop-drilling raw field APIs.
+Every screen instantiates forms through `useAppForm` from `@animus/ui/components/form` instead of calling `useForm` directly. Field Blocks depend on `fieldContext` (and form-level actions on `formContext`), so custom domain sub-forms compose via `withForm` rather than prop-drilling raw field APIs.

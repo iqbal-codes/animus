@@ -2,7 +2,7 @@ import { Progress as ProgressPrimitive } from "@base-ui/react/progress";
 import * as React from "react";
 import { cn } from "cn";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   Card,
   CardAction,
@@ -11,13 +11,10 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
-import { ProgressIndicator, ProgressTrack } from "@monorepo-boilerplate/ui/components/progress";
-import {
-  StatusBadge,
-  type StatusBadgeTone,
-} from "@monorepo-boilerplate/ui/components/status-badge";
-import { formatNumber } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/card";
+import { ProgressIndicator, ProgressTrack } from "@animus/ui/components/progress";
+import { StatusBadge, type StatusBadgeTone } from "@animus/ui/components/status-badge";
+import { formatNumber } from "@animus/ui/lib/format";
 
 export type UsageTone = "normal" | "warning" | "destructive";
 

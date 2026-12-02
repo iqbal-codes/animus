@@ -7,6 +7,8 @@ const IGNORE_PATTERNS = [
   "apps/web/.tanstack/**",
   "apps/web/src/routeTree.gen.ts",
   "apps/server/dist/**",
+  "apps/cli/dist/**",
+  "packages/core/dist/**",
   "packages/db/dist/**",
   ".archon/**",
   ".agents/**",

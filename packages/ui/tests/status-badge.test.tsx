@@ -150,9 +150,9 @@ describe("packages/ui boundary hygiene", () => {
       "nuqs",
       "@trpc/",
       "better-auth",
-      "@monorepo-boilerplate/api",
-      "@monorepo-boilerplate/auth",
-      "@monorepo-boilerplate/db",
+      "@animus/api",
+      "@animus/auth",
+      "@animus/db",
     ];
 
     function walk(dir: string): string[] {

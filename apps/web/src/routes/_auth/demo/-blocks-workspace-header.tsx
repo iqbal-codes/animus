@@ -1,9 +1,9 @@
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   NotificationCenter,
   type NotificationItem,
-} from "@monorepo-boilerplate/ui/components/notification-center";
-import { PageHeader } from "@monorepo-boilerplate/ui/components/page-header";
+} from "@animus/ui/components/notification-center";
+import { PageHeader } from "@animus/ui/components/page-header";
 import { useState } from "react";
 
 const INITIAL_NOTIFICATIONS: NotificationItem[] = [

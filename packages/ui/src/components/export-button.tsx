@@ -18,15 +18,15 @@ import * as React from "react";
 import { cn } from "cn";
 import { ChevronDownIcon, DownloadIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@monorepo-boilerplate/ui/components/dropdown-menu";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+} from "@animus/ui/components/dropdown-menu";
+import { Spinner } from "@animus/ui/components/spinner";
 import type {
   CsvExportHttpRequest,
   CsvExportRequest,

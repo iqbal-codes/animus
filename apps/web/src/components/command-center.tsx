@@ -19,9 +19,9 @@ import {
   CommandItem,
   CommandList,
   CommandShortcut,
-} from "@monorepo-boilerplate/ui/components/command";
-import { Kbd } from "@monorepo-boilerplate/ui/components/kbd";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+} from "@animus/ui/components/command";
+import { Kbd } from "@animus/ui/components/kbd";
+import { Spinner } from "@animus/ui/components/spinner";
 
 import {
   SHORTCUTS_HELP_KEY,

@@ -2,7 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { BadgeCheckIcon, ChevronsUpDownIcon, LogOutIcon, SettingsIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { Avatar, AvatarFallback, AvatarImage } from "@monorepo-boilerplate/ui/components/avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "@animus/ui/components/avatar";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -11,14 +11,14 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@monorepo-boilerplate/ui/components/dropdown-menu";
+} from "@animus/ui/components/dropdown-menu";
 import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
   useSidebar,
-} from "@monorepo-boilerplate/ui/components/sidebar";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
+} from "@animus/ui/components/sidebar";
+import { Skeleton } from "@animus/ui/components/skeleton";
 
 import { authClient } from "@/lib/auth-client";
 

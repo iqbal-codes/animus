@@ -68,7 +68,7 @@ mock.module("@/lib/server-url", () => ({
 }));
 
 const { createRoot } = await import("react-dom/client");
-const { TooltipProvider } = await import("@monorepo-boilerplate/ui/components/tooltip");
+const { TooltipProvider } = await import("@animus/ui/components/tooltip");
 const { CustomerDetailView, toTimelineItems } =
   await import("../src/components/customers/customer-detail");
 const { assetUrl } = await import("../src/lib/asset-url");

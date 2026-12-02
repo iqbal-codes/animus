@@ -3,9 +3,9 @@ import { useStore } from "@tanstack/react-form";
 import { cn } from "cn";
 import { AlertCircleIcon } from "lucide-react";
 
-import { Alert, AlertDescription, AlertTitle } from "@monorepo-boilerplate/ui/components/alert";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+import { Alert, AlertDescription, AlertTitle } from "@animus/ui/components/alert";
+import { Button } from "@animus/ui/components/button";
+import { Spinner } from "@animus/ui/components/spinner";
 
 import { extractErrorMessages } from "./error-utils";
 import { useFormContext } from "./form-context";

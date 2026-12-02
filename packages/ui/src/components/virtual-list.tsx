@@ -11,8 +11,8 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
+} from "@animus/ui/components/empty";
+import { Skeleton } from "@animus/ui/components/skeleton";
 
 export type VirtualListItemContext<TItem> = {
   item: TItem;
@@ -65,7 +65,7 @@ function resolveNumericHeight(height: number | string): number {
 
 /**
  * Controlled, router-free virtualized list block backed by `@tanstack/react-virtual`
- * and isolated behind `@monorepo-boilerplate/ui/components/virtual-list`.
+ * and isolated behind `@animus/ui/components/virtual-list`.
  */
 export function VirtualList<TItem>({
   items,

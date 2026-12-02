@@ -1,20 +1,17 @@
-import { ActivityTimeline } from "@monorepo-boilerplate/ui/components/activity-timeline";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { ActivityTimeline } from "@animus/ui/components/activity-timeline";
+import { Button } from "@animus/ui/components/button";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
-import { CopyButton } from "@monorepo-boilerplate/ui/components/copy-button";
-import { DescriptionList } from "@monorepo-boilerplate/ui/components/description-list";
-import { StatusBadge } from "@monorepo-boilerplate/ui/components/status-badge";
-import {
-  StatusScreen,
-  type StatusScreenStatus,
-} from "@monorepo-boilerplate/ui/components/status-screen";
-import { formatMoney } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/card";
+import { CopyButton } from "@animus/ui/components/copy-button";
+import { DescriptionList } from "@animus/ui/components/description-list";
+import { StatusBadge } from "@animus/ui/components/status-badge";
+import { StatusScreen, type StatusScreenStatus } from "@animus/ui/components/status-screen";
+import { formatMoney } from "@animus/ui/lib/format";
 import { useState } from "react";
 import { toast } from "sonner";
 import { INITIAL_TIMELINE } from "./-blocks-invoice-data";

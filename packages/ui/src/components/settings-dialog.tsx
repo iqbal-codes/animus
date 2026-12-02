@@ -11,8 +11,8 @@ import {
   BreadcrumbList,
   BreadcrumbPage,
   BreadcrumbSeparator,
-} from "@monorepo-boilerplate/ui/components/breadcrumb";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+} from "@animus/ui/components/breadcrumb";
+import { Button } from "@animus/ui/components/button";
 import {
   Dialog,
   DialogClose,
@@ -20,10 +20,10 @@ import {
   DialogOverlay,
   DialogPortal,
   DialogTitle,
-} from "@monorepo-boilerplate/ui/components/dialog";
-import { Input } from "@monorepo-boilerplate/ui/components/input";
-import { Kbd } from "@monorepo-boilerplate/ui/components/kbd";
-import { useIsMobile } from "@monorepo-boilerplate/ui/hooks/use-mobile";
+} from "@animus/ui/components/dialog";
+import { Input } from "@animus/ui/components/input";
+import { Kbd } from "@animus/ui/components/kbd";
+import { useIsMobile } from "@animus/ui/hooks/use-mobile";
 
 export type SettingsNavItem = {
   id: string;

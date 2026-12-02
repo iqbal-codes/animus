@@ -1,4 +1,4 @@
-import type { FlagEvaluator } from "@monorepo-boilerplate/api/feature-flags";
+import type { FlagEvaluator } from "@animus/api/feature-flags";
 import type { MiddlewareHandler } from "hono";
 
 export type AuthGuardSession = {

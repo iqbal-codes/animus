@@ -1,9 +1,6 @@
-import {
-  createPostgresFlagEvaluator,
-  readFlagEnvDefaults,
-} from "@monorepo-boilerplate/api/feature-flags";
-import { createAuth } from "@monorepo-boilerplate/auth";
-import { createDb } from "@monorepo-boilerplate/db";
+import { createPostgresFlagEvaluator, readFlagEnvDefaults } from "@animus/api/feature-flags";
+import { createAuth } from "@animus/auth";
+import { createDb } from "@animus/db";
 
 import { ENV } from "./env.server";
 

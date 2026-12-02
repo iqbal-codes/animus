@@ -1,6 +1,6 @@
 import { cn } from "cn";
 
-import { Checkbox } from "@monorepo-boilerplate/ui/components/checkbox";
+import { Checkbox } from "@animus/ui/components/checkbox";
 import {
   Field,
   FieldContent,
@@ -8,8 +8,8 @@ import {
   FieldGroup,
   FieldLabel,
   FieldTitle,
-} from "@monorepo-boilerplate/ui/components/field";
-import { Switch } from "@monorepo-boilerplate/ui/components/switch";
+} from "@animus/ui/components/field";
+import { Switch } from "@animus/ui/components/switch";
 
 import {
   buildDescribedBy,

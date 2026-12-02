@@ -1,5 +1,5 @@
-import type { Database } from "@monorepo-boilerplate/db";
-import { featureFlagQueries } from "@monorepo-boilerplate/db/queries/feature-flag";
+import type { Database } from "@animus/db";
+import { featureFlagQueries } from "@animus/db/queries/feature-flag";
 import { z } from "zod";
 
 export type FlagDefinition = {

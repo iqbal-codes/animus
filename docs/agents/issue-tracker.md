@@ -1,6 +1,6 @@
 # Issue tracker: GitHub (Archon Factory)
 
-Issues for this repo live as GitHub issues in `iqbal-codes/monorepo-boilerplate`. Use the `gh` CLI for all operations. The delivery pipeline is the Archon Factory pack in [`.archon/workflows/factory/`](../../.archon/workflows/factory/README.md); it owns the issue state machine through `factory:*` labels.
+Issues for this repo live as GitHub issues in `iqbal-codes/animus`. Use the `gh` CLI for all operations. The delivery pipeline is the Archon Factory pack in [`.archon/workflows/factory/`](../../.archon/workflows/factory/README.md); it owns the issue state machine through `factory:*` labels.
 
 ## Factory conventions
 

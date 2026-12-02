@@ -8,11 +8,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import {
-  SettingsDialog,
-  type SettingsNavGroup,
-} from "@monorepo-boilerplate/ui/components/settings-dialog";
+import { Button } from "@animus/ui/components/button";
+import { SettingsDialog, type SettingsNavGroup } from "@animus/ui/components/settings-dialog";
 
 import {
   AppearanceSettingsSection,

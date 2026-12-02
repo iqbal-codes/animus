@@ -8,8 +8,8 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-} from "@monorepo-boilerplate/ui/components/dialog";
-import { InputGroup, InputGroupAddon } from "@monorepo-boilerplate/ui/components/input-group";
+} from "@animus/ui/components/dialog";
+import { InputGroup, InputGroupAddon } from "@animus/ui/components/input-group";
 import { SearchIcon, CheckIcon } from "lucide-react";
 
 function Command({ className, ...props }: React.ComponentProps<typeof CommandPrimitive>) {

@@ -10,8 +10,8 @@ import { join, relative } from "node:path";
 // database name. A scoped name (@acme) only changes the workspace scope, because
 // npm package names must be lowercase and cannot carry spaces.
 
-const TEMPLATE_NAME = "monorepo-boilerplate";
-const TEMPLATE_SCOPE = "@monorepo-boilerplate";
+const TEMPLATE_NAME = "animus";
+const TEMPLATE_SCOPE = "@animus";
 
 const SKIP_DIRS: Record<string, true> = {
   ".git": true,

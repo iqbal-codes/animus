@@ -4,9 +4,9 @@ import * as React from "react";
 import { cn } from "cn";
 import { AlertTriangleIcon, EyeIcon, EyeOffIcon, KeyRoundIcon } from "lucide-react";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { CopyButton } from "@monorepo-boilerplate/ui/components/copy-button";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
+import { CopyButton } from "@animus/ui/components/copy-button";
 import {
   Empty,
   EmptyContent,
@@ -14,11 +14,8 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
-import {
-  StatusBadge,
-  type StatusBadgeTone,
-} from "@monorepo-boilerplate/ui/components/status-badge";
+} from "@animus/ui/components/empty";
+import { StatusBadge, type StatusBadgeTone } from "@animus/ui/components/status-badge";
 
 const DEFAULT_REVEAL_WARNING =
   "Shown once — store this secret securely now. Hiding or leaving masks it again.";

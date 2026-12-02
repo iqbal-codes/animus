@@ -1,5 +1,5 @@
-import { Toaster } from "@monorepo-boilerplate/ui/components/sonner";
-import { TooltipProvider } from "@monorepo-boilerplate/ui/components/tooltip";
+import { Toaster } from "@animus/ui/components/sonner";
+import { TooltipProvider } from "@animus/ui/components/tooltip";
 import type { QueryClient } from "@tanstack/react-query";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import {
@@ -29,11 +29,11 @@ export const Route = createRootRouteWithContext<RouterAppContext>()({
   head: () => ({
     meta: [
       {
-        title: "monorepo-boilerplate",
+        title: "animus",
       },
       {
         name: "description",
-        content: "monorepo-boilerplate is a web application",
+        content: "animus is a web application",
       },
     ],
     links: [

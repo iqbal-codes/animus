@@ -4,9 +4,9 @@ import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { Input } from "@monorepo-boilerplate/ui/components/input";
-import { Textarea } from "@monorepo-boilerplate/ui/components/textarea";
+import { Button } from "@animus/ui/components/button";
+import { Input } from "@animus/ui/components/input";
+import { Textarea } from "@animus/ui/components/textarea";
 
 function InputGroup({ className, ...props }: React.ComponentProps<"div">) {
   return (

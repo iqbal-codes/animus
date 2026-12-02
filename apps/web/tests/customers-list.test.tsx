@@ -88,8 +88,7 @@ const { QueryClient, QueryClientProvider, keepPreviousData, notifyManager, useQu
 const { createRootRoute, createRouter, createMemoryHistory, RouterProvider } =
   await import("@tanstack/react-router");
 const { NuqsAdapter } = await import("nuqs/adapters/tanstack-router");
-const { MAX_CUSTOMER_FILTER_TAGS } =
-  await import("@monorepo-boilerplate/api/customer-filter-limits");
+const { MAX_CUSTOMER_FILTER_TAGS } = await import("@animus/api/customer-filter-limits");
 const { customerExportRequest } = await import("../src/lib/customer-export");
 const { createRoot } = await import("react-dom/client");
 const { useListSearchParams, customerListSearch } =

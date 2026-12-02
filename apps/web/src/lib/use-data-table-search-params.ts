@@ -1,7 +1,7 @@
 import {
   MAX_CUSTOMER_FILTER_TAG_LENGTH,
   MAX_CUSTOMER_FILTER_TAGS,
-} from "@monorepo-boilerplate/api/customer-filter-limits";
+} from "@animus/api/customer-filter-limits";
 import {
   createParser,
   createSerializer,

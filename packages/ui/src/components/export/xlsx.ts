@@ -1,7 +1,7 @@
 /**
  * OOXML `.xlsx` export adapter for the Export block.
  *
- * Delegates workbook generation to `@monorepo-boilerplate/ui/lib/xlsx` so
+ * Delegates workbook generation to `@animus/ui/lib/xlsx` so
  * template downloads and Customer exports share one tested OOXML writer.
  */
 import { XLSX_MIME_TYPE, buildXlsx, type XlsxWorkbookPayload } from "../../lib/xlsx";

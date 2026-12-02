@@ -2,15 +2,15 @@ import * as React from "react";
 import { cn } from "cn";
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, Trash2Icon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   Empty,
   EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
-import { FieldDescription, FieldLegend, FieldSet } from "@monorepo-boilerplate/ui/components/field";
+} from "@animus/ui/components/empty";
+import { FieldDescription, FieldLegend, FieldSet } from "@animus/ui/components/field";
 
 import type { ShowErrorMode } from "./error-utils";
 import { FieldErrorMessages, useFieldFeedback, useFieldIds } from "./field-frame";

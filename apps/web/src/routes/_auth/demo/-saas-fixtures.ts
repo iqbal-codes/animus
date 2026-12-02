@@ -1,13 +1,13 @@
-import type { ApiKeyItem } from "@monorepo-boilerplate/ui/components/secret-field";
-import type { FlagToggleItem } from "@monorepo-boilerplate/ui/components/flag-toggle-list";
-import type { OnboardingStep } from "@monorepo-boilerplate/ui/components/onboarding-checklist";
-import type { OrganizationSwitcherItem } from "@monorepo-boilerplate/ui/components/organization-switcher";
+import type { ApiKeyItem } from "@animus/ui/components/secret-field";
+import type { FlagToggleItem } from "@animus/ui/components/flag-toggle-list";
+import type { OnboardingStep } from "@animus/ui/components/onboarding-checklist";
+import type { OrganizationSwitcherItem } from "@animus/ui/components/organization-switcher";
 import type {
   PermissionCapability,
   PermissionGrants,
   PermissionRole,
-} from "@monorepo-boilerplate/ui/components/permission-matrix";
-import type { PlanTier } from "@monorepo-boilerplate/ui/components/plan-grid";
+} from "@animus/ui/components/permission-matrix";
+import type { PlanTier } from "@animus/ui/components/plan-grid";
 
 export const DEMO_ORGANIZATIONS: readonly OrganizationSwitcherItem[] = [
   { id: "org-acme", name: "Acme Operations", slug: "acme-ops", role: "owner" },

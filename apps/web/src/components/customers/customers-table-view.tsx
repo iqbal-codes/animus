@@ -1,5 +1,5 @@
-import { BulkActionBar } from "@monorepo-boilerplate/ui/components/bulk-action-bar";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { BulkActionBar } from "@animus/ui/components/bulk-action-bar";
+import { Button } from "@animus/ui/components/button";
 import {
   DataTable,
   type ColumnPinningState,
@@ -8,8 +8,8 @@ import {
   type PaginationState,
   type SortingState,
   type VisibilityState,
-} from "@monorepo-boilerplate/ui/components/data-table";
-import { DataTableViewOptions } from "@monorepo-boilerplate/ui/components/data-table-view-options";
+} from "@animus/ui/components/data-table";
+import { DataTableViewOptions } from "@animus/ui/components/data-table-view-options";
 import {
   Empty,
   EmptyContent,
@@ -17,8 +17,8 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
-import { ListToolbar } from "@monorepo-boilerplate/ui/components/list-toolbar";
+} from "@animus/ui/components/empty";
+import { ListToolbar } from "@animus/ui/components/list-toolbar";
 import { UsersIcon } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 

@@ -1,5 +1,5 @@
-import { Button, buttonVariants } from "@monorepo-boilerplate/ui/components/button";
-import { StatusScreen } from "@monorepo-boilerplate/ui/components/status-screen";
+import { Button, buttonVariants } from "@animus/ui/components/button";
+import { StatusScreen } from "@animus/ui/components/status-screen";
 import { Link, type ErrorComponentProps } from "@tanstack/react-router";
 import { ArrowLeftIcon, HomeIcon, RefreshCwIcon } from "lucide-react";
 import type * as React from "react";

@@ -1,5 +1,5 @@
 {
-  "name": "@monorepo-boilerplate/api",
+  "name": "@animus/api",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -9,13 +9,13 @@
     "check-types": "tsc --noEmit"
   },
   "dependencies": {
-    "@monorepo-boilerplate/auth": "workspace:*",
-    "@monorepo-boilerplate/db": "workspace:*",
+    "@animus/auth": "workspace:*",
+    "@animus/db": "workspace:*",
     "@trpc/server": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@monorepo-boilerplate/config": "workspace:*",
+    "@animus/config": "workspace:*",
     "typescript": "catalog:"
   }
 }

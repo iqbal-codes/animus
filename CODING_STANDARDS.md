@@ -11,7 +11,7 @@ Reviewed on diffs alongside [GLOSSARY.md](./GLOSSARY.md) and [docs/adr/](./docs/
 - **State ownership:**
   - Server data & server-evaluated Feature Flags (`useFlag`) -> TanStack Query / tRPC
   - List/filter/sort/page state -> URL via `nuqs`
-  - Form state -> `useAppForm` (`createFormHook`) and `withForm` from `@monorepo-boilerplate/ui/components/form` ([ADR 0008](./docs/adr/0008-tanstack-form-composition-blocks.md))
+  - Form state -> `useAppForm` (`createFormHook`) and `withForm` from `@animus/ui/components/form` ([ADR 0008](./docs/adr/0008-tanstack-form-composition-blocks.md))
   - UI preferences only -> Zustand (`apps/web/src/lib/ui-prefs-store.ts`; never store server data or Feature Flags here)
 
 ## Boundaries & Domain Conventions

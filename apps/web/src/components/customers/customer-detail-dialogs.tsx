@@ -1,6 +1,6 @@
 import type { ComponentProps } from "react";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
-import { ConfirmationDialog } from "@monorepo-boilerplate/ui/components/confirmation-dialog";
+import { Button } from "@animus/ui/components/button";
+import { ConfirmationDialog } from "@animus/ui/components/confirmation-dialog";
 import {
   Dialog,
   DialogContent,
@@ -8,7 +8,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@monorepo-boilerplate/ui/components/dialog";
+} from "@animus/ui/components/dialog";
 import {
   Field,
   FieldContent,
@@ -17,9 +17,9 @@ import {
   FieldLegend,
   FieldSet,
   FieldTitle,
-} from "@monorepo-boilerplate/ui/components/field";
-import { RadioGroup, RadioGroupItem } from "@monorepo-boilerplate/ui/components/radio-group";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+} from "@animus/ui/components/field";
+import { RadioGroup, RadioGroupItem } from "@animus/ui/components/radio-group";
+import { Spinner } from "@animus/ui/components/spinner";
 
 type DialogInteractionProps = {
   confirmDisabled?: boolean;

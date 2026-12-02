@@ -1,31 +1,25 @@
-import { AccessGate } from "@monorepo-boilerplate/ui/components/access-gate";
-import { Alert, AlertDescription, AlertTitle } from "@monorepo-boilerplate/ui/components/alert";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { AccessGate } from "@animus/ui/components/access-gate";
+import { Alert, AlertDescription, AlertTitle } from "@animus/ui/components/alert";
+import { Button } from "@animus/ui/components/button";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
-import {
-  FlagToggleList,
-  type FlagToggleItem,
-} from "@monorepo-boilerplate/ui/components/flag-toggle-list";
+} from "@animus/ui/components/card";
+import { FlagToggleList, type FlagToggleItem } from "@animus/ui/components/flag-toggle-list";
 import {
   OnboardingChecklist,
   type OnboardingStep,
-} from "@monorepo-boilerplate/ui/components/onboarding-checklist";
-import { OrganizationSwitcher } from "@monorepo-boilerplate/ui/components/organization-switcher";
-import { PageHeader } from "@monorepo-boilerplate/ui/components/page-header";
-import {
-  PermissionMatrix,
-  type PermissionGrants,
-} from "@monorepo-boilerplate/ui/components/permission-matrix";
-import { PlanGrid, type BillingInterval } from "@monorepo-boilerplate/ui/components/plan-grid";
-import { ApiKeyList, type ApiKeyItem } from "@monorepo-boilerplate/ui/components/secret-field";
-import { SidebarProvider } from "@monorepo-boilerplate/ui/components/sidebar";
-import { QuotaCard, UsageMeter } from "@monorepo-boilerplate/ui/components/usage-meter";
+} from "@animus/ui/components/onboarding-checklist";
+import { OrganizationSwitcher } from "@animus/ui/components/organization-switcher";
+import { PageHeader } from "@animus/ui/components/page-header";
+import { PermissionMatrix, type PermissionGrants } from "@animus/ui/components/permission-matrix";
+import { PlanGrid, type BillingInterval } from "@animus/ui/components/plan-grid";
+import { ApiKeyList, type ApiKeyItem } from "@animus/ui/components/secret-field";
+import { SidebarProvider } from "@animus/ui/components/sidebar";
+import { QuotaCard, UsageMeter } from "@animus/ui/components/usage-meter";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ShieldAlertIcon } from "lucide-react";
 import { useState } from "react";

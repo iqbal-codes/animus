@@ -1,4 +1,4 @@
-import { findOrganizationMembership } from "@monorepo-boilerplate/db/queries/organization";
+import { findOrganizationMembership } from "@animus/db/queries/organization";
 import { TRPCError } from "@trpc/server";
 
 import { createPostgresFlagEvaluator, type FlagKey } from "./feature-flags";

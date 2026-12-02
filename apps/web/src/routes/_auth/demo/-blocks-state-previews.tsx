@@ -1,21 +1,21 @@
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@monorepo-boilerplate/ui/components/card";
-import { columnsFor, DataTable } from "@monorepo-boilerplate/ui/components/data-table";
+} from "@animus/ui/components/card";
+import { columnsFor, DataTable } from "@animus/ui/components/data-table";
 import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
-import { formatMoney } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/empty";
+import { Skeleton } from "@animus/ui/components/skeleton";
+import { formatMoney } from "@animus/ui/lib/format";
 import { InboxIcon } from "lucide-react";
 import type { Invoice } from "./-blocks-invoice-data";
 

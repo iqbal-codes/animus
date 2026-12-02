@@ -1,7 +1,4 @@
-import {
-  customerQueries,
-  type CustomerEventActor,
-} from "@monorepo-boilerplate/db/queries/customer";
+import { customerQueries, type CustomerEventActor } from "@animus/db/queries/customer";
 import { z } from "zod";
 
 import {

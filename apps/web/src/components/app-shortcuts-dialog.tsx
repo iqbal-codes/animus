@@ -1,10 +1,7 @@
 import { useEffect, type ComponentProps } from "react";
 
-import {
-  ShortcutsDialog,
-  type ShortcutGroup,
-} from "@monorepo-boilerplate/ui/components/shortcuts-dialog";
-import { SIDEBAR_KEYBOARD_SHORTCUT } from "@monorepo-boilerplate/ui/components/sidebar";
+import { ShortcutsDialog, type ShortcutGroup } from "@animus/ui/components/shortcuts-dialog";
+import { SIDEBAR_KEYBOARD_SHORTCUT } from "@animus/ui/components/sidebar";
 
 import {
   COMMAND_CENTER_SHORTCUT_KEYS,

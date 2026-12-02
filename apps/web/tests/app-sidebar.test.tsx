@@ -3,8 +3,8 @@ import { notifyManager, QueryClient } from "@tanstack/react-query";
 import * as React from "react";
 import { act } from "react";
 
-import { SidebarProvider } from "@monorepo-boilerplate/ui/components/sidebar";
-import { Toaster } from "@monorepo-boilerplate/ui/components/sonner";
+import { SidebarProvider } from "@animus/ui/components/sidebar";
+import { Toaster } from "@animus/ui/components/sonner";
 
 import { chromeMocks, renderWithQuery, useChromeDomHarness } from "./dom-test-harness";
 
@@ -49,7 +49,7 @@ describe("AppSidebar OrganizationSwitcher & useFlag integration (TC-05)", () => 
       );
       expect(staticHeader).not.toBeNull();
       expect(interactiveTrigger).toBeNull();
-      expect(staticHeader?.textContent).toContain("monorepo-boilerplate");
+      expect(staticHeader?.textContent).toContain("animus");
       expect(staticHeader?.textContent).toContain("owner");
     } finally {
       view.client.clear();

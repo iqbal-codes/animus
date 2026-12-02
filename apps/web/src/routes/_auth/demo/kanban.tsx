@@ -11,8 +11,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { Avatar, AvatarFallback } from "@monorepo-boilerplate/ui/components/avatar";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Avatar, AvatarFallback } from "@animus/ui/components/avatar";
+import { Button } from "@animus/ui/components/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -21,14 +21,14 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
-} from "@monorepo-boilerplate/ui/components/dropdown-menu";
+} from "@animus/ui/components/dropdown-menu";
 import {
   Empty,
   EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
+} from "@animus/ui/components/empty";
 import {
   Field,
   FieldContent,
@@ -36,8 +36,8 @@ import {
   FieldLegend,
   FieldSet,
   FieldTitle,
-} from "@monorepo-boilerplate/ui/components/field";
-import { Input } from "@monorepo-boilerplate/ui/components/input";
+} from "@animus/ui/components/field";
+import { Input } from "@animus/ui/components/input";
 import {
   KanbanBoard,
   KanbanCardDescription,
@@ -49,11 +49,11 @@ import {
   applyKanbanMove,
   type KanbanColumnDef,
   type KanbanMoveEvent,
-} from "@monorepo-boilerplate/ui/components/kanban";
-import { KpiCard, KpiGrid } from "@monorepo-boilerplate/ui/components/kpi-card";
-import { ListToolbar } from "@monorepo-boilerplate/ui/components/list-toolbar";
-import { PageHeader } from "@monorepo-boilerplate/ui/components/page-header";
-import { RadioGroup, RadioGroupItem } from "@monorepo-boilerplate/ui/components/radio-group";
+} from "@animus/ui/components/kanban";
+import { KpiCard, KpiGrid } from "@animus/ui/components/kpi-card";
+import { ListToolbar } from "@animus/ui/components/list-toolbar";
+import { PageHeader } from "@animus/ui/components/page-header";
+import { RadioGroup, RadioGroupItem } from "@animus/ui/components/radio-group";
 import {
   Select,
   SelectContent,
@@ -61,19 +61,19 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@monorepo-boilerplate/ui/components/select";
-import { Separator } from "@monorepo-boilerplate/ui/components/separator";
+} from "@animus/ui/components/select";
+import { Separator } from "@animus/ui/components/separator";
 import {
   Sheet,
   SheetContent,
   SheetDescription,
   SheetHeader,
   SheetTitle,
-} from "@monorepo-boilerplate/ui/components/sheet";
-import { StatusBadge } from "@monorepo-boilerplate/ui/components/status-badge";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@monorepo-boilerplate/ui/components/tabs";
-import { ToggleGroup, ToggleGroupItem } from "@monorepo-boilerplate/ui/components/toggle-group";
-import { formatDate, formatMoney, formatNumber } from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/components/sheet";
+import { StatusBadge } from "@animus/ui/components/status-badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@animus/ui/components/tabs";
+import { ToggleGroup, ToggleGroupItem } from "@animus/ui/components/toggle-group";
+import { formatDate, formatMoney, formatNumber } from "@animus/ui/lib/format";
 
 export const Route = createFileRoute("/_auth/demo/kanban")({
   component: KanbanDemo,

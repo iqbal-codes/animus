@@ -4,14 +4,14 @@ import * as React from "react";
 import { cn } from "cn";
 import { KeyboardIcon, SearchIcon, XIcon } from "lucide-react";
 
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
-} from "@monorepo-boilerplate/ui/components/dialog";
+} from "@animus/ui/components/dialog";
 import {
   Empty,
   EmptyContent,
@@ -19,14 +19,14 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
+} from "@animus/ui/components/empty";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
-} from "@monorepo-boilerplate/ui/components/input-group";
-import { Kbd, KbdGroup } from "@monorepo-boilerplate/ui/components/kbd";
+} from "@animus/ui/components/input-group";
+import { Kbd, KbdGroup } from "@animus/ui/components/kbd";
 
 export type ShortcutKeyPart = string | { mac: string; other: string };
 

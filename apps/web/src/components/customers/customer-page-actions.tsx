@@ -1,4 +1,4 @@
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Button } from "@animus/ui/components/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -7,12 +7,9 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@monorepo-boilerplate/ui/components/dropdown-menu";
-import {
-  useExportAction,
-  type ExportFeedback,
-} from "@monorepo-boilerplate/ui/components/export-button";
-import { Spinner } from "@monorepo-boilerplate/ui/components/spinner";
+} from "@animus/ui/components/dropdown-menu";
+import { useExportAction, type ExportFeedback } from "@animus/ui/components/export-button";
+import { Spinner } from "@animus/ui/components/spinner";
 import {
   ChevronDownIcon,
   DownloadIcon,

@@ -5,7 +5,7 @@ import { notifyManager } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { act } from "react";
 
-import { TooltipProvider } from "@monorepo-boilerplate/ui/components/tooltip";
+import { TooltipProvider } from "@animus/ui/components/tooltip";
 
 import {
   chromeMocks,

@@ -4,8 +4,8 @@ import * as React from "react";
 import { cn } from "cn";
 import { BellIcon, BellOffIcon, CheckCheckIcon, CheckIcon } from "lucide-react";
 
-import { Badge } from "@monorepo-boilerplate/ui/components/badge";
-import { Button } from "@monorepo-boilerplate/ui/components/button";
+import { Badge } from "@animus/ui/components/badge";
+import { Button } from "@animus/ui/components/button";
 import {
   Drawer,
   DrawerContent,
@@ -13,14 +13,14 @@ import {
   DrawerHeader,
   DrawerTitle,
   DrawerTrigger,
-} from "@monorepo-boilerplate/ui/components/drawer";
+} from "@animus/ui/components/drawer";
 import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@monorepo-boilerplate/ui/components/empty";
+} from "@animus/ui/components/empty";
 import {
   Popover,
   PopoverContent,
@@ -28,10 +28,10 @@ import {
   PopoverHeader,
   PopoverTitle,
   PopoverTrigger,
-} from "@monorepo-boilerplate/ui/components/popover";
-import { Skeleton } from "@monorepo-boilerplate/ui/components/skeleton";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@monorepo-boilerplate/ui/components/tabs";
-import { useIsMobile } from "@monorepo-boilerplate/ui/hooks/use-mobile";
+} from "@animus/ui/components/popover";
+import { Skeleton } from "@animus/ui/components/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@animus/ui/components/tabs";
+import { useIsMobile } from "@animus/ui/hooks/use-mobile";
 
 import { badgeBaseClass } from "./badge-styles";
 

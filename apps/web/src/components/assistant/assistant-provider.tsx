@@ -17,10 +17,7 @@ import {
   type RemoteThreadListAdapter,
   type ThreadHistoryAdapter,
 } from "@assistant-ui/react";
-import {
-  AssistantModal,
-  type AssistantModelOption,
-} from "@monorepo-boilerplate/ui/components/assistant";
+import { AssistantModal, type AssistantModelOption } from "@animus/ui/components/assistant";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { UIMessage } from "@ai-sdk/react";

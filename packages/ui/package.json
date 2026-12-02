@@ -1,5 +1,5 @@
 {
-  "name": "@monorepo-boilerplate/ui",
+  "name": "@animus/ui",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -68,7 +68,7 @@
     "tw-shimmer": "^0.4.14"
   },
   "devDependencies": {
-    "@monorepo-boilerplate/config": "workspace:*",
+    "@animus/config": "workspace:*",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",

@@ -167,7 +167,7 @@ export const chromeMocks = {
     data: [
       {
         id: "default-org",
-        name: "monorepo-boilerplate",
+        name: "animus",
         slug: "default",
         logo: null,
         createdAt: new Date(Date.UTC(2026, 0, 1)),
@@ -179,7 +179,7 @@ export const chromeMocks = {
   activeOrganizationState: {
     data: {
       id: "default-org",
-      name: "monorepo-boilerplate",
+      name: "animus",
       slug: "default",
       logo: null,
       members: [{ id: "m-1", organizationId: "default-org", userId: "u-1", role: "owner" }],
@@ -227,7 +227,7 @@ export const chromeMocks = {
       data: [
         {
           id: "default-org",
-          name: "monorepo-boilerplate",
+          name: "animus",
           slug: "default",
           logo: null,
           createdAt: new Date(Date.UTC(2026, 0, 1)),
@@ -239,7 +239,7 @@ export const chromeMocks = {
     this.activeOrganizationState = {
       data: {
         id: "default-org",
-        name: "monorepo-boilerplate",
+        name: "animus",
         slug: "default",
         logo: null,
         members: [{ id: "m-1", organizationId: "default-org", userId: "u-1", role: "owner" }],

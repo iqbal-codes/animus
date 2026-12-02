@@ -2,21 +2,21 @@ import * as React from "react";
 import { cn } from "cn";
 import { XIcon } from "lucide-react";
 
-import { Input } from "@monorepo-boilerplate/ui/components/input";
+import { Input } from "@animus/ui/components/input";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
   InputGroupText,
-} from "@monorepo-boilerplate/ui/components/input-group";
-import { Slider } from "@monorepo-boilerplate/ui/components/slider";
+} from "@animus/ui/components/input-group";
+import { Slider } from "@animus/ui/components/slider";
 import {
   formatMoney,
   formatNumberInput,
   parseMoneyInput,
   parseNumberInput,
-} from "@monorepo-boilerplate/ui/lib/format";
+} from "@animus/ui/lib/format";
 
 import { buildDescribedBy, FieldFrame, useFieldFeedback, useFieldIds } from "../field-frame";
 import { useFieldContext } from "../form-context";
