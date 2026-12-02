@@ -33,6 +33,7 @@ guardrails:
 workspace:
   hooks:
     setup: "bun run setup"
+    teardown: 'docker compose --project-name "${ANIMUS_RUN_ID:?missing Run ID}" down --volumes'
     preview:
       command: "bun run dev:web"
       timeout_seconds: 60

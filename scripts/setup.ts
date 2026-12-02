@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // One-shot local bootstrap: dependencies, env files, Postgres, schema, seed.
@@ -7,12 +7,13 @@ import { join } from "node:path";
 // or `docker compose down` is safe.
 const ROOT = join(import.meta.dir, "..");
 
-type RunOptions = { allowFailure?: boolean };
+type RunOptions = { allowFailure?: boolean; env?: NodeJS.ProcessEnv };
 
-function run(label: string, cmd: string[], { allowFailure = false }: RunOptions = {}) {
+function run(label: string, cmd: string[], { allowFailure = false, env }: RunOptions = {}) {
   console.log(`\n[setup] ${label}`);
   const result = Bun.spawnSync(cmd, {
     cwd: ROOT,
+    env,
     stdio: ["inherit", "inherit", "inherit"],
   });
 
@@ -23,6 +24,39 @@ function run(label: string, cmd: string[], { allowFailure = false }: RunOptions 
   }
 
   return result.exitCode === 0;
+}
+
+function configureRunDatabase(
+  compose: string[],
+  env: NodeJS.ProcessEnv & { POSTGRES_PASSWORD: string; POSTGRES_DB: string },
+): string {
+  const result = Bun.spawnSync([...compose, "port", "postgres", "5432"], {
+    cwd: ROOT,
+    env,
+    stderr: "inherit",
+  });
+  const port = result.stdout
+    .toString()
+    .trim()
+    .match(/^127\.0\.0\.1:(\d+)$/)?.[1];
+  if (result.exitCode !== 0 || !port) {
+    throw new Error("Could not resolve the Run workspace's Postgres port.");
+  }
+
+  const password = encodeURIComponent(env.POSTGRES_PASSWORD);
+  const database = encodeURIComponent(env.POSTGRES_DB);
+  const databaseUrl = `postgresql://postgres:${password}@127.0.0.1:${port}/${database}`;
+  const envPath = join(ROOT, "apps/server/.env.local");
+  const previous = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
+  const otherValues = previous.replace(
+    /^[ \t]*(?:export[ \t]+)?DATABASE_URL[ \t]*=.*(?:\r?\n|$)/gm,
+    "",
+  );
+  const separator = otherValues && !otherValues.endsWith("\n") ? "\n" : "";
+  writeFileSync(envPath, `${otherValues}${separator}DATABASE_URL=${databaseUrl}\n`, {
+    mode: 0o600,
+  });
+  return databaseUrl;
 }
 
 // A fresh clone has no workspace links yet; `bun install` also runs env init and
@@ -55,15 +89,29 @@ if (!run("Checking the Docker daemon", ["docker", "info"], { allowFailure: true 
   process.exit(1);
 }
 
-// --wait blocks until the postgres healthcheck passes, so the schema push never
-// races a booting server.
-run("Starting Postgres", ["docker", "compose", "up", "-d", "--wait", "postgres"]);
+const runId = process.env.ANIMUS_RUN_ID;
+const compose = runId ? ["docker", "compose", "--project-name", runId] : ["docker", "compose"];
+const composeEnv = runId
+  ? {
+      ...process.env,
+      ANIMUS_POSTGRES_PORT_MAPPING: "127.0.0.1::5432",
+      POSTGRES_DB: process.env.POSTGRES_DB || "app",
+      POSTGRES_PASSWORD: process.env.POSTGRES_PASSWORD || "password",
+    }
+  : undefined;
+
+// --wait blocks until the Postgres health check passes, so the schema push
+// starts against a ready database.
+run("Starting Postgres", [...compose, "up", "-d", "--wait", "postgres"], { env: composeEnv });
+const databaseEnv = composeEnv
+  ? { ...process.env, DATABASE_URL: configureRunDatabase(compose, composeEnv) }
+  : undefined;
 
 // Migrations are still empty in this template, so push applies the schema
 // directly. It is a no-op once the database is in sync.
-run("Applying the database schema", ["bun", "run", "db:push"]);
+run("Applying the database schema", ["bun", "run", "db:push"], { env: databaseEnv });
 
-run("Seeding 53 deterministic customers", ["bun", "run", "db:seed"]);
+run("Seeding 53 deterministic customers", ["bun", "run", "db:seed"], { env: databaseEnv });
 
 console.log(`
 [setup] ready.
