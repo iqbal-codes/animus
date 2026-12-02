@@ -133,6 +133,48 @@ new acp.AgentSideConnection((conn) => {
         return { stopReason: "end_turn" };
       }
 
+      if (agentId === "orchestrator" && promptText.includes("SCENARIO:ORCHESTRATOR_EARLY_EXIT")) {
+        if (promptText.includes("without-denial")) return { stopReason: "end_turn" };
+
+        const recovering = promptText.includes("# Orchestration recovery");
+        if (recovering && promptText.includes("recover-by-delegating")) {
+          await callMcpTool(mcp, "delegate_agent", {
+            agent_id: "pm",
+            task: "Inspect the repository and refine the ticket.",
+          });
+          await callMcpTool(mcp, "finish_run", {
+            status: "completed",
+            summary: "Recovered through delegation.",
+          });
+          return { stopReason: "end_turn" };
+        }
+
+        if (promptText.includes("after-delegating")) {
+          await callMcpTool(mcp, "delegate_agent", {
+            agent_id: "pm",
+            task: "Refine the ticket before continuing.",
+          });
+        }
+        await callMcpTool(mcp, "select_playbook", { playbook_id: "feature" });
+        const permission = await conn.requestPermission({
+          sessionId: params.sessionId,
+          toolCall: {
+            toolCallId: "tc_orchestrator_discovery",
+            title: "Inspect the repository",
+            kind: "execute",
+            rawInput: { command: "git status --short" },
+          },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "reject", name: "Reject", kind: "reject_once" },
+          ],
+        });
+        if (permission.outcome.outcome !== "selected" || permission.outcome.optionId !== "reject") {
+          throw new Error("Expected the Orchestrator's shell request to be denied.");
+        }
+        return { stopReason: "end_turn" };
+      }
+
       // Scenario: test live mid-session max_tokens cutoff
       if (promptText.includes("SCENARIO:OVER_TOKEN_BUDGET")) {
         await emitUsage(50_000, 0.25);

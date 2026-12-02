@@ -71,6 +71,88 @@ async function waitFor<T>(
 }
 
 describe("Animus End-to-End Local Daemon + CLI Client + Fake ACP Harness", () => {
+  test("recovers once from an early Orchestrator denial and requires an explicit finish", async () => {
+    const base = mkdtempSync(join(tmpdir(), "animus-recovery-"));
+    const homeDir = join(base, "home");
+    const repoDir = join(base, "repo");
+    mkdirSync(homeDir, { recursive: true });
+
+    const fakeAgentScript = resolve(
+      import.meta.dir,
+      "../../../packages/core/tests/helpers/fake-acp-agent.ts",
+    );
+    writeFileSync(
+      join(homeDir, "runtimes.yaml"),
+      `runtimes:
+  fake:
+    displayName: Fake Test ACP Harness
+    version: "0.1.0"
+    command: "${process.execPath}"
+    args: ["${fakeAgentScript}"]
+`,
+    );
+    setupFixtureRepo(repoDir);
+
+    const daemon = await startAnimusDaemon({
+      homeDir,
+      disableNotifications: true,
+      startTriggers: false,
+    });
+
+    try {
+      const client = new DaemonClient(daemon.state.baseUrl, daemon.state.token);
+      const factory = await client.registerFactory(repoDir);
+
+      async function runScenario(scenario: string) {
+        const run = await client.startRun({
+          factory: factory.id,
+          prompt: `SCENARIO:ORCHESTRATOR_EARLY_EXIT ${scenario}`,
+          playbook: "feature",
+        });
+        return await waitFor(async () => {
+          const detail = await client.getRun(run.id);
+          return detail.run.status === "completed" || detail.run.status === "failed"
+            ? detail
+            : null;
+        });
+      }
+
+      const recovered = await runScenario("recover-by-delegating");
+      expect(recovered.timeline.some((event) => event.eventType === "playbook_selected")).toBe(
+        true,
+      );
+      expect(recovered.run.status).toBe("completed");
+      expect(recovered.run.summary).toBe("Recovered through delegation.");
+      expect(recovered.run.delegationCount).toBe(1);
+      expect(
+        recovered.sessions.filter((session) => session.agentId === "orchestrator"),
+      ).toHaveLength(2);
+      expect(recovered.timeline.filter((event) => event.eventType === "run_started")).toHaveLength(
+        1,
+      );
+
+      const blocked = await runScenario("deny-twice");
+      expect(blocked.run.status).toBe("failed");
+      expect(blocked.run.errorMessage).toContain("Shell execution denied");
+      expect(blocked.sessions).toHaveLength(2);
+
+      const unfinished = await runScenario("without-denial");
+      expect(unfinished.run.status).toBe("failed");
+      expect(unfinished.run.errorMessage).toContain("finish_run");
+      expect(unfinished.sessions).toHaveLength(1);
+
+      const delegated = await runScenario("after-delegating");
+      expect(delegated.run.status).toBe("failed");
+      expect(delegated.run.delegationCount).toBe(1);
+      expect(
+        delegated.sessions.filter((session) => session.agentId === "orchestrator"),
+      ).toHaveLength(1);
+    } finally {
+      await daemon.stop().catch(() => {});
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   test("runs full SDLC flow (PM -> QA -> Dev -> QA preview + binary evidence -> Review -> Fix loop -> Approval Gate -> Retro)", async () => {
     const base = mkdtempSync(join(tmpdir(), "animus-e2e-"));
     const homeDir = join(base, "home");

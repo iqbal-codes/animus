@@ -1295,13 +1295,13 @@ export class RunEngine {
       .filter(Boolean)
       .join("\n\n");
 
-    const result = await this.executeAgentSession({
+    const session = {
       factory,
       config,
       runId,
       worktreePath,
       agent: orchestrator,
-      role: "orchestrator",
+      role: "orchestrator" as const,
       taskPrompt,
       parentSessionId: null,
       resumeSession: false,
@@ -1319,29 +1319,78 @@ export class RunEngine {
           title: "Hard Runtime Guardrails",
           body: JSON.stringify(config.factory.guardrails, null, 2),
         },
+        {
+          title: "Orchestrator Responsibilities",
+          body: [
+            "If your permissions prevent repository inspection, delegate that inspection to an authorized specialist using `delegate_agent`.",
+            "Call `finish_run` with the Run's outcome and summary when the work is done.",
+          ].join("\n"),
+        },
       ],
-    });
+    };
 
-    const latestRun = this.getRun(runId);
+    let result = await this.executeAgentSession(session);
+    let latestRun = this.getRun(runId);
+    let blocker = result.completionBlocker ?? result.permissionDenialReason;
+    if (
+      !isResume &&
+      !control.finishOutcome &&
+      !control.abortController.signal.aborted &&
+      result.stopReason === "end_turn" &&
+      result.permissionDenialReason &&
+      !result.completionBlocker &&
+      latestRun?.status === "running" &&
+      latestRun.delegationCount === 0 &&
+      !latestRun.prUrl &&
+      this.deps.artifacts.listForRun(runId).length === 0
+    ) {
+      this.emitRunEvent(
+        runId,
+        "orchestrator_recovery_started",
+        { reason: result.permissionDenialReason },
+        result.sessionId,
+      );
+      const playbook = latestRun.selectedPlaybook;
+      result = await this.executeAgentSession({
+        ...session,
+        taskPrompt: [
+          taskPrompt,
+          "# Orchestration recovery",
+          "The previous turn ended after a permission denial. Continue this Run within the existing permissions.",
+          playbook ? `Continue with the selected Playbook: \`${playbook}\`.` : "",
+          "Delegate repository inspection to an authorized specialist. If you need an operator decision, escalate. Once you have an outcome, call `finish_run`.",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+      });
+      latestRun = this.getRun(runId);
+      blocker = result.completionBlocker ?? result.permissionDenialReason ?? blocker;
+    }
+
     if (latestRun?.status === "cancelled") return;
 
     const finish = control.finishOutcome;
-    const finalStatus = finish?.status ?? "completed";
+    if (!finish) {
+      throw new Error(
+        `Orchestrator stopped without an accepted finish_run (${result.stopReason}).${blocker ? ` ${blocker}` : ""}`,
+      );
+    }
+
     this.deps.animusDb.db
       .update(runsTable)
       .set({
-        status: finalStatus,
-        summary: finish?.summary ?? result.outputText,
-        prUrl: finish?.prUrl ?? latestRun?.prUrl ?? null,
+        status: finish.status,
+        summary: finish.summary,
+        prUrl: finish.prUrl ?? latestRun?.prUrl ?? null,
         finishedAt: new Date().toISOString(),
       })
       .where(eq(runsTable.id, runId))
       .run();
 
     this.emitRunEvent(runId, "run_finished", {
-      status: finalStatus,
-      summary: finish?.summary ?? result.outputText,
-      prUrl: finish?.prUrl ?? null,
+      status: finish.status,
+      summary: finish.summary,
+      prUrl: finish.prUrl ?? null,
     });
   }
 
@@ -1357,7 +1406,14 @@ export class RunEngine {
     resumeSession: boolean;
     control: ActiveRunControl;
     extraPreambleSections?: Array<{ title: string; body: string }>;
-  }): Promise<{ sessionId: string; outputText: string; createdArtifactIds: string[] }> {
+  }): Promise<{
+    sessionId: string;
+    outputText: string;
+    createdArtifactIds: string[];
+    stopReason: string;
+    permissionDenialReason?: string;
+    completionBlocker?: string;
+  }> {
     const { factory, config, runId, worktreePath, agent, role, control } = params;
 
     let resumedFromSessionId: string | null = null;
@@ -1434,6 +1490,8 @@ export class RunEngine {
     const fullPrompt = `${preamble}\n\n---\n\n${params.taskPrompt}`;
 
     const createdArtifactIds: string[] = [];
+    let permissionDenialReason: string | undefined;
+    let completionBlocker: string | undefined;
     const allowPreview =
       agent.permissions.allow_preview ??
       (agent.permission_profile === "qa_verify" || agent.permission_profile === "workspace_write");
@@ -1619,6 +1677,7 @@ export class RunEngine {
               if (args.status === "completed") {
                 const check = this.checkCompletionGuardrails(config, runId, worktreePath);
                 if (!check.ok) {
+                  completionBlocker = check.reason;
                   this.emitRunEvent(
                     runId,
                     "guardrail_blocked_finish",
@@ -1692,6 +1751,13 @@ export class RunEngine {
           });
         },
         onEvent: (ev) => {
+          if (
+            ev.type === "permission" &&
+            ev.data["decision"] === "deny" &&
+            typeof ev.data["reason"] === "string"
+          ) {
+            permissionDenialReason = ev.data["reason"];
+          }
           this.emitRunEvent(runId, ev.type, { agentId: agent.id, ...ev.data }, sessionId);
         },
         onUsageUpdate: (liveUsage) => {
@@ -1775,7 +1841,14 @@ export class RunEngine {
         sessionId,
       );
 
-      return { sessionId, outputText: acpRes.outputText, createdArtifactIds };
+      return {
+        sessionId,
+        outputText: acpRes.outputText,
+        createdArtifactIds,
+        stopReason: acpRes.stopReason,
+        permissionDenialReason,
+        completionBlocker,
+      };
     } catch (error) {
       this.deps.animusDb.db
         .update(agentSessionsTable)
