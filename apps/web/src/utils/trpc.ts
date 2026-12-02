@@ -2,21 +2,19 @@ import type { AppRouter } from "@animus/api/routers/index";
 import { QueryCache, QueryClient } from "@tanstack/react-query";
 import { createTRPCClient, httpBatchLink, httpLink, splitLink } from "@trpc/client";
 import { createTRPCOptionsProxy } from "@trpc/tanstack-react-query";
-import { toast } from "sonner";
 
+import { handleQueryCacheError, shouldRetryQuery } from "@/lib/query-error";
 import { serverUrl } from "@/lib/server-url";
 
 export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: shouldRetryQuery,
+    },
+  },
   queryCache: new QueryCache({
     onError: (error, query) => {
-      toast.error(error.message, {
-        action: {
-          label: "retry",
-          onClick: () => {
-            query.invalidate();
-          },
-        },
-      });
+      handleQueryCacheError(error, query);
     },
   }),
 });

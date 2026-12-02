@@ -26,11 +26,7 @@ import { SettingsDialog, type SettingsNavGroup } from "@animus/ui/components/set
 import { Switch } from "@animus/ui/components/switch";
 
 import { useTheme } from "@/components/theme-provider";
-import {
-  animusClient,
-  type AnimusOnboardingStatus,
-  type AnimusProbeResult,
-} from "@/lib/animus-client";
+import { animusClient, type AnimusOnboardingStatus } from "@/lib/animus-client";
 import {
   animusKeys,
   useDaemonHealth,
@@ -112,7 +108,7 @@ function AddLocalProviderForm({ onAdded }: { onAdded: () => Promise<void> }) {
     validators: { onSubmit: addLocalProviderSchema },
     onSubmit: async ({ value, formApi }) => {
       try {
-        await animusClient.addLocalProvider({
+        const { discoveryError } = await animusClient.addLocalProvider({
           id: value.id.trim(),
           command: value.command.trim(),
           args: value.args.trim() ? value.args.trim().split(/\s+/) : [],
@@ -120,6 +116,7 @@ function AddLocalProviderForm({ onAdded }: { onAdded: () => Promise<void> }) {
         formApi.reset();
         await onAdded();
         toast.success("Registered local ACP provider.");
+        if (discoveryError) toast.warning(`Capability sync failed: ${discoveryError}`);
       } catch (e) {
         toast.error(e instanceof Error ? e.message : "Failed to register local provider.");
       }
@@ -344,12 +341,11 @@ export function UserSettingsDialog({
   const { data: secrets } = useSecrets();
 
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [probeMap, setProbeMap] = useState<Record<string, AnimusProbeResult>>({});
   const [daemonLogs, setDaemonLogs] = useState<string | null>(null);
 
   async function refreshAll() {
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["animus", "providers"] }),
+      queryClient.invalidateQueries({ queryKey: animusKeys.providerLists }),
       queryClient.invalidateQueries({ queryKey: animusKeys.onboarding }),
       queryClient.invalidateQueries({ queryKey: animusKeys.secrets }),
     ]);
@@ -371,9 +367,10 @@ export function UserSettingsDialog({
   async function handleInstall(id: string) {
     setBusyId(`install:${id}`);
     try {
-      await animusClient.installProvider(id);
+      const { discoveryError } = await animusClient.installProvider(id);
       await refreshAll();
       toast.success(`Installed provider "${id}".`);
+      if (discoveryError) toast.warning(`Capability sync failed: ${discoveryError}`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Install failed.");
     } finally {
@@ -381,18 +378,18 @@ export function UserSettingsDialog({
     }
   }
 
-  async function handleProbe(id: string) {
-    setBusyId(`probe:${id}`);
+  async function handleSyncCapabilities(id: string) {
+    setBusyId(`capabilities:${id}`);
     try {
-      const res = await animusClient.probeProvider(id);
-      setProbeMap((prev) => ({ ...prev, [id]: res }));
+      const res = await animusClient.syncProviderCapabilities(id);
+      await refreshAll();
       if (res.authenticated) {
-        toast.success(`Probed "${id}": ${res.models.length} model(s) available.`);
+        toast.success(`Synced "${id}". ${res.models.length} models available.`);
       } else {
         toast.warning(`"${id}" requires login.`);
       }
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Probe failed.");
+      toast.error(e instanceof Error ? e.message : "Capability sync failed.");
     } finally {
       setBusyId(null);
     }
@@ -403,7 +400,8 @@ export function UserSettingsDialog({
     try {
       const res = await animusClient.loginProvider(id);
       toast.success(`Authenticated "${id}" via ${res.methodId}.`);
-      await handleProbe(id);
+      await refreshAll();
+      if (res.discoveryError) toast.warning(`Capability sync failed: ${res.discoveryError}`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Authentication failed.");
     } finally {
@@ -473,7 +471,7 @@ export function UserSettingsDialog({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={busyId === "sync"}
+                disabled={busyId !== null}
                 onClick={() => void handleSyncRegistry()}
               >
                 <RefreshCwIcon className={`size-3.5 ${busyId === "sync" ? "animate-spin" : ""}`} />
@@ -493,7 +491,7 @@ export function UserSettingsDialog({
 
           <div className="flex flex-col gap-2">
             {providers.map((prov) => {
-              const probe = probeMap[prov.id];
+              const probe = prov.discovery;
               return (
                 <div key={prov.id} className="flex flex-col gap-2 rounded-md border p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -528,19 +526,19 @@ export function UserSettingsDialog({
                             type="button"
                             size="xs"
                             variant="outline"
-                            disabled={busyId === `probe:${prov.id}`}
-                            onClick={() => void handleProbe(prov.id)}
+                            disabled={busyId !== null}
+                            onClick={() => void handleSyncCapabilities(prov.id)}
                           >
-                            {busyId === `probe:${prov.id}` ? "Probing…" : "Probe"}
+                            {busyId === `capabilities:${prov.id}` ? "Syncing…" : "Sync"}
                           </Button>
                           <Button
                             type="button"
                             size="xs"
                             variant="outline"
-                            disabled={busyId === `login:${prov.id}`}
+                            disabled={busyId !== null}
                             onClick={() => void handleLogin(prov.id)}
                           >
-                            Login
+                            {busyId === `login:${prov.id}` ? "Logging in…" : "Log in"}
                           </Button>
                           {prov.source === "local" || prov.source === "custom" ? (
                             <Button
@@ -548,7 +546,7 @@ export function UserSettingsDialog({
                               size="icon-xs"
                               variant="ghost"
                               aria-label={`Remove ${prov.id}`}
-                              disabled={busyId === `rm:${prov.id}`}
+                              disabled={busyId !== null}
                               onClick={() => void handleRemoveLocal(prov.id)}
                             >
                               <Trash2Icon className="size-3.5 text-destructive" />
@@ -559,7 +557,7 @@ export function UserSettingsDialog({
                         <Button
                           type="button"
                           size="xs"
-                          disabled={busyId === `install:${prov.id}`}
+                          disabled={busyId !== null}
                           onClick={() => void handleInstall(prov.id)}
                         >
                           {busyId === `install:${prov.id}` ? "Installing…" : "Install"}
@@ -591,6 +589,10 @@ export function UserSettingsDialog({
                         </div>
                       ) : null}
                     </div>
+                  ) : prov.installed ? (
+                    <p className="text-xs text-muted-foreground">
+                      Sync to discover models and thinking levels.
+                    </p>
                   ) : null}
                 </div>
               );

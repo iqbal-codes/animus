@@ -35,12 +35,8 @@ import {
 import { Label } from "@animus/ui/components/label";
 import { Spinner } from "@animus/ui/components/spinner";
 
-import {
-  animusClient,
-  type AnimusOnboardingStatus,
-  type AnimusProbeResult,
-} from "@/lib/animus-client";
-import { animusKeys, useOnboardingStatus } from "@/lib/animus-queries";
+import { animusClient, type AnimusOnboardingStatus } from "@/lib/animus-client";
+import { animusKeys, useDaemonHealth, useOnboardingStatus } from "@/lib/animus-queries";
 
 export const Route = createFileRoute("/setup")({
   component: SetupWizardPage,
@@ -132,7 +128,6 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
-  const [probedModels, setProbedModels] = useState<Record<string, AnimusProbeResult>>({});
 
   const d = status.userConfig.defaults;
   const firstInstalled = status.runtimes[0]?.id;
@@ -182,6 +177,13 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
     },
   });
 
+  async function refreshProviders() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: animusKeys.providerLists }),
+      queryClient.invalidateQueries({ queryKey: animusKeys.onboarding }),
+    ]);
+  }
+
   async function handleRegisterLocal(
     id: string,
     command: string,
@@ -190,9 +192,15 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
   ) {
     setBusyProvider(id);
     try {
-      await animusClient.addLocalProvider({ id, command, args, displayName });
-      await queryClient.invalidateQueries({ queryKey: animusKeys.onboarding });
-      toast.success(`Registered local Provider "${id}".`);
+      const { discoveryError } = await animusClient.addLocalProvider({
+        id,
+        command,
+        args,
+        displayName,
+      });
+      await refreshProviders();
+      toast.success(`Registered local provider "${id}".`);
+      if (discoveryError) toast.warning(`Capability sync failed: ${discoveryError}`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to register provider.");
     } finally {
@@ -203,9 +211,10 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
   async function handleInstallProvider(id: string) {
     setBusyProvider(id);
     try {
-      await animusClient.installProvider(id);
-      await queryClient.invalidateQueries({ queryKey: animusKeys.onboarding });
-      toast.success(`Installed Provider "${id}".`);
+      const { discoveryError } = await animusClient.installProvider(id);
+      await refreshProviders();
+      toast.success(`Installed provider "${id}".`);
+      if (discoveryError) toast.warning(`Capability sync failed: ${discoveryError}`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : `Failed to install ${id}.`);
     } finally {
@@ -213,24 +222,47 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
     }
   }
 
-  async function handleProbeProvider(id: string) {
-    setBusyProvider(`probe:${id}`);
+  async function handleLoginProvider(id: string) {
+    setBusyProvider(`login:${id}`);
     try {
-      const probe = await animusClient.probeProvider(id);
-      setProbedModels((prev) => ({ ...prev, [id]: probe }));
-      if (probe.authenticated) {
-        toast.success(`Probed "${id}": ${probe.models.length} model(s) discovered.`);
-      } else {
-        toast.warning(`"${id}" needs login: ${probe.authError ?? "Not authenticated"}`);
-      }
+      const { discoveryError } = await animusClient.loginProvider(id);
+      await refreshProviders();
+      toast.success(`Authenticated "${id}".`);
+      if (discoveryError) toast.warning(`Capability sync failed: ${discoveryError}`);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : `Probe failed for ${id}.`);
+      toast.error(error instanceof Error ? error.message : `Login failed for "${id}".`);
     } finally {
       setBusyProvider(null);
     }
   }
 
-  const installedIds = new Set(status.runtimes.map((r) => r.id));
+  const installedProviders = new Map(status.runtimes.map((provider) => [provider.id, provider]));
+
+  function installedProviderActions(id: string) {
+    return installedProviders.get(id)?.discovery?.authenticated === false ? (
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        disabled={busyProvider !== null}
+        onClick={() => void handleLoginProvider(id)}
+      >
+        {busyProvider === `login:${id}` ? "Logging in…" : "Log in"}
+      </Button>
+    ) : (
+      <Badge variant="secondary">Installed</Badge>
+    );
+  }
+
+  function modelHint(harnessId: string) {
+    const models = installedProviders.get(harnessId)?.discovery?.models;
+    return models?.length
+      ? `Available models include ${models
+          .slice(0, 3)
+          .map((m) => m.id)
+          .join(", ")}.`
+      : undefined;
+  }
 
   return (
     <Card>
@@ -300,7 +332,7 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
                 <div className="flex flex-col gap-2">
                   <Label>Detected on This Machine</Label>
                   {status.host.localAcpCandidates.map((cand) => {
-                    const isAdded = installedIds.has(cand.id);
+                    const isAdded = installedProviders.has(cand.id);
                     return (
                       <div
                         key={cand.id}
@@ -317,23 +349,12 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
                         </div>
                         <div className="flex items-center gap-2">
                           {isAdded ? (
-                            <>
-                              <Badge variant="secondary">Installed</Badge>
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                disabled={busyProvider === `probe:${cand.id}`}
-                                onClick={() => void handleProbeProvider(cand.id)}
-                              >
-                                {busyProvider === `probe:${cand.id}` ? "Probing…" : "Probe Models"}
-                              </Button>
-                            </>
+                            installedProviderActions(cand.id)
                           ) : (
                             <Button
                               type="button"
                               size="xs"
-                              disabled={busyProvider === cand.id}
+                              disabled={busyProvider !== null}
                               onClick={() =>
                                 void handleRegisterLocal(
                                   cand.id,
@@ -362,7 +383,7 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
                     { id: "codex-acp", label: "Codex ACP" },
                     { id: "opencode", label: "OpenCode ACP" },
                   ].map((prov) => {
-                    const isAdded = installedIds.has(prov.id);
+                    const isAdded = installedProviders.has(prov.id);
                     return (
                       <div
                         key={prov.id}
@@ -373,13 +394,13 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
                           <span className="font-medium">{prov.label}</span>
                         </div>
                         {isAdded ? (
-                          <Badge variant="secondary">Installed</Badge>
+                          installedProviderActions(prov.id)
                         ) : (
                           <Button
                             type="button"
                             size="xs"
                             variant="outline"
-                            disabled={busyProvider === prov.id}
+                            disabled={busyProvider !== null}
                             onClick={() => void handleInstallProvider(prov.id)}
                           >
                             {busyProvider === prov.id ? "Installing…" : "Install"}
@@ -428,15 +449,7 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
                           label="Model"
                           required
                           placeholder="gemini-4-neon"
-                          description={
-                            probedModels[form.state.values.orchestratorHarness]?.models.length
-                              ? `Probed: ${probedModels[
-                                  form.state.values.orchestratorHarness
-                                ]!.models.slice(0, 3)
-                                  .map((m) => m.id)
-                                  .join(", ")}`
-                              : undefined
-                          }
+                          description={modelHint(form.state.values.orchestratorHarness)}
                         />
                       )}
                     </form.AppField>
@@ -458,7 +471,12 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
                     </form.AppField>
                     <form.AppField name="workerModel">
                       {(field) => (
-                        <field.TextField label="Model" required placeholder="gemini-4-hydrogen" />
+                        <field.TextField
+                          label="Model"
+                          required
+                          placeholder="gemini-4-hydrogen"
+                          description={modelHint(form.state.values.workerHarness)}
+                        />
                       )}
                     </form.AppField>
                   </CardContent>
@@ -509,6 +527,7 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
 
 function SetupWizardPage() {
   const navigate = useNavigate();
+  const { refetch: reconnectDaemon } = useDaemonHealth();
   const { data: status, isPending, isError, refetch } = useOnboardingStatus();
 
   if (isPending) {
@@ -533,7 +552,12 @@ function SetupWizardPage() {
           </AlertDescription>
         </Alert>
         <div className="flex gap-2">
-          <Button onClick={() => void refetch()}>
+          <Button
+            onClick={() => {
+              void reconnectDaemon();
+              void refetch();
+            }}
+          >
             <RefreshCwIcon className="size-4" />
             Retry Connection
           </Button>

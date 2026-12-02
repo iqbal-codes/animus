@@ -174,6 +174,7 @@ export interface AnimusProviderInfo {
   executablePath: string | null;
   args: string[];
   source: "local" | "antigravity-cli" | "acp-registry" | "builtin" | "custom";
+  discovery?: AnimusProbeResult;
 }
 
 export interface AnimusProbeResult {
@@ -194,6 +195,25 @@ export interface AnimusProbeResult {
   authenticated: boolean;
   authError?: string;
   models: Array<{ id: string; name: string }>;
+  configOptions: AnimusProviderConfigOption[];
+  modelConfigOptions?: Record<string, AnimusProviderConfigOption[]>;
+}
+
+interface AnimusProviderConfigOption {
+  id: string;
+  name: string;
+  category?: string;
+  currentValue?: string;
+  values: string[];
+  options?: Array<{ value: string; name: string; description?: string }>;
+}
+
+export function getProviderConfigOptions(discovery: AnimusProbeResult | undefined, model: string) {
+  const id = model.trim();
+  const modelOptions = discovery?.modelConfigOptions;
+  return id && id !== "default" && modelOptions && Object.hasOwn(modelOptions, id)
+    ? modelOptions[id]
+    : discovery?.configOptions;
 }
 
 export interface AnimusUserConfig {
@@ -278,6 +298,20 @@ export interface RepositoryInspection {
   suggestedNeverAutoMergePaths: string[];
 }
 
+export interface AnimusAgentToolPolicies {
+  read?: boolean;
+  write?: boolean;
+  execute?: boolean;
+  fetch?: boolean;
+  mcp?: boolean;
+}
+
+export interface AnimusSkillItem {
+  name: string;
+  description: string;
+  source: "builtin" | "self-improvement" | "machine";
+}
+
 export interface AnimusAgentConfig {
   id: string;
   name: string;
@@ -294,6 +328,7 @@ export interface AnimusAgentConfig {
     deny_commands: string[];
     ask_commands: string[];
     allow_preview?: boolean;
+    tools?: AnimusAgentToolPolicies;
   };
   skills: string[];
   mcps: Array<string | { name: string; config: Record<string, unknown> }>;
@@ -376,6 +411,7 @@ export interface AnimusFactoryConfigPayload {
     warnings: string[];
   };
   availableSkills: string[];
+  availableSkillItems?: AnimusSkillItem[];
   contextDocsDetected: string[];
   gitRemoteSlug: string | null;
   githubAuthenticated: boolean;
@@ -428,10 +464,22 @@ export interface AnimusProposal {
   resolvedAt: string | null;
 }
 
+export type AnimusThinkingLevel = "off" | "low" | "medium" | "high" | "max";
+
+export interface ControlChatAttachment {
+  name: string;
+  mimeType: string;
+  type: "image" | "text";
+  data: string;
+}
+
 export interface ControlChatThread {
   id: string;
   title: string;
   factoryId: string | null;
+  harnessId?: string | null;
+  model?: string | null;
+  thinkingLevel?: AnimusThinkingLevel | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -457,15 +505,41 @@ export class AnimusApiError extends Error {
   }
 }
 
+const DAEMON_OFFLINE_ERROR_CODES = new Set(["DAEMON_OFFLINE", "DAEMON_UNREACHABLE"]);
+
+export function isDaemonOfflineError(error: unknown): boolean {
+  if (!(error instanceof AnimusApiError)) {
+    return false;
+  }
+  if (error.code && DAEMON_OFFLINE_ERROR_CODES.has(error.code)) {
+    return true;
+  }
+  return error.status === 502 || error.status === 503 || error.status === 504;
+}
+
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const base = getDaemonApiBase();
-  const res = await fetch(`${base}${path}`, {
-    ...init,
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${base}${path}`, {
+      ...init,
+      headers: {
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
+    throw new AnimusApiError(
+      error instanceof Error && error.message
+        ? `Failed to reach Animus daemon: ${error.message}`
+        : "Failed to reach Animus daemon.",
+      503,
+      "DAEMON_UNREACHABLE",
+    );
+  }
   const text = await res.text();
   let parsed: Record<string, unknown> = {};
   if (text) {
@@ -663,16 +737,19 @@ export const animusClient = {
   syncProviders: () =>
     apiRequest<{ version: string; count: number }>("/runtimes/sync", { method: "POST" }),
   installProvider: (id: string) =>
-    apiRequest<{ runtime: AnimusProviderInfo }>(`/runtimes/${encodeURIComponent(id)}/install`, {
-      method: "POST",
-    }),
+    apiRequest<{ runtime: AnimusProviderInfo; discoveryError?: string }>(
+      `/runtimes/${encodeURIComponent(id)}/install`,
+      {
+        method: "POST",
+      },
+    ),
   addLocalProvider: (body: {
     id: string;
     command: string;
     args?: string[];
     displayName?: string;
   }) =>
-    apiRequest<{ runtime: AnimusProviderInfo }>("/runtimes/local", {
+    apiRequest<{ runtime: AnimusProviderInfo; discoveryError?: string }>("/runtimes/local", {
       method: "POST",
       body: JSON.stringify(body),
     }),
@@ -680,18 +757,23 @@ export const animusClient = {
     apiRequest<{ removed: boolean }>(`/runtimes/local/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
-  probeProvider: async (id: string) =>
+  syncProviderCapabilities: async (id: string) =>
     (
-      await apiRequest<{ probe: AnimusProbeResult }>(`/runtimes/${encodeURIComponent(id)}/probe`, {
-        method: "POST",
-        body: JSON.stringify({}),
-      })
-    ).probe,
+      await apiRequest<{ discovery: AnimusProbeResult }>(
+        `/runtimes/${encodeURIComponent(id)}/sync-capabilities`,
+        {
+          method: "POST",
+        },
+      )
+    ).discovery,
   loginProvider: (id: string, methodId?: string) =>
-    apiRequest<{ ok: boolean; methodId: string }>(`/runtimes/${encodeURIComponent(id)}/login`, {
-      method: "POST",
-      body: JSON.stringify({ methodId }),
-    }),
+    apiRequest<{ ok: boolean; methodId: string; discoveryError?: string }>(
+      `/runtimes/${encodeURIComponent(id)}/login`,
+      {
+        method: "POST",
+        body: JSON.stringify({ methodId }),
+      },
+    ),
 
   // Secrets & Daemon
   listSecrets: () => apiRequest<{ keys: string[]; githubCliTokenAvailable: boolean }>("/secrets"),
@@ -724,7 +806,13 @@ export const animusClient = {
 
   // Control Chat
   listChats: async () => (await apiRequest<{ chats: ControlChatThread[] }>("/chats")).chats,
-  createChat: async (body?: { title?: string; factoryId?: string | null }) =>
+  createChat: async (body?: {
+    title?: string;
+    factoryId?: string | null;
+    harnessId?: string | null;
+    model?: string | null;
+    thinkingLevel?: AnimusThinkingLevel | null;
+  }) =>
     (
       await apiRequest<{ chat: ControlChatThread }>("/chats", {
         method: "POST",
@@ -742,7 +830,14 @@ export const animusClient = {
 
   async streamControlChatMessage(
     chatId: string,
-    body: { text: string; factoryId?: string | null },
+    body: {
+      text: string;
+      factoryId?: string | null;
+      harnessId?: string | null;
+      model?: string | null;
+      thinkingLevel?: AnimusThinkingLevel | null;
+      attachments?: ControlChatAttachment[];
+    },
     onEvent: (eventType: string, payload: Record<string, unknown>) => void,
     signal?: AbortSignal,
   ): Promise<void> {

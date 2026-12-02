@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { animusClient, type AnimusTimelineItem } from "./animus-client";
+import { animusDaemonSocket } from "./animus-ws";
 
 export const animusKeys = {
   health: ["animus", "health"] as const,
@@ -11,6 +12,7 @@ export const animusKeys = {
   runs: (factory?: string, status?: string) =>
     ["animus", "runs", factory ?? "all", status ?? "all"] as const,
   run: (runId: string) => ["animus", "run", runId] as const,
+  providerLists: ["animus", "providers"] as const,
   providers: (all = false) => ["animus", "providers", all ? "all" : "installed"] as const,
   learnings: (factoryId: string) => ["animus", "learnings", factoryId] as const,
   proposals: (factoryId?: string) => ["animus", "proposals", factoryId ?? "all"] as const,
@@ -21,12 +23,29 @@ export const animusKeys = {
 };
 
 export function useDaemonHealth() {
-  return useQuery({
-    queryKey: animusKeys.health,
-    queryFn: () => animusClient.health(),
-    refetchInterval: 10_000,
-    retry: false,
-  });
+  const queryClient = useQueryClient();
+  animusDaemonSocket.attachQueryClient(queryClient);
+
+  const snapshot = useSyncExternalStore(
+    animusDaemonSocket.subscribe,
+    animusDaemonSocket.getSnapshot,
+    animusDaemonSocket.getSnapshot,
+  );
+
+  const refetch = useCallback(async () => {
+    animusDaemonSocket.reconnectNow();
+    return { data: animusDaemonSocket.getSnapshot().health ?? undefined };
+  }, []);
+
+  return {
+    data: snapshot.health ?? undefined,
+    status: snapshot.status,
+    isPending: snapshot.status === "connecting",
+    isError: snapshot.status === "disconnected",
+    isSuccess: snapshot.status === "connected",
+    reconnectAttempt: snapshot.reconnectAttempt,
+    refetch,
+  };
 }
 
 export function useOnboardingStatus() {
@@ -41,7 +60,6 @@ export function useFactories() {
   return useQuery({
     queryKey: animusKeys.factories,
     queryFn: () => animusClient.listFactories(),
-    refetchInterval: 15_000,
     retry: false,
   });
 }
@@ -51,7 +69,7 @@ export function useFactoryConfig(factoryId: string) {
     queryKey: animusKeys.factoryConfig(factoryId),
     queryFn: () => animusClient.getFactoryConfig(factoryId),
     enabled: Boolean(factoryId),
-    refetchInterval: 10_000,
+    retry: false,
   });
 }
 
@@ -59,7 +77,6 @@ export function useInbox(factory?: string) {
   return useQuery({
     queryKey: animusKeys.inbox(factory),
     queryFn: () => animusClient.listInbox(factory),
-    refetchInterval: 5_000,
     retry: false,
   });
 }
@@ -68,7 +85,6 @@ export function useRuns(filter?: { factory?: string; status?: string }) {
   return useQuery({
     queryKey: animusKeys.runs(filter?.factory, filter?.status),
     queryFn: () => animusClient.listRuns(filter),
-    refetchInterval: 5_000,
     retry: false,
   });
 }
@@ -78,13 +94,7 @@ export function useRunInspection(runId: string) {
     queryKey: animusKeys.run(runId),
     queryFn: () => animusClient.getRun(runId, true),
     enabled: Boolean(runId),
-    refetchInterval: (query) => {
-      const status = query.state.data?.run.status;
-      if (status && ["completed", "failed", "cancelled"].includes(status)) {
-        return false;
-      }
-      return 3_000;
-    },
+    retry: false,
   });
 }
 
@@ -110,6 +120,7 @@ export function useLearnings(factoryId: string) {
     queryKey: animusKeys.learnings(factoryId),
     queryFn: () => animusClient.listLearnings(factoryId, true),
     enabled: Boolean(factoryId),
+    retry: false,
   });
 }
 
@@ -117,7 +128,6 @@ export function useProposals(factoryId?: string) {
   return useQuery({
     queryKey: animusKeys.proposals(factoryId),
     queryFn: () => animusClient.listProposals(factoryId),
-    refetchInterval: 10_000,
     retry: false,
   });
 }
@@ -143,11 +153,13 @@ export function useControlChat(chatId: string | null) {
     queryKey: animusKeys.chat(chatId ?? ""),
     queryFn: () => animusClient.getChat(chatId!),
     enabled: Boolean(chatId),
+    retry: false,
   });
 }
 
 export function useRunLiveStream(runId: string, isActive: boolean) {
   const queryClient = useQueryClient();
+  animusDaemonSocket.attachQueryClient(queryClient);
   const [liveEvents, setLiveEvents] = useState<AnimusTimelineItem[]>([]);
 
   useEffect(() => {
@@ -156,59 +168,16 @@ export function useRunLiveStream(runId: string, isActive: boolean) {
 
   useEffect(() => {
     if (!runId || !isActive) return;
-    const controller = new AbortController();
 
-    void animusClient
-      .streamRunEvents(
-        runId,
-        (eventType, payload, id) => {
-          setLiveEvents((prev) => {
-            if (id !== undefined && prev.some((e) => e.id === id)) return prev;
-            return [
-              ...prev,
-              {
-                id: id ?? Date.now() + prev.length,
-                timestamp: new Date().toISOString(),
-                sessionId: typeof payload["sessionId"] === "string" ? payload["sessionId"] : null,
-                eventType,
-                payload,
-              },
-            ];
-          });
-
-          if (
-            [
-              "session_started",
-              "session_completed",
-              "delegation_started",
-              "artifact_published",
-              "approval_requested",
-              "escalation_requested",
-              "approval_resolved",
-              "escalation_replied",
-              "playbook_selected",
-              "pr_merged",
-              "guardrail_blocked_merge",
-              "run_finished",
-              "run_failed",
-              "run_cancelled",
-            ].includes(eventType)
-          ) {
-            void queryClient.invalidateQueries({ queryKey: animusKeys.run(runId) });
-            void queryClient.invalidateQueries({ queryKey: ["animus", "inbox"] });
-            void queryClient.invalidateQueries({ queryKey: ["animus", "runs"] });
-          }
-        },
-        { signal: controller.signal },
-      )
-      .catch(() => {
-        // Ignore expected aborts on unmount/navigation
+    return animusDaemonSocket.subscribeRun(runId, (event) => {
+      setLiveEvents((prev) => {
+        if (prev.some((existing) => existing.id === event.id)) {
+          return prev;
+        }
+        return [...prev, event];
       });
-
-    return () => {
-      controller.abort();
-    };
-  }, [runId, isActive, queryClient]);
+    });
+  }, [runId, isActive]);
 
   return liveEvents;
 }
