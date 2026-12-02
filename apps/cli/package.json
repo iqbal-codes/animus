@@ -1,0 +1,29 @@
+{
+  "name": "@animus/cli",
+  "bin": {
+    "animus": "./src/index.ts"
+  },
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "build": "bun build ./src/index.ts --outdir ./dist --target bun",
+    "check-types": "tsc --noEmit",
+    "compile": "bun build --compile --minify ./src/index.ts --outfile ./dist/animus",
+    "dev": "bun run src/index.ts",
+    "test": "bun test ./tests"
+  },
+  "dependencies": {
+    "@animus/core": "workspace:*",
+    "@clack/prompts": "catalog:",
+    "@modelcontextprotocol/sdk": "catalog:",
+    "commander": "catalog:",
+    "hono": "catalog:",
+    "yaml": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@animus/config": "workspace:*",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:"
+  }
+}
