@@ -1,4 +1,14 @@
 export {
+  AssistantActivityGroup,
+  AssistantActivityThoughtRow,
+  AssistantActivityToolRow,
+  formatActivityClockTime,
+  formatActivityDuration,
+  type ActivityMessageMetadata,
+  type ActivityToolMeta,
+  type AssistantActivityGroupPart,
+} from "./activity-timeline";
+export {
   AssistantModal,
   type AssistantModalProps,
   type AssistantModelOption,
