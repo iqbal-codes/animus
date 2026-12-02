@@ -23,10 +23,13 @@ import {
 } from "@animus/ui/components/card";
 import { Form, useAppForm } from "@animus/ui/components/form";
 import { KpiCard } from "@animus/ui/components/kpi-card";
-import { PageHeader } from "@animus/ui/components/page-header";
 import { Spinner } from "@animus/ui/components/spinner";
 import { StatusBadge } from "@animus/ui/components/status-badge";
 
+import {
+  FactoryTopbarActions,
+  useFactoryTopbarTitle,
+} from "@/components/factory-shell/factory-topbar-context";
 import { animusClient } from "@/lib/animus-client";
 import { useFactoryConfig, useRuns } from "@/lib/animus-queries";
 
@@ -44,6 +47,8 @@ function FactoryDashboardPage() {
   const queryClient = useQueryClient();
   const { data: payload, isPending, isError } = useFactoryConfig(factoryId);
   const { data: runs = [] } = useRuns({ factory: factoryId });
+
+  useFactoryTopbarTitle(payload?.factory.name ?? "Factory");
 
   const quickLaunchForm = useAppForm({
     defaultValues: { prompt: "" },
@@ -86,49 +91,46 @@ function FactoryDashboardPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader
-        title={factory.name}
-        description={
-          <span className="flex flex-wrap items-center gap-2 font-mono text-xs">
-            <span>{factory.repoPath}</span>
-            <span>·</span>
-            <span className="inline-flex items-center gap-1">
-              <GitBranchIcon className="size-3" />
-              {config.factory.default_branch}
-            </span>
-            {gitRemoteSlug ? (
-              <>
-                <span>·</span>
-                <span>{gitRemoteSlug}</span>
-              </>
-            ) : null}
-            <Badge variant="outline" className="text-[10px]">
-              merge: {mergeMode}
-            </Badge>
-          </span>
-        }
-        actions={
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              render={<Link to="/factories/$factoryId/agents" params={{ factoryId }} />}
-            >
-              <BotIcon className="size-3.5" />
-              Agents ({Object.keys(config.agents).length})
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              render={<Link to="/factories/$factoryId/self-improvement" params={{ factoryId }} />}
-            >
-              <SparklesIcon className="size-3.5" />
-              Self-Improvement
-              {kpis.pendingProposalsCount > 0 ? ` (${kpis.pendingProposalsCount})` : ""}
-            </Button>
-          </div>
-        }
-      />
+      <FactoryTopbarActions>
+        <Button
+          variant="outline"
+          size="sm"
+          className="max-sm:px-2"
+          render={<Link to="/factories/$factoryId/agents" params={{ factoryId }} />}
+        >
+          <BotIcon className="size-3.5 max-sm:hidden" />
+          Agents ({Object.keys(config.agents).length})
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className="max-sm:px-2"
+          render={<Link to="/factories/$factoryId/self-improvement" params={{ factoryId }} />}
+        >
+          <SparklesIcon className="size-3.5 max-sm:hidden" />
+          Self-Improvement
+          {kpis.pendingProposalsCount > 0 ? ` (${kpis.pendingProposalsCount})` : ""}
+        </Button>
+      </FactoryTopbarActions>
+
+      {/* Compact Factory Metadata Strip */}
+      <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground">
+        <span className="truncate">{factory.repoPath}</span>
+        <span aria-hidden>·</span>
+        <span className="inline-flex items-center gap-1">
+          <GitBranchIcon className="size-3" />
+          {config.factory.default_branch}
+        </span>
+        {gitRemoteSlug ? (
+          <>
+            <span aria-hidden>·</span>
+            <span>{gitRemoteSlug}</span>
+          </>
+        ) : null}
+        <Badge variant="outline" className="text-[10px]">
+          merge: {mergeMode}
+        </Badge>
+      </div>
 
       {/* 4 KPI Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

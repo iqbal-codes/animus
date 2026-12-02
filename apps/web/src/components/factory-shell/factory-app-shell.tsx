@@ -13,6 +13,7 @@ import { AddFactoryWizardDialog } from "./add-factory-wizard-dialog";
 import { FactoryCommandCenter } from "./factory-command-center";
 import { FactorySidebar } from "./factory-sidebar";
 import { FactoryTopbar } from "./factory-topbar";
+import { FactoryTopbarProvider } from "./factory-topbar-context";
 import { UserSettingsDialog } from "./user-settings-dialog";
 
 export function FactoryAppShell({ children }: { children: ReactNode }) {
@@ -34,70 +35,72 @@ export function FactoryAppShell({ children }: { children: ReactNode }) {
   const isFullBleedRoute = pathname === "/chat" || pathname.startsWith("/chat/");
 
   return (
-    <SidebarProvider className="h-svh min-h-0 overflow-hidden">
-      <FactorySidebar
-        currentPath={pathname}
-        onOpenCommandCenter={openCommandCenter}
-        onOpenAddFactory={() => setAddFactoryOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-      />
-      <SidebarInset className="min-w-0 overflow-hidden">
-        {daemonOffline ? (
-          <SystemBanner
-            tone="danger"
-            message="Animus daemon is offline. Start it locally with `animus daemon start`."
-            action={
-              <Button size="xs" variant="outline" onClick={() => void retryDaemon()}>
-                Retry
-              </Button>
+    <FactoryTopbarProvider>
+      <SidebarProvider className="h-svh min-h-0 overflow-hidden">
+        <FactorySidebar
+          currentPath={pathname}
+          onOpenCommandCenter={openCommandCenter}
+          onOpenAddFactory={() => setAddFactoryOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+        <SidebarInset className="min-w-0 overflow-hidden">
+          {daemonOffline ? (
+            <SystemBanner
+              tone="danger"
+              message="Animus daemon is offline. Start it locally with `animus daemon start`."
+              action={
+                <Button size="xs" variant="outline" onClick={() => void retryDaemon()}>
+                  Retry
+                </Button>
+              }
+            />
+          ) : firstInterrupted ? (
+            <SystemBanner
+              tone="warning"
+              message={`Run ${firstInterrupted.id} was interrupted when the daemon restarted.`}
+              action={
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={async () => {
+                    try {
+                      await animusClient.resumeRun(firstInterrupted.id);
+                      toast.success(`Resumed ${firstInterrupted.id}.`);
+                      void refetchInterrupted();
+                    } catch (e) {
+                      toast.error(e instanceof Error ? e.message : "Failed to resume.");
+                    }
+                  }}
+                >
+                  Resume Run
+                </Button>
+              }
+            />
+          ) : null}
+
+          <FactoryTopbar />
+
+          <div
+            data-slot="app-content"
+            className={
+              isFullBleedRoute
+                ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+                : "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-3 pt-3 pb-16 md:gap-6 md:p-6"
             }
-          />
-        ) : firstInterrupted ? (
-          <SystemBanner
-            tone="warning"
-            message={`Run ${firstInterrupted.id} was interrupted when the daemon restarted.`}
-            action={
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={async () => {
-                  try {
-                    await animusClient.resumeRun(firstInterrupted.id);
-                    toast.success(`Resumed ${firstInterrupted.id}.`);
-                    void refetchInterrupted();
-                  } catch (e) {
-                    toast.error(e instanceof Error ? e.message : "Failed to resume.");
-                  }
-                }}
-              >
-                Resume Run
-              </Button>
-            }
-          />
-        ) : null}
+          >
+            {children}
+          </div>
+        </SidebarInset>
 
-        <FactoryTopbar onOpenCommandCenter={openCommandCenter} />
-
-        <div
-          data-slot="app-content"
-          className={
-            isFullBleedRoute
-              ? "flex min-h-0 flex-1 flex-col overflow-hidden"
-              : "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-3 pt-3 pb-16 md:gap-6 md:p-6"
-          }
-        >
-          {children}
-        </div>
-      </SidebarInset>
-
-      <FactoryCommandCenter
-        open={commandOpen}
-        onOpenChange={setCommandOpen}
-        onOpenAddFactory={() => setAddFactoryOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-      />
-      <AddFactoryWizardDialog open={addFactoryOpen} onOpenChange={setAddFactoryOpen} />
-      <UserSettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
-    </SidebarProvider>
+        <FactoryCommandCenter
+          open={commandOpen}
+          onOpenChange={setCommandOpen}
+          onOpenAddFactory={() => setAddFactoryOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+        <AddFactoryWizardDialog open={addFactoryOpen} onOpenChange={setAddFactoryOpen} />
+        <UserSettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      </SidebarProvider>
+    </FactoryTopbarProvider>
   );
 }

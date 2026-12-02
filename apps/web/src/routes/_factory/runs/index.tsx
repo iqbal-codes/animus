@@ -44,7 +44,6 @@ import {
 import { Form, useAppForm } from "@animus/ui/components/form";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@animus/ui/components/input-group";
 import { Item, ItemActions, ItemContent } from "@animus/ui/components/item";
-import { PageHeader } from "@animus/ui/components/page-header";
 import {
   Select,
   SelectContent,
@@ -56,6 +55,10 @@ import {
 import { Skeleton } from "@animus/ui/components/skeleton";
 import { StatusBadge, type StatusBadgeTone } from "@animus/ui/components/status-badge";
 
+import {
+  FactoryTopbarActions,
+  useFactoryTopbarTitle,
+} from "@/components/factory-shell/factory-topbar-context";
 import { animusClient, type AnimusFactory, type AnimusRun } from "@/lib/animus-client";
 import { useFactories, useRuns } from "@/lib/animus-queries";
 
@@ -214,6 +217,7 @@ function NewRunDialogForm({
 }
 
 function RunsListPage() {
+  useFactoryTopbarTitle("Runs");
   const navigate = useNavigate();
   const { data: factories = [] } = useFactories();
   const [{ factory, status, q: search }, setFilters] = useQueryStates(runsFilters);
@@ -251,18 +255,20 @@ function RunsListPage() {
 
   return (
     <div className="@container mx-auto flex w-full max-w-6xl flex-col gap-5">
-      <PageHeader
-        title="Runs"
-        description="Track work across your Factories and see which Runs need your attention."
-        keepDescriptionOnMobile
-        stackActionsOnMobile
-        actions={
-          <Button disabled={factories.length === 0} onClick={() => setNewRunOpen(true)}>
-            <PlusIcon data-icon="inline-start" aria-hidden="true" />
-            New Run
-          </Button>
-        }
-      />
+      <FactoryTopbarActions>
+        <Button variant="outline" size="sm" className="max-sm:px-2" render={<Link to="/chat" />}>
+          Control Chat
+        </Button>
+        <Button
+          size="sm"
+          className="max-sm:px-2"
+          disabled={factories.length === 0}
+          onClick={() => setNewRunOpen(true)}
+        >
+          <PlusIcon data-icon="inline-start" aria-hidden="true" />
+          New Run
+        </Button>
+      </FactoryTopbarActions>
 
       <div className="grid min-w-0 grid-cols-2 items-end gap-x-3 gap-y-2 @min-[36rem]:grid-cols-[minmax(0,1fr)_minmax(0,11rem)_minmax(0,11rem)]">
         <InputGroup className="col-span-2 @min-[36rem]:col-span-1">

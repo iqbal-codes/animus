@@ -24,8 +24,6 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@animus/ui/components/empty";
-import { Label } from "@animus/ui/components/label";
-import { PageHeader } from "@animus/ui/components/page-header";
 import {
   Select,
   SelectContent,
@@ -37,6 +35,10 @@ import {
 import { Skeleton } from "@animus/ui/components/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@animus/ui/components/toggle-group";
 
+import {
+  FactoryTopbarActions,
+  useFactoryTopbarTitle,
+} from "@/components/factory-shell/factory-topbar-context";
 import type { AnimusInboxItem } from "@/lib/animus-client";
 import { useFactories, useInbox } from "@/lib/animus-queries";
 
@@ -86,6 +88,7 @@ export const Route = createFileRoute("/_factory/inbox")({
 });
 
 function InboxPage() {
+  useFactoryTopbarTitle("Inbox");
   const [{ factory, type }, setFilters] = useQueryStates(inboxFilters);
   const { data: factories = [] } = useFactories();
   const { data: items, isPending, isError, isFetching, refetch } = useInbox(factory || undefined);
@@ -98,35 +101,27 @@ function InboxPage() {
 
   return (
     <div className="@container mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <header className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
-        <PageHeader
-          title="Inbox"
-          description="Review requests from your Factories and respond in the Run chat."
-          keepDescriptionOnMobile
-        />
-        <div className="flex w-full min-w-0 flex-col gap-0.5 @min-[34rem]:w-52">
-          <Label htmlFor="inbox-factory">Factory</Label>
-          <Select
-            items={factoryOptions}
-            value={factory || null}
-            onValueChange={(value) => void setFilters({ factory: value })}
-          >
-            <SelectTrigger id="inbox-factory" size="sm" className="w-full">
-              <SelectValue placeholder="All Factories" className="min-w-0" />
-            </SelectTrigger>
-            <SelectContent align="start" alignItemWithTrigger={false}>
-              <SelectGroup>
-                <SelectItem value={null}>All Factories</SelectItem>
-                {factoryOptions.map(({ value, label }) => (
-                  <SelectItem key={value} value={value}>
-                    <span className="wrap-anywhere whitespace-normal">{label}</span>
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
-      </header>
+      <FactoryTopbarActions>
+        <Select
+          items={factoryOptions}
+          value={factory || null}
+          onValueChange={(value) => void setFilters({ factory: value })}
+        >
+          <SelectTrigger aria-label="Filter by Factory" size="sm" className="w-40 sm:w-52">
+            <SelectValue placeholder="All Factories" className="min-w-0" />
+          </SelectTrigger>
+          <SelectContent align="start" alignItemWithTrigger={false}>
+            <SelectGroup>
+              <SelectItem value={null}>All Factories</SelectItem>
+              {factoryOptions.map(({ value, label }) => (
+                <SelectItem key={value} value={value}>
+                  <span className="wrap-anywhere whitespace-normal">{label}</span>
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </FactoryTopbarActions>
 
       <ToggleGroup
         aria-label="Filter by request type"

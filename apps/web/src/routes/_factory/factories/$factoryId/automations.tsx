@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { CheckCircle2Icon, CopyIcon, GitBranchIcon, SaveIcon, WebhookIcon } from "lucide-react";
@@ -14,8 +15,12 @@ import {
   CardTitle,
 } from "@animus/ui/components/card";
 import { Form, useAppForm } from "@animus/ui/components/form";
-import { PageHeader } from "@animus/ui/components/page-header";
 import { Spinner } from "@animus/ui/components/spinner";
+
+import {
+  FactoryTopbarActions,
+  useFactoryTopbarTitle,
+} from "@/components/factory-shell/factory-topbar-context";
 
 import {
   animusClient,
@@ -75,6 +80,7 @@ function FactoryAutomationsForm({
   factoryId: string;
   payload: AnimusFactoryConfigPayload;
 }) {
+  const formId = useId();
   const queryClient = useQueryClient();
   const ghTrigger = payload.config.factory.triggers.find((t) => t.type === "github_poll");
   const hooks = payload.config.factory.workspace.hooks;
@@ -144,20 +150,14 @@ function FactoryAutomationsForm({
   });
 
   return (
-    <Form form={form} className="gap-6">
-      <PageHeader
-        title="Automations"
-        description="Configure GitHub event observers (local ETag polling — no public URL required) and Run Workspace lifecycle hooks."
-        actions={
-          <div className="flex items-center gap-2">
-            <form.ResetButton size="sm" />
-            <form.SubmitButton size="sm" loadingLabel="Saving…">
-              <SaveIcon className="size-4" />
-              Save Automations
-            </form.SubmitButton>
-          </div>
-        }
-      />
+    <Form id={formId} form={form} className="gap-6">
+      <FactoryTopbarActions>
+        <form.ResetButton size="sm" className="max-sm:px-2" />
+        <form.SubmitButton size="sm" form={formId} loadingLabel="Saving…" className="max-sm:px-2">
+          <SaveIcon className="size-3.5 max-sm:hidden" />
+          Save Automations
+        </form.SubmitButton>
+      </FactoryTopbarActions>
 
       <form.FormError />
 
@@ -337,6 +337,7 @@ function FactoryAutomationsForm({
 }
 
 function FactoryAutomationsPage() {
+  useFactoryTopbarTitle("Automations");
   const { factoryId } = Route.useParams();
   const { data: payload, isPending } = useFactoryConfig(factoryId);
 
