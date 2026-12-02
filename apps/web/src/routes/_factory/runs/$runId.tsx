@@ -46,7 +46,7 @@ function RunDetailPage() {
 
 export function RunDetailWorkspace({ runId }: { runId: string }) {
   const queryClient = useQueryClient();
-  const { data: inspection, isPending, isError, refetch } = useRunInspection(runId);
+  const { data: inspection, isPending, isError, error, refetch } = useRunInspection(runId);
   const [agentParam, setAgentParam] = useQueryState("agent", parseAsString);
   const [selectedTurn, setSelectedTurn] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -86,6 +86,9 @@ export function RunDetailWorkspace({ runId }: { runId: string }) {
     return (
       <div className="m-4 flex flex-col items-start gap-2 text-sm">
         <p role="alert">Couldn’t load this Run.</p>
+        {error instanceof Error ? (
+          <p className="max-w-prose text-xs text-muted-foreground">{error.message}</p>
+        ) : null}
         <Button size="sm" variant="outline" onClick={() => void refetch()}>
           Retry
         </Button>

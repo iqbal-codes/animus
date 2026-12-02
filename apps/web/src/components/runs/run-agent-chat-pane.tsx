@@ -321,7 +321,8 @@ export function RunAgentChatPane({
     () => buildMessages(inspection, turns, events, agentId),
     [inspection, turns, events, agentId],
   );
-  const selected = inspection.agents.find((agent) => agent.agentId === agentId);
+  const runAgents = inspection.agents ?? [];
+  const selected = runAgents.find((agent) => agent.agentId === agentId);
   const running = turns.some((turn) => turn.agentId === agentId && turn.status === "running");
   const runtime = useExternalStoreRuntime({
     messages,
@@ -336,7 +337,7 @@ export function RunAgentChatPane({
   const issueUrl = runIssueUrl(run);
   const agents = new Map([
     [inspection.orchestratorAgentId, "Orchestrator"],
-    ...inspection.agents.map((agent) => [agent.agentId, agent.displayTitle] as const),
+    ...runAgents.map((agent) => [agent.agentId, agent.displayTitle] as const),
   ]);
   const form = useAppForm({
     defaultValues: { message: "" },

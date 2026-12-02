@@ -593,6 +593,21 @@ export class AnimusApiError extends Error {
 
 const DAEMON_OFFLINE_ERROR_CODES = new Set(["DAEMON_OFFLINE", "DAEMON_UNREACHABLE"]);
 
+/**
+ * A daemon started before a Runs API change keeps serving its old payload. Detect the
+ * missing fields so the workspace shows an actionable message instead of crashing.
+ */
+export function assertRunInspection(payload: AnimusRunInspection): AnimusRunInspection {
+  if (!Array.isArray(payload?.agents)) {
+    throw new AnimusApiError(
+      "The Animus daemon is serving an older Runs API. Restart it with `animus daemon restart`, then reload.",
+      502,
+      "DAEMON_STALE",
+    );
+  }
+  return payload;
+}
+
 export function isDaemonOfflineError(error: unknown): boolean {
   if (!(error instanceof AnimusApiError)) {
     return false;
@@ -744,7 +759,7 @@ export const animusClient = {
   getRun: (runId: string, includeDeltas = false) =>
     apiRequest<AnimusRunInspection>(
       `/runs/${encodeURIComponent(runId)}${includeDeltas ? "?deltas=1" : ""}`,
-    ),
+    ).then(assertRunInspection),
   approveRun: (
     runId: string,
     approved: boolean,

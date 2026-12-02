@@ -405,6 +405,27 @@ export function createCliProgram(): Command {
     });
 
   daemonCmd
+    .command("restart")
+    .description("Restart the Animus daemon so it runs the current CLI code")
+    .action(async () => {
+      const paths = resolveAnimusPaths();
+      const state = readDaemonState(paths.daemonStatePath);
+      if (state) {
+        try {
+          process.kill(state.pid, "SIGTERM");
+        } catch {
+          // The daemon already exited.
+        }
+        const deadline = Date.now() + 10_000;
+        while (Date.now() < deadline && readDaemonState(paths.daemonStatePath)) {
+          await Bun.sleep(100);
+        }
+      }
+      const { state: next } = await ensureDaemonClient();
+      console.log(`Animus daemon restarted at ${next.baseUrl} (PID ${next.pid}).`);
+    });
+
+  daemonCmd
     .command("logs")
     .description("Print recent daemon log lines")
     .action(() => {
