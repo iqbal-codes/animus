@@ -38,6 +38,7 @@
     "sonner": "catalog:",
     "varlock": "catalog:",
     "vite-plugin-pwa": "^2.0.0",
+    "yaml": "catalog:",
     "zod": "catalog:",
     "zustand": "5.1.0"
   },

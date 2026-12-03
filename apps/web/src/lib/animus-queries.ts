@@ -13,6 +13,12 @@ export const animusKeys = {
   onboarding: ["animus", "onboarding"] as const,
   factories: ["animus", "factories"] as const,
   factoryConfig: (id: string) => ["animus", "factory", id, "config"] as const,
+  actions: ["animus", "actions"] as const,
+  workflowTemplates: (factoryId?: string) =>
+    ["animus", "workflow-templates", factoryId ?? "default"] as const,
+  workflows: (id: string) => ["animus", "factory", id, "workflows"] as const,
+  workflowDrafts: (id: string) => ["animus", "factory", id, "workflow-drafts"] as const,
+  workflowDraft: (draftId: string) => ["animus", "workflow-draft", draftId] as const,
   inbox: (factory?: string) => ["animus", "inbox", factory ?? "all"] as const,
   runs: (factory?: string, status?: string) =>
     ["animus", "runs", factory ?? "all", status ?? "all"] as const,
@@ -75,6 +81,51 @@ export function useFactoryConfig(factoryId: string) {
     queryKey: animusKeys.factoryConfig(factoryId),
     queryFn: () => animusClient.getFactoryConfig(factoryId),
     enabled: Boolean(factoryId),
+    retry: false,
+  });
+}
+
+export function useBuiltinActions() {
+  return useQuery({
+    queryKey: animusKeys.actions,
+    queryFn: () => animusClient.listBuiltinActions(),
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export function useWorkflowTemplates(factoryId?: string) {
+  return useQuery({
+    queryKey: animusKeys.workflowTemplates(factoryId),
+    queryFn: () => animusClient.listWorkflowTemplates(factoryId),
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export function useFactoryWorkflows(factoryId: string) {
+  return useQuery({
+    queryKey: animusKeys.workflows(factoryId),
+    queryFn: () => animusClient.listWorkflows(factoryId),
+    enabled: Boolean(factoryId),
+    retry: false,
+  });
+}
+
+export function useWorkflowDrafts(factoryId: string) {
+  return useQuery({
+    queryKey: animusKeys.workflowDrafts(factoryId),
+    queryFn: () => animusClient.listWorkflowDrafts(factoryId),
+    enabled: Boolean(factoryId),
+    retry: false,
+  });
+}
+
+export function useWorkflowDraft(draftId: string | null) {
+  return useQuery({
+    queryKey: animusKeys.workflowDraft(draftId ?? ""),
+    queryFn: () => animusClient.getWorkflowDraft(draftId!),
+    enabled: Boolean(draftId),
     retry: false,
   });
 }

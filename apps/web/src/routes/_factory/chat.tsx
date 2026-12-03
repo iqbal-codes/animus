@@ -23,7 +23,7 @@ import {
   type ThreadMessageLike,
 } from "@assistant-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -33,6 +33,7 @@ import {
   FileIcon,
   FileTextIcon,
   FolderGit2Icon,
+  GitForkIcon,
   HistoryIcon,
   MessageSquareIcon,
   PlayIcon,
@@ -57,6 +58,7 @@ import {
   type ActivityMessageMetadata,
   type ActivityToolMeta,
 } from "@animus/ui/components/assistant";
+import { Badge } from "@animus/ui/components/badge";
 import { Button } from "@animus/ui/components/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@animus/ui/components/popover";
 import { ScrollArea } from "@animus/ui/components/scroll-area";
@@ -435,12 +437,155 @@ function ControlChatUserMessage() {
   );
 }
 
+export interface WorkflowHandoffInfo {
+  draftId?: string;
+  workflowId: string;
+  workflowName?: string;
+  saved: boolean;
+  valid?: boolean;
+  errorCount?: number;
+  warningCount?: number;
+  stageCount?: number;
+  editorPath: string;
+}
+
+function parseToolResultRecord(raw: unknown): Record<string, unknown> | null {
+  if (!raw) return null;
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    const rec = raw as Record<string, unknown>;
+    if (Array.isArray(rec["content"])) {
+      const textEntry = rec["content"].find((c): c is { text: string } =>
+        Boolean(c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string"),
+      );
+      if (textEntry) return parseToolResultRecord(textEntry.text);
+    }
+    return rec;
+  }
+  return null;
+}
+
+export function extractWorkflowHandoffCards(
+  parts: readonly { type: string; toolName?: string; result?: unknown }[],
+): WorkflowHandoffInfo[] {
+  const byKey = new Map<string, WorkflowHandoffInfo>();
+  for (const part of parts) {
+    if (part.type !== "tool-call") continue;
+    const rec = parseToolResultRecord(part.result);
+    if (!rec) continue;
+    const editorPath = typeof rec["editorPath"] === "string" ? rec["editorPath"] : null;
+    const workflowId = typeof rec["workflowId"] === "string" ? rec["workflowId"] : null;
+    if (!editorPath || !workflowId) continue;
+    const validation =
+      rec["validation"] &&
+      typeof rec["validation"] === "object" &&
+      !Array.isArray(rec["validation"])
+        ? (rec["validation"] as Record<string, unknown>)
+        : null;
+    const def =
+      rec["definition"] &&
+      typeof rec["definition"] === "object" &&
+      !Array.isArray(rec["definition"])
+        ? (rec["definition"] as Record<string, unknown>)
+        : null;
+    const stagesArr = Array.isArray(def?.["stages"]) ? def["stages"] : undefined;
+    const errorsArr = Array.isArray(validation?.["errors"]) ? validation["errors"] : undefined;
+    const warningsArr = Array.isArray(validation?.["warnings"])
+      ? validation["warnings"]
+      : undefined;
+    const saved = rec["saved"] === true;
+    const draftId = typeof rec["draftId"] === "string" ? rec["draftId"] : undefined;
+
+    byKey.set(`${workflowId}:${draftId ?? ""}:${saved ? "saved" : "draft"}`, {
+      draftId,
+      workflowId,
+      workflowName: typeof def?.["name"] === "string" ? def["name"] : undefined,
+      saved,
+      valid: typeof validation?.["valid"] === "boolean" ? validation["valid"] : undefined,
+      errorCount: errorsArr?.length,
+      warningCount: warningsArr?.length,
+      stageCount: stagesArr?.length,
+      editorPath,
+    });
+  }
+  return [...byKey.values()];
+}
+
+export function WorkflowDraftHandoffCard({ info }: { info: WorkflowHandoffInfo }) {
+  const match = /\/factories\/([^/?]+)\/workflows/.exec(info.editorPath);
+  const url = new URL(info.editorPath, "http://localhost");
+  const draftParam = url.searchParams.get("draft") ?? undefined;
+  const workflowParam = url.searchParams.get("workflow") ?? undefined;
+  const factoryId = match?.[1] ? decodeURIComponent(match[1]) : null;
+
+  return (
+    <div
+      data-testid="workflow-draft-card"
+      className="bg-card mt-2 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-xs"
+    >
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <GitForkIcon className="text-primary size-3.5 shrink-0" />
+          <span className="font-semibold">
+            {info.workflowName ? `${info.workflowName} (${info.workflowId})` : info.workflowId}
+          </span>
+          <Badge variant={info.saved ? "secondary" : "outline"} className="h-5 text-[10px]">
+            {info.saved ? "Saved to .animus/workflows" : "Draft"}
+          </Badge>
+          {info.valid !== undefined ? (
+            <Badge variant={info.valid ? "outline" : "destructive"} className="h-5 text-[10px]">
+              {info.valid
+                ? `Valid${info.warningCount ? ` · ${info.warningCount} warn` : ""}`
+                : `${info.errorCount ?? 1} error(s)`}
+            </Badge>
+          ) : null}
+          {info.stageCount !== undefined ? (
+            <span className="text-muted-foreground">{info.stageCount} stage(s)</span>
+          ) : null}
+        </div>
+      </div>
+
+      {factoryId ? (
+        <Button
+          size="sm"
+          variant="outline"
+          nativeButton={false}
+          render={
+            <Link
+              to="/factories/$factoryId/workflows"
+              params={{ factoryId }}
+              search={{
+                ...(draftParam ? { draft: draftParam } : {}),
+                ...(workflowParam ? { workflow: workflowParam } : {}),
+              }}
+            />
+          }
+        >
+          Open in Editor
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 function ControlChatAssistantMessage() {
   const messageMetadata = useAuiState((s) => s.message.metadata);
   const messageParts = useAuiState((s) => s.message.parts);
   const activityMeta = (messageMetadata?.custom ?? undefined) as
     | ActivityMessageMetadata
     | undefined;
+  const handoffCards = extractWorkflowHandoffCards(
+    messageParts as readonly { type: string; toolName?: string; result?: unknown }[],
+  );
 
   return (
     <MessagePrimitive.Root className="group/message flex w-full min-w-0 flex-col items-start gap-2">
@@ -481,6 +626,13 @@ function ControlChatAssistantMessage() {
             }
           }}
         </MessagePrimitive.GroupedParts>
+
+        {handoffCards.map((card) => (
+          <WorkflowDraftHandoffCard
+            key={`${card.workflowId}-${card.draftId ?? ""}-${String(card.saved)}`}
+            info={card}
+          />
+        ))}
 
         <ControlChatTailThinking />
       </div>
@@ -1178,6 +1330,7 @@ function ControlChatPage() {
         queryClient.invalidateQueries({ queryKey: animusKeys.chat(chatId) }),
         queryClient.invalidateQueries({ queryKey: animusKeys.chats }),
         queryClient.invalidateQueries({ queryKey: animusKeys.factories }),
+        queryClient.invalidateQueries({ queryKey: ["animus", "factory"] }),
         queryClient.invalidateQueries({ queryKey: ["animus", "runs"] }),
       ]);
       setStreamingMsgs(null);

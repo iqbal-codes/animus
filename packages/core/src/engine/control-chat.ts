@@ -3,8 +3,10 @@ import { asc, desc, eq } from "drizzle-orm";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
+import { loadFactoryConfig } from "../config/loader.ts";
 import { initFactoryScaffold } from "../config/presets.ts";
 import { MERGE_POLICY_MODES, THINKING_LEVELS, type ThinkingLevel } from "../config/schema.ts";
+import { saveWorkflowConfig } from "../config/writer.ts";
 import { browseLocalDirectories } from "../onboarding/fs-browser.ts";
 import { inspectHostEnvironment, inspectRepository } from "../onboarding/inspector.ts";
 import { UserConfigStore } from "../onboarding/user-config.ts";
@@ -21,9 +23,21 @@ import type { AnimusDatabase } from "../storage/db.ts";
 import {
   controlChatsTable,
   controlMessagesTable,
+  workflowDraftsTable,
   type ControlChatRow,
   type ControlMessageRow,
+  type WorkflowDraftRow,
 } from "../storage/schema.ts";
+import { listBuiltinActions } from "../workflows/actions.ts";
+import {
+  parseWorkflowYaml,
+  stringifyWorkflowYaml,
+  workflowYamlSchema,
+  type WorkflowYaml,
+} from "../workflows/schema.ts";
+import { simulateWorkflow, type WorkflowSimulationResult } from "../workflows/simulator.ts";
+import { buildWorkflowTemplates } from "../workflows/templates.ts";
+import { validateWorkflow, type WorkflowValidationResult } from "../workflows/validator.ts";
 import type { RunEngine } from "./run-engine.ts";
 
 export interface ControlChatEvent {
@@ -317,6 +331,77 @@ export class ControlChatEngine {
     return true;
   }
 
+  listWorkflowDrafts(factoryId: string): WorkflowDraftRow[] {
+    return this.animusDb.db
+      .select()
+      .from(workflowDraftsTable)
+      .where(eq(workflowDraftsTable.factoryId, factoryId))
+      .orderBy(desc(workflowDraftsTable.updatedAt))
+      .all();
+  }
+
+  getWorkflowDraft(draftId: string): WorkflowDraftRow | undefined {
+    return this.animusDb.db
+      .select()
+      .from(workflowDraftsTable)
+      .where(eq(workflowDraftsTable.id, draftId))
+      .get();
+  }
+
+  upsertWorkflowDraft(input: {
+    draftId?: string;
+    factoryId: string;
+    chatId?: string | null;
+    workflowId: string;
+    yaml: string;
+    definition: WorkflowYaml;
+    validation: WorkflowValidationResult;
+    simulation?: WorkflowSimulationResult | null;
+    savedWorkflowId?: string | null;
+  }): WorkflowDraftRow {
+    const now = new Date().toISOString();
+    const existing = input.draftId ? this.getWorkflowDraft(input.draftId) : undefined;
+    if (existing) {
+      this.animusDb.db
+        .update(workflowDraftsTable)
+        .set({
+          workflowId: input.workflowId,
+          yaml: input.yaml,
+          definitionJson: JSON.stringify(input.definition),
+          validationJson: JSON.stringify(input.validation),
+          ...(input.simulation !== undefined
+            ? { simulationJson: input.simulation ? JSON.stringify(input.simulation) : null }
+            : {}),
+          ...(input.savedWorkflowId !== undefined
+            ? { savedWorkflowId: input.savedWorkflowId }
+            : {}),
+          updatedAt: now,
+        })
+        .where(eq(workflowDraftsTable.id, existing.id))
+        .run();
+      return this.getWorkflowDraft(existing.id)!;
+    }
+
+    const id = input.draftId || `wfd_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    this.animusDb.db
+      .insert(workflowDraftsTable)
+      .values({
+        id,
+        factoryId: input.factoryId,
+        chatId: input.chatId ?? null,
+        workflowId: input.workflowId,
+        yaml: input.yaml,
+        definitionJson: JSON.stringify(input.definition),
+        validationJson: JSON.stringify(input.validation),
+        simulationJson: input.simulation ? JSON.stringify(input.simulation) : null,
+        savedWorkflowId: input.savedWorkflowId ?? null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    return this.getWorkflowDraft(id)!;
+  }
+
   async sendMessage(options: {
     chatId: string;
     text: string;
@@ -542,6 +627,328 @@ export class ControlChatEngine {
         },
       );
 
+      const resolveFactoryContext = (factoryArg?: string) => {
+        const ref = factoryArg?.trim() || effectiveFactoryId || undefined;
+        if (!ref) {
+          throw new Error("No Factory is selected. Select a Factory or pass `factory`.");
+        }
+        const factory = this.engine.getFactory(ref);
+        if (!factory) {
+          throw new Error(`Factory "${ref}" not found.`);
+        }
+        const config = loadFactoryConfig(factory.repoPath);
+        return { factory, config };
+      };
+
+      const resolveWorkflowInput = (
+        args: {
+          draft_id?: string;
+          workflow_id?: string;
+          template?: "blank" | "feature" | "bugfix" | "default";
+          yaml?: string;
+          definition?: Record<string, unknown>;
+        },
+        config: ReturnType<typeof loadFactoryConfig>,
+      ): { definition: WorkflowYaml; yaml: string; existingDraft?: WorkflowDraftRow } => {
+        const existingDraft = args.draft_id ? this.getWorkflowDraft(args.draft_id) : undefined;
+        if (args.draft_id && !existingDraft) {
+          throw new Error(`Workflow draft "${args.draft_id}" not found.`);
+        }
+        if (typeof args.yaml === "string") {
+          const def = parseWorkflowYaml(args.yaml);
+          return { definition: def, yaml: args.yaml, existingDraft };
+        }
+        if (args.definition) {
+          const def = workflowYamlSchema.parse(args.definition);
+          return { definition: def, yaml: stringifyWorkflowYaml(def), existingDraft };
+        }
+        if (args.template) {
+          const tmpl = buildWorkflowTemplates(Object.keys(config.agents))[args.template];
+          const def = args.workflow_id
+            ? { ...tmpl.definition, id: args.workflow_id }
+            : tmpl.definition;
+          return { definition: def, yaml: stringifyWorkflowYaml(def), existingDraft };
+        }
+        if (args.workflow_id && config.workflows[args.workflow_id]) {
+          const wf = config.workflows[args.workflow_id]!;
+          const { sourceFile: _sf, yaml, ...def } = wf;
+          return { definition: def, yaml, existingDraft };
+        }
+        if (existingDraft) {
+          const def = workflowYamlSchema.parse(JSON.parse(existingDraft.definitionJson));
+          return { definition: def, yaml: existingDraft.yaml, existingDraft };
+        }
+        throw new Error(
+          "Provide `yaml`, `definition`, `template`, `workflow_id` (existing), or `draft_id`.",
+        );
+      };
+
+      server.registerTool(
+        "get_workflow_authoring_context",
+        {
+          description:
+            "Read the selected Factory's configured Agents, built-in Actions, existing Workflows, Artifact kinds, and Guardrails before drafting or editing a Workflow.",
+          inputSchema: { factory: z.string().optional() },
+        },
+        async (args) => {
+          try {
+            const { factory, config } = resolveFactoryContext(args.factory);
+            return textResult({
+              factory: { id: factory.id, name: factory.name, repoPath: factory.repoPath },
+              orchestratorAgent: config.factory.orchestrator_agent,
+              agents: Object.values(config.agents).map((agent) => ({
+                id: agent.id,
+                name: agent.name,
+                description: agent.description,
+                permission_profile: agent.permission_profile,
+              })),
+              actions: listBuiltinActions().map((action) => ({
+                id: action.id,
+                name: action.name,
+                description: action.description,
+                inputFields: action.inputFields,
+                outcomes: action.outcomes,
+              })),
+              workflows: Object.values(config.workflows).map((wf) => ({
+                id: wf.id,
+                name: wf.name,
+                description: wf.description,
+                when_to_use: wf.when_to_use,
+                start_stage: wf.start_stage,
+                stages: wf.stages.map((s) => ({ id: s.id, name: s.name, kind: s.kind })),
+              })),
+              artifacts: config.factory.artifacts,
+              guardrails: config.factory.guardrails,
+            });
+          } catch (err) {
+            return textResult(err instanceof Error ? err.message : String(err), true);
+          }
+        },
+      );
+
+      server.registerTool(
+        "get_workflow",
+        {
+          description: "Read the full YAML and structured definition of an existing Workflow.",
+          inputSchema: {
+            factory: z.string().optional(),
+            workflow_id: z.string().min(1),
+          },
+        },
+        async (args) => {
+          try {
+            const { factory, config } = resolveFactoryContext(args.factory);
+            const wf = config.workflows[args.workflow_id];
+            if (!wf) {
+              return textResult(
+                `Workflow "${args.workflow_id}" not found in Factory "${factory.name}".`,
+                true,
+              );
+            }
+            return textResult({
+              factoryId: factory.id,
+              workflow: wf,
+              editorPath: `/factories/${encodeURIComponent(factory.id)}/workflows?workflow=${encodeURIComponent(wf.id)}`,
+            });
+          } catch (err) {
+            return textResult(err instanceof Error ? err.message : String(err), true);
+          }
+        },
+      );
+
+      server.registerTool(
+        "draft_workflow",
+        {
+          description:
+            "Create or revise an editable Workflow draft (without saving to the repository) and return its validation result and editor link.",
+          inputSchema: {
+            factory: z.string().optional(),
+            draft_id: z.string().optional(),
+            workflow_id: z.string().optional(),
+            template: z.enum(["blank", "feature", "bugfix", "default"]).optional(),
+            yaml: z.string().optional(),
+            definition: z.record(z.string(), z.unknown()).optional(),
+          },
+        },
+        async (args) => {
+          try {
+            const { factory, config } = resolveFactoryContext(args.factory);
+            const resolved = resolveWorkflowInput(args, config);
+            const validation = validateWorkflow(resolved.definition, {
+              agents: config.agents,
+              artifactKinds: config.factory.artifacts,
+              guardrails: config.factory.guardrails,
+              orchestratorAgentId: config.factory.orchestrator_agent,
+            });
+            const draft = this.upsertWorkflowDraft({
+              draftId: args.draft_id,
+              factoryId: factory.id,
+              chatId: options.chatId,
+              workflowId: resolved.definition.id,
+              yaml: resolved.yaml,
+              definition: resolved.definition,
+              validation,
+            });
+            return textResult({
+              draftId: draft.id,
+              factoryId: factory.id,
+              workflowId: draft.workflowId,
+              name: resolved.definition.name,
+              yaml: draft.yaml,
+              definition: resolved.definition,
+              validation,
+              editorPath: `/factories/${encodeURIComponent(factory.id)}/workflows?draft=${encodeURIComponent(draft.id)}`,
+            });
+          } catch (err) {
+            return textResult(err instanceof Error ? err.message : String(err), true);
+          }
+        },
+      );
+
+      server.registerTool(
+        "validate_workflow",
+        {
+          description:
+            "Validate a Workflow YAML, structured definition, or draft against the Factory's Agents, Actions, and loop/transition rules.",
+          inputSchema: {
+            factory: z.string().optional(),
+            draft_id: z.string().optional(),
+            yaml: z.string().optional(),
+            definition: z.record(z.string(), z.unknown()).optional(),
+          },
+        },
+        async (args) => {
+          try {
+            const { factory, config } = resolveFactoryContext(args.factory);
+            const resolved = resolveWorkflowInput(args, config);
+            const validation = validateWorkflow(resolved.definition, {
+              agents: config.agents,
+              artifactKinds: config.factory.artifacts,
+              guardrails: config.factory.guardrails,
+              orchestratorAgentId: config.factory.orchestrator_agent,
+            });
+            return textResult({
+              factoryId: factory.id,
+              workflowId: resolved.definition.id,
+              ...validation,
+            });
+          } catch (err) {
+            return textResult(err instanceof Error ? err.message : String(err), true);
+          }
+        },
+      );
+
+      server.registerTool(
+        "simulate_workflow",
+        {
+          description:
+            "Simulate a Workflow definition or draft with representative Stage outcomes and Escalation choices without executing real side effects.",
+          inputSchema: {
+            factory: z.string().optional(),
+            draft_id: z.string().optional(),
+            workflow_id: z.string().optional(),
+            yaml: z.string().optional(),
+            definition: z.record(z.string(), z.unknown()).optional(),
+            stage_outcomes: z
+              .record(z.string(), z.union([z.string(), z.array(z.string())]))
+              .optional(),
+            escalation_choices: z
+              .record(z.string(), z.union([z.string(), z.array(z.string())]))
+              .optional(),
+            max_steps: z.number().int().positive().optional(),
+          },
+        },
+        async (args) => {
+          try {
+            const { factory, config } = resolveFactoryContext(args.factory);
+            const resolved = resolveWorkflowInput(args, config);
+            const simulation = simulateWorkflow(
+              resolved.definition,
+              {
+                agents: config.agents,
+                artifactKinds: config.factory.artifacts,
+                guardrails: config.factory.guardrails,
+                orchestratorAgentId: config.factory.orchestrator_agent,
+              },
+              {
+                stageOutcomes: args.stage_outcomes,
+                escalationChoices: args.escalation_choices,
+                maxSteps: args.max_steps,
+              },
+            );
+            if (resolved.existingDraft) {
+              this.upsertWorkflowDraft({
+                draftId: resolved.existingDraft.id,
+                factoryId: factory.id,
+                chatId: options.chatId,
+                workflowId: resolved.definition.id,
+                yaml: resolved.yaml,
+                definition: resolved.definition,
+                validation: simulation.validation,
+                simulation,
+              });
+            }
+            return textResult({
+              factoryId: factory.id,
+              workflowId: resolved.definition.id,
+              ...simulation,
+            });
+          } catch (err) {
+            return textResult(err instanceof Error ? err.message : String(err), true);
+          }
+        },
+      );
+
+      server.registerTool(
+        "save_workflow",
+        {
+          description:
+            "Validate and explicitly save a Workflow definition or draft to `.animus/workflows/<id>.yaml` via the shared persistence path. Only call this when the operator asks to save/create-and-save.",
+          inputSchema: {
+            factory: z.string().optional(),
+            draft_id: z.string().optional(),
+            workflow_id: z.string().optional(),
+            yaml: z.string().optional(),
+            definition: z.record(z.string(), z.unknown()).optional(),
+          },
+        },
+        async (args) => {
+          try {
+            const { factory, config } = resolveFactoryContext(args.factory);
+            const resolved = resolveWorkflowInput(args, config);
+            const targetId = args.workflow_id?.trim() || resolved.definition.id;
+            const saved = saveWorkflowConfig(factory.repoPath, {
+              id: targetId,
+              yaml: resolved.yaml,
+              definition: resolved.definition,
+            });
+            if (resolved.existingDraft) {
+              this.upsertWorkflowDraft({
+                draftId: resolved.existingDraft.id,
+                factoryId: factory.id,
+                chatId: options.chatId,
+                workflowId: saved.workflow.id,
+                yaml: saved.workflow.yaml,
+                definition: saved.workflow,
+                validation: { valid: true, errors: [], warnings: [] },
+                savedWorkflowId: saved.workflow.id,
+              });
+            }
+            return textResult({
+              saved: true,
+              factoryId: factory.id,
+              workflowId: saved.workflow.id,
+              name: saved.workflow.name,
+              yaml: saved.workflow.yaml,
+              sourceFile: saved.workflow.sourceFile,
+              editorPath: `/factories/${encodeURIComponent(factory.id)}/workflows?workflow=${encodeURIComponent(saved.workflow.id)}`,
+            });
+          } catch (err) {
+            return textResult(err instanceof Error ? err.message : String(err), true);
+          }
+        },
+      );
+
       server.registerTool(
         "start_run",
         {
@@ -550,7 +957,7 @@ export class ControlChatEngine {
           inputSchema: {
             factory: z.string().min(1),
             prompt: z.string().min(1),
-            playbook: z.string().optional(),
+            workflow: z.string().optional(),
           },
         },
         async (args) => {
@@ -558,7 +965,7 @@ export class ControlChatEngine {
             const run = this.engine.startRun({
               factoryIdOrName: args.factory,
               prompt: args.prompt,
-              playbook: args.playbook,
+              workflow: args.workflow,
               triggerType: "manual",
             });
             return textResult({ runId: run.id, status: run.status, factoryId: run.factoryId });
@@ -583,11 +990,15 @@ export class ControlChatEngine {
       .join("\n\n");
 
     const systemPreamble = [
-      `# Role: Animus Control Assistant`,
-      `You are the lightweight conversational assistant for Animus (a local-first Software Factory platform).`,
-      `- Respond naturally and concisely to greetings, questions, run diagnostics, or onboarding requests.`,
-      `- You can inspect repos, scaffold/register new Factories (\`scaffold_factory\`), list/inspect Runs, and launch a real isolated Factory Run (\`start_run\`) ONLY when the user actually wants engineering work executed.`,
-      `- Never call \`start_run\` for casual greetings, status questions, or setup questions.`,
+      `# Role: Animus Control Assistant & Workflow Authoring Orchestrator`,
+      `You are the conversational Control Chat assistant for Animus (a local-first Software Factory platform).`,
+      `- Respond naturally and concisely to greetings, questions, run diagnostics, Workflow authoring, or onboarding requests.`,
+      `- To author or revise a Workflow for a Factory:`,
+      `  1. Inspect available Agents, built-in Actions, and existing Workflows with \`get_workflow_authoring_context\` (and \`get_workflow\` when modifying an existing Workflow).`,
+      `  2. When the user asks for a draft or iterates on a design, use \`draft_workflow\`, \`validate_workflow\`, and \`simulate_workflow\` (do NOT save to disk unless explicitly asked).`,
+      `  3. When the user explicitly asks to create-and-save or save a Workflow, validate it and call \`save_workflow\` in the same conversation.`,
+      `- Launch a real isolated Factory Run (\`start_run\`) ONLY when the user asks to execute an engineering task.`,
+      `- Never call \`start_run\` for casual greetings, status questions, Workflow authoring, or setup questions.`,
       `## Current Machine Context`,
       `- Registered Factories: ${factories.map((f) => `${f.name} (${f.id} -> ${f.repoPath})`).join(", ") || "(none yet)"}`,
       targetFactory

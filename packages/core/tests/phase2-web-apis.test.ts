@@ -4,16 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   browseLocalDirectories,
+  buildWorkflowTemplates,
   CredentialStore,
   deleteAgentConfig,
-  deletePlaybookConfig,
+  deleteWorkflowConfig,
   GitHubPoller,
   initFactoryScaffold,
   loadFactoryConfig,
   openAnimusDb,
   RetrospectiveStore,
   saveAgentConfig,
-  savePlaybookConfig,
+  saveWorkflowConfig,
 } from "../src/index.ts";
 import { factoriesTable } from "../src/storage/schema.ts";
 
@@ -77,24 +78,19 @@ describe("Phase 2 Core APIs: fs-browser, config writers, 2-scope Self-Improvemen
       const afterDel = deleteAgentConfig(repo, "security");
       expect(afterDel.agents["security"]).toBeUndefined();
 
-      const withPb = savePlaybookConfig(repo, {
+      const blank = buildWorkflowTemplates(["developer"]).blank.definition;
+      const withWf = saveWorkflowConfig(repo, {
         id: "hotfix",
-        name: "Critical Hotfix",
-        when_to_use: "Production outage",
-        hooks: {
-          after_agent: {
-            fullstack: ["ensure_draft_pr", "sync_pr"],
-          },
+        definition: {
+          ...blank,
+          id: "hotfix",
+          name: "Critical Hotfix",
+          when_to_use: "Production outage",
         },
-        body: "1. Fix fast\n2. Verify",
       });
-      expect(withPb.playbooks["hotfix"]?.name).toBe("Critical Hotfix");
-      expect(withPb.playbooks["hotfix"]?.hooks.after_agent["fullstack"]).toEqual([
-        "ensure_draft_pr",
-        "sync_pr",
-      ]);
-      const withoutPb = deletePlaybookConfig(repo, "hotfix");
-      expect(withoutPb.playbooks["hotfix"]).toBeUndefined();
+      expect(withWf.config.workflows["hotfix"]?.name).toBe("Critical Hotfix");
+      const withoutWf = deleteWorkflowConfig(repo, "hotfix");
+      expect(withoutWf.workflows["hotfix"]).toBeUndefined();
       expect(loadFactoryConfig(repo).factory.name).toBe("demo");
     } finally {
       rmSync(repo, { recursive: true, force: true });

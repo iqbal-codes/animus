@@ -159,16 +159,14 @@ triggers:
       );
       expect(hotlRun.triggerType).toBe("webhook");
       expect(hotlRun.externalRef).toBe("sentry:SHOP-404");
-      expect(hotlRun.selectedPlaybook).toBeNull(); // Caller did NOT force a playbook!
+      expect(hotlRun.preferredWorkflow).toBeNull(); // Caller did NOT force a workflow!
 
       const hotlDone = await waitFor(async () => {
         const detail = await client.getRun(hotlRun.id);
         return detail.run.status === "settled" ? detail : null;
       });
 
-      // Orchestrator dynamically selected `bugfix` via `select_playbook`
-      expect(hotlDone.run.selectedPlaybook).toBe("bugfix");
-      expect(hotlDone.timeline.some((e) => e.eventType === "playbook_selected")).toBe(true);
+      expect(hotlDone.run.executionMode).toBe("direct");
 
       // Low confidence (0.70) was blocked; high confidence (0.95) auto-merged with ZERO human gates!
       const summary1 = JSON.parse(hotlDone.run.summary ?? "{}") as {
@@ -231,7 +229,7 @@ triggers:
           ? detail
           : null;
       });
-      expect(awaitingClarification.run.selectedPlaybook).toBe("feature");
+      expect(awaitingClarification.run.executionMode).toBe("direct");
       expect(awaitingClarification.run.delegationCount).toBe(1); // Paused early during PM triage!
       const esc = awaitingClarification.pendingApprovals[0]!;
       expect(esc.title).toContain("Business Clarification");

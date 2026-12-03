@@ -16,6 +16,8 @@ export type AnimusSettlementDisposition = "verified" | "pr_merged" | "pr_closed"
 export type AnimusPrState = "draft" | "open" | "closed" | "merged";
 export type RunDeliveryAction = "publish_pr" | "upload_evidence" | "post_review" | "promote_ready";
 
+export type AnimusRunExecutionMode = "direct" | "workflow";
+
 export interface AnimusRun {
   id: string;
   factoryId: string;
@@ -24,6 +26,14 @@ export interface AnimusRun {
   externalRef: string | null;
   prompt: string;
   status: AnimusRunLifecycleState;
+  executionMode: AnimusRunExecutionMode;
+  preferredWorkflowId: string | null;
+  workflowId: string | null;
+  workflowName: string | null;
+  workflowVersion: number | null;
+  currentStageId: string | null;
+  workflowDefinitionJson: string | null;
+  workflowStateJson: string | null;
   selectedPlaybook: string | null;
   worktreePath: string | null;
   branchName: string | null;
@@ -219,6 +229,18 @@ export interface AnimusRunDiff {
   truncated: boolean;
 }
 
+export interface AnimusRunWorkflowInspection {
+  executionMode: AnimusRunExecutionMode;
+  preferredWorkflow: string | null;
+  selectedWorkflowId: string | null;
+  selectedWorkflowName: string | null;
+  definition: AnimusWorkflowDefinition | null;
+  currentStageId: string | null;
+  currentStageAttempt: number;
+  state: AnimusWorkflowRuntimeState;
+  stageRuns: AnimusWorkflowStageRun[];
+}
+
 export interface AnimusRunInspection {
   run: AnimusRun;
   sessions: AnimusAgentSession[];
@@ -232,6 +254,7 @@ export interface AnimusRunInspection {
   pendingApprovals: AnimusApproval[];
   telemetry: AnimusTelemetry | null;
   guardrails: AnimusGuardrails | null;
+  workflow: AnimusRunWorkflowInspection;
   timeline: AnimusTimelineItem[];
 }
 
@@ -431,35 +454,276 @@ export interface AnimusAgentConfig {
   sourceFile?: string;
 }
 
-export type AnimusDeliveryHook =
-  | "ensure_draft_pr"
-  | "sync_pr"
-  | "upload_evidence_to_pr"
-  | "post_pr_review"
-  | "promote_pr_ready";
+export type AnimusBuiltinActionId =
+  | "publish_or_sync_pr"
+  | "wait_for_ci"
+  | "post_pr_comment"
+  | "submit_pr_review";
 
-export interface AnimusPlaybookHooks {
-  after_agent: Record<string, AnimusDeliveryHook[]>;
+export interface AnimusArtifactAssertion {
+  kind: string;
+  min_count?: number;
+  metadata_equals?: Record<string, unknown>;
 }
 
-export interface AnimusPlaybookConfig {
+export type AnimusWorkflowInputBinding =
+  | { source: "run_input"; as?: string }
+  | { source: "stage_output"; stage: string; field?: string; as?: string; optional?: boolean }
+  | { source: "artifact"; kind: string; as?: string; optional?: boolean }
+  | { source: "clarification"; as?: string; optional?: boolean };
+
+export interface AnimusTerminalTransition {
+  type: "terminal";
+  status: "completed" | "failed";
+  summary?: string;
+}
+
+export interface AnimusEscalationOption {
+  id: string;
+  label: string;
+  description?: string;
+  transition:
+    | {
+        type: "stage";
+        stage: string;
+        loop_key?: string;
+        max_attempts?: number;
+        extra_attempts?: number;
+        count_as_fix_attempt?: boolean;
+      }
+    | AnimusTerminalTransition;
+}
+
+export interface AnimusEscalationTransition {
+  type: "escalation";
+  reason: string;
+  mode: "choice" | "clarification";
+  category?: "permission" | "plan_approval" | "clarification" | "guardrail_cap" | "pr_merge";
+  recommended?: string;
+  resume_stage?: string;
+  options?: AnimusEscalationOption[];
+}
+
+export interface AnimusStageTransition {
+  type: "stage";
+  stage: string;
+  loop_key?: string;
+  max_attempts?: number;
+  extra_attempts?: number;
+  count_as_fix_attempt?: boolean;
+  on_limit?: AnimusEscalationTransition | AnimusTerminalTransition;
+}
+
+export type AnimusWorkflowTransitionTarget =
+  | AnimusStageTransition
+  | AnimusEscalationTransition
+  | AnimusTerminalTransition;
+
+export interface AnimusWorkflowAgentOutcome {
+  description?: string;
+  required_evidence?: AnimusArtifactAssertion[];
+  transition: AnimusWorkflowTransitionTarget;
+}
+
+export interface AnimusWorkflowActionOutcome {
+  description?: string;
+  transition: AnimusWorkflowTransitionTarget;
+}
+
+export interface AnimusWorkflowAgentStage {
   id: string;
   name: string;
-  description: string;
-  whenToUse: string;
-  hooks?: AnimusPlaybookHooks;
-  body: string;
-  sourceFile: string;
+  kind: "agent";
+  agent: string;
+  instructions: string;
+  context_mode?: "resume" | "fresh";
+  inputs: AnimusWorkflowInputBinding[];
+  required_evidence: AnimusArtifactAssertion[];
+  outcomes: Record<string, AnimusWorkflowAgentOutcome>;
+  on_error?: { transition: AnimusWorkflowTransitionTarget };
 }
 
-export interface AnimusGeneratedPlaybookDraft {
+export interface AnimusWorkflowActionStage {
+  id: string;
+  name: string;
+  kind: "action";
+  action: AnimusBuiltinActionId;
+  inputs: Record<string, unknown>;
+  outcomes: Record<string, AnimusWorkflowActionOutcome>;
+  on_error?: { transition: AnimusWorkflowTransitionTarget };
+}
+
+export type AnimusWorkflowStage = AnimusWorkflowAgentStage | AnimusWorkflowActionStage;
+
+export interface AnimusWorkflowDefinition {
+  version: 1;
   id: string;
   name: string;
   description: string;
   when_to_use: string;
-  hooks: AnimusPlaybookHooks;
-  steps: string[];
-  body: string;
+  start_stage: string;
+  limits?: {
+    max_stage_executions?: number;
+  };
+  stages: AnimusWorkflowStage[];
+}
+
+export interface AnimusLoadedWorkflow extends AnimusWorkflowDefinition {
+  sourceFile: string;
+  yaml: string;
+}
+
+export interface AnimusWorkflowValidationIssue {
+  code: string;
+  severity: "error" | "warning";
+  message: string;
+  stageId?: string;
+  outcome?: string;
+  path?: string;
+}
+
+export interface AnimusWorkflowValidationResult {
+  valid: boolean;
+  errors: AnimusWorkflowValidationIssue[];
+  warnings: AnimusWorkflowValidationIssue[];
+}
+
+export interface AnimusBuiltinActionFieldDescriptor {
+  name: string;
+  label: string;
+  type: "string" | "enum" | "number" | "boolean" | "textarea";
+  required?: boolean;
+  options?: string[];
+  defaultValue?: unknown;
+  description: string;
+}
+
+export interface AnimusBuiltinActionOutcomeDescriptor {
+  name: string;
+  description: string;
+  required?: boolean;
+}
+
+export interface AnimusBuiltinActionDescriptor {
+  id: AnimusBuiltinActionId;
+  name: string;
+  description: string;
+  inputFields: AnimusBuiltinActionFieldDescriptor[];
+  outcomes: AnimusBuiltinActionOutcomeDescriptor[];
+}
+
+export interface AnimusWorkflowTemplateEntry {
+  id: "blank" | "feature" | "bugfix" | "default";
+  name: string;
+  description: string;
+  definition: AnimusWorkflowDefinition;
+  yaml: string;
+}
+
+export interface AnimusWorkflowDraft {
+  id: string;
+  factoryId: string;
+  chatId: string | null;
+  workflowId: string;
+  yaml: string;
+  definitionJson: string;
+  validationJson: string;
+  simulationJson: string | null;
+  savedWorkflowId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AnimusWorkflowSimulationStep {
+  step: number;
+  stageId: string;
+  stageName: string;
+  kind: "agent" | "action";
+  executor: string;
+  attempt: number;
+  outcome: string;
+  transitionType: "stage" | "escalation" | "terminal" | "guardrail_blocked";
+  nextStageId?: string;
+  loopKey?: string;
+  loopCount?: number;
+  maxAttempts?: number;
+  note?: string;
+}
+
+export interface AnimusWorkflowSimulationEscalation {
+  step: number;
+  stageId: string;
+  mode: "choice" | "clarification";
+  reason: string;
+  chosen?: string;
+  options?: Array<{ id: string; label: string }>;
+  blockedByGuardrail?: boolean;
+}
+
+export interface AnimusWorkflowSimulationResult {
+  valid: boolean;
+  validation: AnimusWorkflowValidationResult;
+  completed: boolean;
+  terminalStatus?: "completed" | "failed";
+  terminalSummary?: string;
+  pausedAtEscalation?: AnimusWorkflowSimulationEscalation;
+  blockedByGuardrail: boolean;
+  steps: AnimusWorkflowSimulationStep[];
+  escalations: AnimusWorkflowSimulationEscalation[];
+  finalLoopCounts: Record<string, number>;
+  fixLoopCount: number;
+}
+
+export interface AnimusWorkflowRuntimeState {
+  loopCounts: Record<string, number>;
+  extraAttempts: Record<string, number>;
+  stageExecutions: number;
+  clarifications: Array<{
+    stageId: string;
+    prompt: string;
+    reply: string;
+    at: string;
+  }>;
+  stageOutputs: Record<
+    string,
+    {
+      outcome: string;
+      output: Record<string, unknown>;
+      evidence: Record<string, unknown>;
+      attempt: number;
+    }
+  >;
+}
+
+export interface AnimusWorkflowStageRun {
+  id: string;
+  runId: string;
+  ordinal: number;
+  stageId: string;
+  stageName: string;
+  kind: "agent" | "action";
+  executorRef: string;
+  attempt: number;
+  status: "running" | "completed" | "failed" | "interrupted";
+  inputsJson: string;
+  outcome: string | null;
+  evidenceJson: string;
+  outputJson: string;
+  selectedTransitionJson: string | null;
+  sessionId: string | null;
+  turnId: string | null;
+  errorMessage: string | null;
+  preSnapshotJson: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface AnimusMigratePlaybooksResult {
+  convertedWorkflows: string[];
+  directDelegationPlaybooks: string[];
+  updatedTriggers: string[];
+  remainingLegacyPlaybooks: string[];
+  config: AnimusFactoryConfigPayload["config"];
 }
 
 export interface AnimusTriggerConfig {
@@ -471,7 +735,7 @@ export interface AnimusTriggerConfig {
   query?: string;
   events?: Array<"issue_opened" | "pr_comment_merge" | "pr_review_changes" | "pr_ci_failed">;
   merge_comment_patterns?: string[];
-  playbook?: string;
+  workflow?: string;
   comment_on_escalation?: boolean;
   schedule?: string;
   action?: "run" | "retrospective";
@@ -520,7 +784,8 @@ export interface AnimusFactoryConfigPayload {
       };
     };
     agents: Record<string, AnimusAgentConfig>;
-    playbooks: Record<string, AnimusPlaybookConfig>;
+    workflows: Record<string, AnimusLoadedWorkflow>;
+    legacyPlaybooks: string[];
     warnings: string[];
   };
   availableSkills: string[];
@@ -747,44 +1012,79 @@ export const animusClient = {
       `/factories/${encodeURIComponent(factoryId)}/agents/${encodeURIComponent(agentId)}`,
       { method: "DELETE" },
     ),
-  savePlaybook: (
-    factoryId: string,
-    playbookId: string,
-    body: {
-      name: string;
-      description?: string;
-      when_to_use?: string;
-      hooks?: AnimusPlaybookHooks;
-      body: string;
-    },
-  ) =>
-    apiRequest<{ config: AnimusFactoryConfigPayload["config"] }>(
-      `/factories/${encodeURIComponent(factoryId)}/playbooks/${encodeURIComponent(playbookId)}`,
-      { method: "PUT", body: JSON.stringify(body) },
+  // Built-in Actions, Templates & Workflows
+  listBuiltinActions: async () =>
+    (await apiRequest<{ actions: AnimusBuiltinActionDescriptor[] }>("/actions")).actions,
+  listWorkflowTemplates: async (factoryId?: string) =>
+    (
+      await apiRequest<{ templates: AnimusWorkflowTemplateEntry[] }>(
+        `/workflow-templates${factoryId ? `?factory=${encodeURIComponent(factoryId)}` : ""}`,
+      )
+    ).templates,
+  listWorkflows: (factoryId: string) =>
+    apiRequest<{ workflows: AnimusLoadedWorkflow[]; legacyPlaybooks: string[] }>(
+      `/factories/${encodeURIComponent(factoryId)}/workflows`,
     ),
-  generatePlaybook: (
+  saveWorkflow: (
     factoryId: string,
-    body: {
-      prompt: string;
-      current?: {
-        id?: string;
-        name?: string;
-        description?: string;
-        when_to_use?: string;
-        hooks?: AnimusPlaybookHooks;
-        body?: string;
-      };
-    },
+    workflowId: string,
+    body: { yaml?: string; definition?: AnimusWorkflowDefinition },
   ) =>
-    apiRequest<{ draft: AnimusGeneratedPlaybookDraft }>(
-      `/factories/${encodeURIComponent(factoryId)}/playbooks/generate`,
-      { method: "POST", body: JSON.stringify(body) },
-    ),
-  deletePlaybook: (factoryId: string, playbookId: string) =>
+    apiRequest<{
+      config: AnimusFactoryConfigPayload["config"];
+      workflow: AnimusLoadedWorkflow;
+    }>(`/factories/${encodeURIComponent(factoryId)}/workflows/${encodeURIComponent(workflowId)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteWorkflow: (factoryId: string, workflowId: string) =>
     apiRequest<{ config: AnimusFactoryConfigPayload["config"] }>(
-      `/factories/${encodeURIComponent(factoryId)}/playbooks/${encodeURIComponent(playbookId)}`,
+      `/factories/${encodeURIComponent(factoryId)}/workflows/${encodeURIComponent(workflowId)}`,
       { method: "DELETE" },
     ),
+  validateWorkflow: (
+    factoryId: string,
+    body: { yaml?: string; definition?: AnimusWorkflowDefinition; workflowId?: string },
+  ) =>
+    apiRequest<AnimusWorkflowValidationResult>(
+      `/factories/${encodeURIComponent(factoryId)}/workflows/validate`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  simulateWorkflow: (
+    factoryId: string,
+    body: {
+      yaml?: string;
+      definition?: AnimusWorkflowDefinition;
+      workflowId?: string;
+      stageOutcomes?: Record<string, string | string[]>;
+      escalationChoices?: Record<string, string | string[]>;
+      maxSteps?: number;
+    },
+  ) =>
+    apiRequest<AnimusWorkflowSimulationResult>(
+      `/factories/${encodeURIComponent(factoryId)}/workflows/simulate`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  migrateWorkflows: (
+    factoryId: string,
+    body?: { customWorkflows?: Record<string, AnimusWorkflowDefinition> },
+  ) =>
+    apiRequest<AnimusMigratePlaybooksResult>(
+      `/factories/${encodeURIComponent(factoryId)}/workflows/migrate`,
+      { method: "POST", body: JSON.stringify(body ?? {}) },
+    ),
+  listWorkflowDrafts: async (factoryId: string) =>
+    (
+      await apiRequest<{ drafts: AnimusWorkflowDraft[] }>(
+        `/factories/${encodeURIComponent(factoryId)}/workflow-drafts`,
+      )
+    ).drafts,
+  getWorkflowDraft: async (draftId: string) =>
+    (
+      await apiRequest<{ draft: AnimusWorkflowDraft }>(
+        `/workflow-drafts/${encodeURIComponent(draftId)}`,
+      )
+    ).draft,
 
   // Inbox & Runs
   listInbox: async (factory?: string) =>
@@ -800,7 +1100,7 @@ export const animusClient = {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return (await apiRequest<{ runs: AnimusRun[] }>(`/runs${suffix}`)).runs;
   },
-  startRun: async (body: { factory: string; prompt: string; playbook?: string }) =>
+  startRun: async (body: { factory: string; prompt: string; workflow?: string }) =>
     (
       await apiRequest<{ run: AnimusRun }>("/runs", {
         method: "POST",
@@ -817,15 +1117,16 @@ export const animusClient = {
     reason?: string,
     steer = false,
     approvalId?: string,
+    choiceId?: string,
   ) =>
     apiRequest<{ approval: AnimusApproval }>(`/runs/${encodeURIComponent(runId)}/approve`, {
       method: "POST",
-      body: JSON.stringify({ approved, reason, steer, approvalId }),
+      body: JSON.stringify({ approved, reason, steer, approvalId, choiceId }),
     }),
-  replyRun: (runId: string, message: string, approvalId?: string) =>
+  replyRun: (runId: string, message: string, approvalId?: string, choiceId?: string) =>
     apiRequest<{ approval: AnimusApproval }>(`/runs/${encodeURIComponent(runId)}/reply`, {
       method: "POST",
-      body: JSON.stringify({ message, approvalId }),
+      body: JSON.stringify({ message, approvalId, choiceId }),
     }),
   resumeRun: (runId: string, message?: string) =>
     apiRequest<{ run: AnimusRun }>(`/runs/${encodeURIComponent(runId)}/resume`, {

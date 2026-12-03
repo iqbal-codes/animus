@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { LoadedWorkflow } from "../workflows/schema.ts";
 
 export const THINKING_LEVELS = ["off", "low", "medium", "high", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
@@ -198,6 +199,7 @@ export const triggerConfigSchema = z.discriminatedUnion("type", [
     query: z.string().min(1).default("is:issue is:open label:animus:ready"),
     events: z.array(z.enum(GITHUB_AUTOMATION_EVENTS)).default(["issue_opened"]),
     merge_comment_patterns: z.array(z.string().min(1)).default(["^lgtm\\b", "^/merge\\b"]),
+    workflow: z.string().min(1).optional(),
     playbook: z.string().min(1).optional(),
     comment_on_escalation: z.boolean().default(true),
   }),
@@ -208,6 +210,7 @@ export const triggerConfigSchema = z.discriminatedUnion("type", [
     schedule: z.string().min(1),
     action: z.enum(["run", "retrospective"]).default("run"),
     prompt: z.string().optional(),
+    workflow: z.string().min(1).optional(),
     playbook: z.string().min(1).optional(),
   }),
   z.object({
@@ -217,6 +220,7 @@ export const triggerConfigSchema = z.discriminatedUnion("type", [
     source: z.enum(["sentry", "github", "generic"]).default("generic"),
     secret_env: z.string().min(1).optional(),
     prompt_template: z.string().optional(),
+    workflow: z.string().min(1).optional(),
     playbook: z.string().min(1).optional(),
   }),
 ]);
@@ -438,35 +442,12 @@ export interface LoadedAgentConfig extends Omit<AgentYaml, "system_prompt" | "sy
   sourceFile: string;
 }
 
-export const playbookFrontmatterSchema = z.object({
-  id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/),
-  name: z.string().min(1),
-  description: z.string().default(""),
-  when_to_use: z.string().default(""),
-  hooks: z
-    .object({
-      after_agent: z.record(z.string(), z.array(deliveryHookSchema)).default({}),
-    })
-    .prefault({}),
-});
-
-export type PlaybookFrontmatter = z.infer<typeof playbookFrontmatterSchema>;
-
-export interface LoadedPlaybook {
-  id: string;
-  name: string;
-  description: string;
-  whenToUse: string;
-  hooks: PlaybookFrontmatter["hooks"];
-  body: string;
-  sourceFile: string;
-}
-
 export interface LoadedFactoryConfig {
   repoPath: string;
   configDir: string;
   factory: FactoryYaml;
   agents: Record<string, LoadedAgentConfig>;
-  playbooks: Record<string, LoadedPlaybook>;
+  workflows: Record<string, LoadedWorkflow>;
+  legacyPlaybooks: string[];
   warnings: string[];
 }

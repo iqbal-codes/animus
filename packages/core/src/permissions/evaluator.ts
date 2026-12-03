@@ -85,7 +85,7 @@ const ORCHESTRATOR_MCP_TOOLS = new Set([
   "list_artifacts",
   "read_artifact",
   "load_skill",
-  "select_playbook",
+  "start_workflow",
   "spawn_agent",
   "send_agent",
   "wait_agents",

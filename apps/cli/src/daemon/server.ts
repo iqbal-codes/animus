@@ -6,14 +6,15 @@ import {
   ArtifactStore,
   authenticateAcpRuntime,
   browseLocalDirectories,
+  buildWorkflowTemplates,
   ControlChatEngine,
   ControlChatMcpRegistry,
   CredentialStore,
   deleteAgentConfig,
-  deletePlaybookConfig,
+  deleteWorkflowConfig,
   discoverAvailableSkills,
   ensureAnimusDirs,
-  generatePlaybookDraft,
+  FactoryConfigError,
   getSystemdServiceStatus,
   GitHubPoller,
   GitWorktreeManager,
@@ -21,10 +22,13 @@ import {
   inspectHostEnvironment,
   inspectRepository,
   installSystemdUserService,
+  listBuiltinActions,
   loadFactoryConfig,
   McpSessionRegistry,
+  migrateFactoryPlaybooks,
   openAnimusDb,
   OperatorNotifier,
+  parseWorkflowYaml,
   probeAcpRuntime,
   readAcpDiscovery,
   resolveAnimusPaths,
@@ -33,11 +37,15 @@ import {
   PullRequestWatchService,
   saveAgentConfig,
   saveFactoryYaml,
-  savePlaybookConfig,
+  saveWorkflowConfig,
+  simulateWorkflow,
+  stringifyWorkflowYaml,
   syncAcpDiscovery,
   TriggerScheduler,
   uninstallSystemdUserService,
   UserConfigStore,
+  validateWorkflow,
+  workflowYamlSchema,
   WorkspaceHookSupervisor,
   type AcpProbeResult,
   type AgentYaml,
@@ -46,8 +54,8 @@ import {
   type InitFactoryOptions,
   type InstalledRuntimeInfo,
   type LearningStatus,
-  type PlaybookFrontmatter,
   type RunEventRow,
+  type WorkflowYaml,
 } from "@animus/core";
 import type { DeliveryCommand } from "@animus/core/delivery/commands";
 import { Hono } from "hono";
@@ -72,6 +80,7 @@ export interface StartDaemonOptions {
   disableNotifications?: boolean;
   startTriggers?: boolean;
   deliveryCommand?: DeliveryCommand;
+  ciPollIntervalMs?: number;
 }
 
 export interface RunningDaemon {
@@ -130,6 +139,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     notifier,
     retroStore,
     deliveryCommand: options.deliveryCommand,
+    ciPollIntervalMs: options.ciPollIntervalMs,
     getDaemonBaseUrl: () => baseUrl,
     getMcpBridgeSpawn: () => ({
       command: process.execPath,
@@ -430,76 +440,204 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     }
   });
 
-  app.post("/api/v1/factories/:id/playbooks/generate", async (c) => {
-    const factory = engine.getFactory(c.req.param("id"));
-    if (!factory) return c.json({ error: "Factory not found" }, 404);
-    try {
-      const body = (await c.req.json()) as {
-        prompt?: string;
-        current?: {
-          id?: string;
-          name?: string;
-          description?: string;
-          when_to_use?: string;
-          body?: string;
-          hooks?: PlaybookFrontmatter["hooks"];
-        };
-      };
-      if (!body.prompt?.trim()) {
-        return c.json({ error: "Workflow description prompt is required." }, 400);
+  // ---- Built-in Action Catalog & Workflow Templates ----
+  app.get("/api/v1/actions", (c) => {
+    return c.json({ actions: listBuiltinActions() });
+  });
+
+  app.get("/api/v1/workflow-templates", (c) => {
+    const factoryParam = c.req.query("factory");
+    let agentIds: string[] | undefined;
+    if (factoryParam) {
+      const factory = engine.getFactory(factoryParam);
+      if (factory) {
+        try {
+          agentIds = Object.keys(loadFactoryConfig(factory.repoPath).agents);
+        } catch {
+          // Use default agent mapping
+        }
       }
-      const factoryConfig = loadFactoryConfig(factory.repoPath);
-      const draft = await generatePlaybookDraft({
-        paths,
-        runtimeRegistry,
-        credentials,
-        controlMcpRegistry,
-        getDaemonBaseUrl: () => baseUrl,
-        getMcpBridgeSpawn: () => ({
-          command: process.execPath,
-          args: [cliEntryPath, "_mcp-bridge"],
-        }),
-        factoryConfig,
-        prompt: body.prompt,
-        current: body.current,
-        abortSignal: c.req.raw.signal,
+    }
+    const templates = buildWorkflowTemplates(agentIds);
+    return c.json({ templates: Object.values(templates) });
+  });
+
+  app.get("/api/v1/factories/:id/workflows", (c) => {
+    const factory = engine.getFactory(c.req.param("id"));
+    if (!factory) return c.json({ error: "Factory not found" }, 404);
+    try {
+      const config = loadFactoryConfig(factory.repoPath);
+      return c.json({
+        workflows: Object.values(config.workflows),
+        legacyPlaybooks: config.legacyPlaybooks,
       });
-      return c.json({ draft });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
   });
 
-  app.put("/api/v1/factories/:id/playbooks/:playbookId", async (c) => {
+  app.put("/api/v1/factories/:id/workflows/:workflowId", async (c) => {
     const factory = engine.getFactory(c.req.param("id"));
     if (!factory) return c.json({ error: "Factory not found" }, 404);
     try {
+      const body = (await c.req.json()) as { yaml?: string; definition?: WorkflowYaml };
+      const saved = saveWorkflowConfig(factory.repoPath, {
+        id: c.req.param("workflowId"),
+        yaml: body.yaml,
+        definition: body.definition,
+      });
+      return c.json({ config: saved.config, workflow: saved.workflow });
+    } catch (error) {
+      return c.json(
+        {
+          error: error instanceof Error ? error.message : String(error),
+          issues: error instanceof FactoryConfigError ? error.issues : undefined,
+        },
+        400,
+      );
+    }
+  });
+
+  app.delete("/api/v1/factories/:id/workflows/:workflowId", (c) => {
+    const factory = engine.getFactory(c.req.param("id"));
+    if (!factory) return c.json({ error: "Factory not found" }, 404);
+    try {
+      const saved = deleteWorkflowConfig(factory.repoPath, c.req.param("workflowId"));
+      return c.json({ config: saved });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  const parseWorkflowPayload = (
+    body: { yaml?: string; definition?: unknown; workflowId?: string },
+    config: ReturnType<typeof loadFactoryConfig>,
+  ): { definition: WorkflowYaml; yaml: string } => {
+    if (typeof body.yaml === "string") {
+      const def = parseWorkflowYaml(body.yaml);
+      return { definition: def, yaml: body.yaml };
+    }
+    if (body.definition) {
+      const def = workflowYamlSchema.parse(body.definition);
+      return { definition: def, yaml: stringifyWorkflowYaml(def) };
+    }
+    if (body.workflowId && config.workflows[body.workflowId]) {
+      const wf = config.workflows[body.workflowId]!;
+      const { sourceFile: _sf, yaml, ...def } = wf;
+      return { definition: def, yaml };
+    }
+    throw new Error("Provide `yaml`, `definition`, or `workflowId`.");
+  };
+
+  app.post("/api/v1/factories/:id/workflows/validate", async (c) => {
+    const factory = engine.getFactory(c.req.param("id"));
+    if (!factory) return c.json({ error: "Factory not found" }, 404);
+    try {
+      const config = loadFactoryConfig(factory.repoPath);
       const body = (await c.req.json()) as {
-        name: string;
-        description?: string;
-        when_to_use?: string;
-        hooks?: PlaybookFrontmatter["hooks"];
-        body: string;
+        yaml?: string;
+        definition?: unknown;
+        workflowId?: string;
       };
-      const saved = savePlaybookConfig(factory.repoPath, {
-        ...body,
-        id: c.req.param("playbookId"),
+      const { definition } = parseWorkflowPayload(body, config);
+      const validation = validateWorkflow(definition, {
+        agents: config.agents,
+        artifactKinds: config.factory.artifacts,
+        guardrails: config.factory.guardrails,
+        orchestratorAgentId: config.factory.orchestrator_agent,
       });
-      return c.json({ config: saved });
+      return c.json(validation);
+    } catch (error) {
+      return c.json(
+        {
+          valid: false,
+          errors: [
+            {
+              code: "parse_error",
+              severity: "error",
+              message: error instanceof Error ? error.message : String(error),
+            },
+          ],
+          warnings: [],
+        },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/v1/factories/:id/workflows/simulate", async (c) => {
+    const factory = engine.getFactory(c.req.param("id"));
+    if (!factory) return c.json({ error: "Factory not found" }, 404);
+    try {
+      const config = loadFactoryConfig(factory.repoPath);
+      const body = (await c.req.json()) as {
+        yaml?: string;
+        definition?: unknown;
+        workflowId?: string;
+        stageOutcomes?: Record<string, string | string[]>;
+        escalationChoices?: Record<string, string | string[]>;
+        maxSteps?: number;
+      };
+      const { definition } = parseWorkflowPayload(body, config);
+      const simulation = simulateWorkflow(
+        definition,
+        {
+          agents: config.agents,
+          artifactKinds: config.factory.artifacts,
+          guardrails: config.factory.guardrails,
+          orchestratorAgentId: config.factory.orchestrator_agent,
+        },
+        {
+          stageOutcomes: body.stageOutcomes,
+          escalationChoices: body.escalationChoices,
+          maxSteps: body.maxSteps,
+        },
+      );
+      return c.json(simulation);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
   });
 
-  app.delete("/api/v1/factories/:id/playbooks/:playbookId", (c) => {
+  app.post("/api/v1/factories/:id/workflows/migrate", async (c) => {
     const factory = engine.getFactory(c.req.param("id"));
     if (!factory) return c.json({ error: "Factory not found" }, 404);
     try {
-      const saved = deletePlaybookConfig(factory.repoPath, c.req.param("playbookId"));
-      return c.json({ config: saved });
+      const body = (await c.req.json().catch(() => ({}))) as {
+        customWorkflows?: Record<string, WorkflowYaml>;
+      };
+      const activePlaybookRuns = engine
+        .listRuns({ factoryId: factory.id })
+        .filter(
+          (r) =>
+            (r.status === "open" || r.status === "waiting_human") &&
+            Boolean(r.selectedPlaybook) &&
+            r.executionMode !== "workflow",
+        )
+        .map((r) => r.id);
+      const result = migrateFactoryPlaybooks(factory.repoPath, {
+        activePlaybookRunIds: activePlaybookRuns,
+        customWorkflows: body.customWorkflows,
+      });
+      if (options.startTriggers !== false) {
+        scheduler.startAll();
+      }
+      return c.json(result);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
+  });
+
+  app.get("/api/v1/factories/:id/workflow-drafts", (c) => {
+    const factory = engine.getFactory(c.req.param("id"));
+    if (!factory) return c.json({ error: "Factory not found" }, 404);
+    return c.json({ drafts: controlChat.listWorkflowDrafts(factory.id) });
+  });
+
+  app.get("/api/v1/workflow-drafts/:draftId", (c) => {
+    const draft = controlChat.getWorkflowDraft(c.req.param("draftId"));
+    if (!draft) return c.json({ error: "Workflow draft not found" }, 404);
+    return c.json({ draft });
   });
 
   // ---- Inbox & Control Chat ----
@@ -599,7 +737,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         valid: true,
         name: config.factory.name,
         agents: Object.keys(config.agents),
-        playbooks: Object.keys(config.playbooks),
+        workflows: Object.keys(config.workflows),
         warnings: config.warnings,
       });
     } catch (error) {
@@ -640,14 +778,14 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
       const body = (await c.req.json()) as {
         factory: string;
         prompt: string;
-        playbook?: string;
+        workflow?: string;
         triggerType?: "manual" | "github_poll" | "cron";
         externalRef?: string;
       };
       const run = engine.startRun({
         factoryIdOrName: body.factory,
         prompt: body.prompt,
-        playbook: body.playbook,
+        workflow: body.workflow,
         triggerType: body.triggerType ?? "manual",
         externalRef: body.externalRef,
       });
@@ -882,6 +1020,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
           reason: z.string().optional(),
           steer: z.boolean().default(false),
           approvalId: z.string().min(1).optional(),
+          choiceId: z.string().min(1).optional(),
         })
         .parse(await c.req.json().catch(() => ({})));
       const approval = engine.approveRun(
@@ -890,6 +1029,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         body.reason,
         body.steer,
         body.approvalId,
+        body.choiceId,
       );
       return c.json({ approval });
     } catch (error) {
@@ -900,9 +1040,21 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
   app.post("/api/v1/runs/:id/reply", async (c) => {
     try {
       const body = z
-        .object({ message: z.string().min(1), approvalId: z.string().min(1).optional() })
+        .object({
+          message: z.string().optional().default(""),
+          approvalId: z.string().min(1).optional(),
+          choiceId: z.string().min(1).optional(),
+        })
+        .refine((v) => Boolean(v.message.trim() || v.choiceId), {
+          message: "Provide a message or choiceId.",
+        })
         .parse(await c.req.json());
-      const approval = engine.replyToRun(c.req.param("id"), body.message, body.approvalId);
+      const approval = engine.replyToRun(
+        c.req.param("id"),
+        body.message,
+        body.approvalId,
+        body.choiceId,
+      );
       return c.json({ approval });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);

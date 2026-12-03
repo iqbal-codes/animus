@@ -22,6 +22,7 @@ import {
   AssistantActivityToolRow,
   AssistantMarkdownText,
 } from "@animus/ui/components/assistant";
+import { Badge } from "@animus/ui/components/badge";
 import { Button } from "@animus/ui/components/button";
 import { Form, useAppForm } from "@animus/ui/components/form";
 import {
@@ -164,19 +165,60 @@ function TranscriptMessages() {
   ));
 }
 
-function AttentionStrip({
+interface EscalationChoiceOption {
+  id: string;
+  label: string;
+  description?: string;
+  blockedByGuardrail?: boolean;
+}
+
+export function AttentionStrip({
   approval,
+  artifacts = [],
   busy,
   onDecision,
 }: {
   approval: AnimusApproval;
+  artifacts?: AnimusRunInspection["artifacts"];
   busy: boolean;
-  onDecision: (approval: AnimusApproval, approved: boolean, note: string) => Promise<boolean>;
+  onDecision: (
+    approval: AnimusApproval,
+    approved: boolean,
+    note: string,
+    choiceId?: string,
+  ) => Promise<boolean>;
 }) {
   const context = readMetadata(approval.contextJson);
   const options = Array.isArray(context["options"])
     ? context["options"].filter((option): option is string => typeof option === "string")
     : [];
+  const choiceOptions: EscalationChoiceOption[] = Array.isArray(context["choiceOptions"])
+    ? context["choiceOptions"].filter((item): item is EscalationChoiceOption =>
+        Boolean(
+          item &&
+          typeof item === "object" &&
+          typeof (item as EscalationChoiceOption).id === "string" &&
+          typeof (item as EscalationChoiceOption).label === "string",
+        ),
+      )
+    : [];
+  const isWorkflowEscalation = context["workflowEscalation"] === true;
+  const stageName = typeof context["stageName"] === "string" ? context["stageName"] : undefined;
+  const stageId = typeof context["stageId"] === "string" ? context["stageId"] : undefined;
+  const attempt = typeof context["attempt"] === "number" ? context["attempt"] : undefined;
+  const fixLoopCount =
+    typeof context["fixLoopCount"] === "number" ? context["fixLoopCount"] : undefined;
+  const maxFixLoops =
+    typeof context["maxFixLoops"] === "number" ? context["maxFixLoops"] : undefined;
+  const mode = context["mode"] === "clarification" ? "clarification" : "choice";
+  const hardCapReached =
+    choiceOptions.some((o) => o.blockedByGuardrail) ||
+    (fixLoopCount !== undefined && maxFixLoops !== undefined && fixLoopCount >= maxFixLoops);
+  const artifactIds = Array.isArray(context["artifactIds"])
+    ? context["artifactIds"].filter((id): id is string => typeof id === "string")
+    : [];
+  const artifactsById = new Map(artifacts.map((a) => [a.id, a]));
+
   const form = useAppForm({
     defaultValues: { note: "" },
     onSubmit: async ({ value }) => {
@@ -186,17 +228,78 @@ function AttentionStrip({
   return (
     <section
       aria-label="Run needs attention"
+      data-testid="attention-strip"
       className="border-t border-warning/50 bg-warning/10 px-3 py-3 sm:px-5"
     >
-      <div className="flex items-center gap-2 text-sm font-semibold">
+      <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
         <ShieldAlertIcon className="size-4 text-warning-subtle-foreground" aria-hidden="true" />
-        {approval.title}
+        <span>{approval.title}</span>
+        {stageName || stageId ? (
+          <Badge variant="outline" className="h-5 text-[10px]">
+            Stage: {stageName ?? stageId}
+            {attempt ? ` (#${attempt})` : ""}
+          </Badge>
+        ) : null}
+        {fixLoopCount !== undefined ? (
+          <Badge variant="outline" className="h-5 text-[10px]">
+            Fix loops: {fixLoopCount}
+            {maxFixLoops !== undefined ? `/${maxFixLoops}` : ""}
+          </Badge>
+        ) : null}
       </div>
       <p className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap text-xs text-muted-foreground">
         {approval.prompt}
       </p>
+      {hardCapReached ? (
+        <p
+          role="status"
+          data-testid="hard-cap-warning"
+          className="text-destructive mt-1.5 text-xs font-medium"
+        >
+          Factory fix-loop guardrail cap reached ({fixLoopCount}/{maxFixLoops}). Retry options
+          require manual intervention or aborting.
+        </p>
+      ) : null}
+      {artifactIds.length > 0 ? (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px]">
+          <span className="text-muted-foreground">Linked Artifacts:</span>
+          {artifactIds.map((aid) => {
+            const art = artifactsById.get(aid);
+            return (
+              <Badge key={aid} variant="secondary" className="h-5 text-[10px]">
+                {art ? art.title : aid}
+              </Badge>
+            );
+          })}
+        </div>
+      ) : null}
       <Form form={form} className="mt-2 gap-2">
-        {options.length ? (
+        {choiceOptions.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5" data-testid="escalation-choice-buttons">
+            {choiceOptions.map((opt) => (
+              <Button
+                key={opt.id}
+                type="button"
+                size="sm"
+                disabled={busy || Boolean(opt.blockedByGuardrail)}
+                variant={
+                  context["recommended"] === opt.id || context["recommended"] === opt.label
+                    ? "default"
+                    : "outline"
+                }
+                title={
+                  opt.blockedByGuardrail
+                    ? "Blocked by Factory max_fix_loops guardrail"
+                    : opt.description
+                }
+                onClick={() => void onDecision(approval, true, opt.label, opt.id)}
+              >
+                {opt.label}
+                {opt.blockedByGuardrail ? " (Cap Reached)" : ""}
+              </Button>
+            ))}
+          </div>
+        ) : options.length ? (
           <div className="flex flex-wrap gap-1.5">
             {options.map((option) => (
               <Button
@@ -211,29 +314,41 @@ function AttentionStrip({
             ))}
           </div>
         ) : null}
-        <form.AppField name="note">
-          {(field) => (
-            <field.TextareaField
-              label="Operator note"
-              placeholder="Add a decision or guidance…"
-              rows={2}
-            />
-          )}
-        </form.AppField>
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => void onDecision(approval, false, form.getFieldValue("note").trim())}
-          >
-            Deny &amp; Steer
-          </Button>
-          <Button type="submit" size="sm" disabled={busy}>
-            Approve
-          </Button>
-        </div>
+        {!isWorkflowEscalation || mode === "clarification" || choiceOptions.length === 0 ? (
+          <>
+            <form.AppField name="note">
+              {(field) => (
+                <field.TextareaField
+                  label={mode === "clarification" ? "Clarification reply" : "Operator note"}
+                  placeholder={
+                    mode === "clarification"
+                      ? "Reply with guidance to resume the Workflow…"
+                      : "Add a decision or guidance…"
+                  }
+                  rows={2}
+                />
+              )}
+            </form.AppField>
+            <div className="flex flex-wrap justify-end gap-2">
+              {!isWorkflowEscalation ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void onDecision(approval, false, form.getFieldValue("note").trim())
+                  }
+                >
+                  Deny &amp; Steer
+                </Button>
+              ) : null}
+              <Button type="submit" size="sm" disabled={busy}>
+                {mode === "clarification" ? "Send Reply & Resume" : "Approve"}
+              </Button>
+            </div>
+          </>
+        ) : null}
       </Form>
     </section>
   );
@@ -264,7 +379,12 @@ export function RunAgentChatPane({
   onExpand: () => void;
   onSend: (message: string) => Promise<boolean>;
   onStop: () => void;
-  onDecision: (approval: AnimusApproval, approved: boolean, note: string) => Promise<boolean>;
+  onDecision: (
+    approval: AnimusApproval,
+    approved: boolean,
+    note: string,
+    choiceId?: string,
+  ) => Promise<boolean>;
 }) {
   const buildRunTranscript = useMemo(() => createRunTranscript(), []);
   const messages = useMemo(
@@ -376,6 +496,7 @@ export function RunAgentChatPane({
           <AttentionStrip
             key={approval.id}
             approval={approval}
+            artifacts={inspection.artifacts}
             busy={busy}
             onDecision={onDecision}
           />

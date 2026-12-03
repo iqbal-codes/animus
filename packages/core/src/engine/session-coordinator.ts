@@ -29,6 +29,13 @@ export interface TurnResult {
   errorMessage?: string;
   settlementSummary?: string;
   deliveryError?: string;
+  workflowStarted?: boolean;
+  stageOutcome?: {
+    outcome: string;
+    summary: string;
+    artifactIds: string[];
+    data: Record<string, unknown>;
+  };
 }
 
 interface ActiveTurn {

@@ -11,6 +11,7 @@ import {
 import { parseAsString, useQueryState } from "nuqs";
 import { toast } from "sonner";
 
+import { Badge } from "@animus/ui/components/badge";
 import { Button } from "@animus/ui/components/button";
 import {
   Dialog,
@@ -34,6 +35,7 @@ import { RunDiffSheet } from "@/components/runs/run-diff-sheet";
 import { safeExternalUrl } from "@/components/runs/run-display";
 import { RunGanttTimeline } from "@/components/runs/run-gantt-timeline";
 import { RunMetadataTab } from "@/components/runs/run-metadata-tab";
+import { RunWorkflowTab } from "@/components/runs/run-workflow-tab";
 import { animusClient } from "@/lib/animus-client";
 import { animusKeys, useRunInspection, useRunLiveStream } from "@/lib/animus-queries";
 
@@ -171,28 +173,74 @@ export function RunDetailWorkspace({ runId }: { runId: string }) {
             : "grid-rows-[minmax(24rem,1fr)_auto] @min-[54rem]:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] @min-[54rem]:grid-rows-[minmax(0,1fr)] @min-[54rem]:overflow-hidden"
         }`}
       >
-        <RunAgentChatPane
-          inspection={inspection}
-          turns={turns}
-          events={events}
-          agentId={agentId}
-          selectedTurn={selectedTurn}
-          busy={busy}
-          expanded={expanded}
-          onSelect={selectAgent}
-          onExpand={() => setExpanded(!expanded)}
-          onSend={(message) =>
-            mutate(() => animusClient.sendRunMessage(runId, { message, agentId }))
-          }
-          onStop={() => stop(agentId)}
-          onDecision={(gate, approved, note) =>
-            mutate(() =>
-              approved && gate.type === "escalation" && note
-                ? animusClient.replyRun(runId, note, gate.id)
-                : animusClient.approveRun(runId, approved, note || undefined, !approved, gate.id),
-            )
-          }
-        />
+        <div className="flex min-h-0 min-w-0 flex-col">
+          {run.workflowId ? (
+            <div
+              data-testid="run-active-stage-bar"
+              className="bg-muted/30 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold">
+                  {inspection.workflow?.selectedWorkflowName ?? run.workflowName ?? run.workflowId}
+                </span>
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {run.workflowId}
+                </Badge>
+                {inspection.workflow?.currentStageId ? (
+                  <Badge variant="secondary" className="text-[10px]">
+                    Active Stage: {inspection.workflow.currentStageId} (#
+                    {inspection.workflow.currentStageAttempt})
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="text-[10px]">
+                    {run.status === "settled"
+                      ? "Workflow finished"
+                      : `${inspection.workflow?.stageRuns.length ?? 0} stage(s)`}
+                  </Badge>
+                )}
+              </div>
+              <span className="text-muted-foreground tabular-nums">
+                Fix loops: {run.fixLoopCount}
+                {inspection.guardrails ? `/${inspection.guardrails.max_fix_loops}` : ""}
+              </span>
+            </div>
+          ) : null}
+          <RunAgentChatPane
+            inspection={inspection}
+            turns={turns}
+            events={events}
+            agentId={agentId}
+            selectedTurn={selectedTurn}
+            busy={busy}
+            expanded={expanded}
+            onSelect={selectAgent}
+            onExpand={() => setExpanded(!expanded)}
+            onSend={(message) =>
+              mutate(() => animusClient.sendRunMessage(runId, { message, agentId }))
+            }
+            onStop={() => stop(agentId)}
+            onDecision={(gate, approved, note, choiceId) => {
+              const useReply = approved && gate.type === "escalation" && Boolean(choiceId || note);
+              return mutate(() => {
+                if (useReply) {
+                  return choiceId
+                    ? animusClient.replyRun(runId, note, gate.id, choiceId)
+                    : animusClient.replyRun(runId, note, gate.id);
+                }
+                return choiceId
+                  ? animusClient.approveRun(
+                      runId,
+                      approved,
+                      note || undefined,
+                      !approved,
+                      gate.id,
+                      choiceId,
+                    )
+                  : animusClient.approveRun(runId, approved, note || undefined, !approved, gate.id);
+              });
+            }}
+          />
+        </div>
         {!expanded ? (
           <aside
             aria-label="Run inspector"
@@ -206,6 +254,7 @@ export function RunDetailWorkspace({ runId }: { runId: string }) {
                   className="h-14 min-w-full justify-start px-2"
                 >
                   <TabsTrigger value="timeline">Timeline</TabsTrigger>
+                  <TabsTrigger value="workflow">Workflow</TabsTrigger>
                   <TabsTrigger value="agents">Agents</TabsTrigger>
                   <TabsTrigger value="artifacts">Artifacts</TabsTrigger>
                   <TabsTrigger value="metadata">Metadata</TabsTrigger>
@@ -218,6 +267,9 @@ export function RunDetailWorkspace({ runId }: { runId: string }) {
                   selectedAgentId={agentId}
                   onSelect={selectAgent}
                 />
+              </TabsContent>
+              <TabsContent value="workflow" className="min-h-0 overflow-auto p-4">
+                <RunWorkflowTab inspection={inspection} />
               </TabsContent>
               <TabsContent value="agents" className="min-h-0 overflow-auto p-4">
                 <RunAgentsTab agents={agents} onSelect={selectAgent} onStop={stop} busy={busy} />

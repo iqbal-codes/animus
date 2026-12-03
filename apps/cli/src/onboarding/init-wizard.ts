@@ -355,7 +355,7 @@ export async function runProjectInitWizard(options: InitWizardOptions): Promise<
 
   const summary = [
     `Directory:    ${result.configDir} (${result.createdFiles.length} files)`,
-    `Validated:    ${validated.factory.name} (${Object.keys(validated.agents).length} agents, ${Object.keys(validated.playbooks).length} playbooks)`,
+    `Validated:    ${validated.factory.name} (${Object.keys(validated.agents).length} agents, ${Object.keys(validated.workflows).length} workflows)`,
     `Merge policy: ${mergeMode}`,
     `Registered:   ${registeredLabel}`,
     "",

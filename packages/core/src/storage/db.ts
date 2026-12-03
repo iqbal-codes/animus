@@ -32,6 +32,14 @@ CREATE TABLE IF NOT EXISTS runs (
   prompt TEXT NOT NULL,
   status TEXT NOT NULL,
   selected_playbook TEXT,
+  execution_mode TEXT NOT NULL DEFAULT 'direct',
+  preferred_workflow TEXT,
+  selected_workflow_id TEXT,
+  selected_workflow_name TEXT,
+  workflow_definition_json TEXT,
+  current_stage_id TEXT,
+  current_stage_attempt INTEGER NOT NULL DEFAULT 0,
+  workflow_state_json TEXT NOT NULL DEFAULT '{}',
   worktree_path TEXT,
   branch_name TEXT,
   pr_url TEXT,
@@ -227,6 +235,49 @@ CREATE TABLE IF NOT EXISTS run_telemetry (
   recorded_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS workflow_stage_runs (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL,
+  stage_id TEXT NOT NULL,
+  stage_name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  executor_ref TEXT NOT NULL,
+  attempt INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL,
+  inputs_json TEXT NOT NULL DEFAULT '{}',
+  outcome TEXT,
+  evidence_json TEXT NOT NULL DEFAULT '{}',
+  output_json TEXT NOT NULL DEFAULT '{}',
+  selected_transition_json TEXT,
+  session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+  turn_id TEXT,
+  error_message TEXT,
+  pre_snapshot_json TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS workflow_stage_runs_run_ordinal_idx
+  ON workflow_stage_runs(run_id, ordinal);
+CREATE INDEX IF NOT EXISTS workflow_stage_runs_run_idx ON workflow_stage_runs(run_id);
+
+CREATE TABLE IF NOT EXISTS workflow_drafts (
+  id TEXT PRIMARY KEY,
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+  chat_id TEXT,
+  workflow_id TEXT NOT NULL,
+  yaml TEXT NOT NULL,
+  definition_json TEXT NOT NULL,
+  validation_json TEXT NOT NULL DEFAULT '{}',
+  simulation_json TEXT,
+  saved_workflow_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS workflow_drafts_factory_idx ON workflow_drafts(factory_id, updated_at);
+
 CREATE INDEX IF NOT EXISTS runs_factory_status_idx ON runs(factory_id, status);
 CREATE INDEX IF NOT EXISTS run_events_run_id_idx ON run_events(run_id, id);
 CREATE INDEX IF NOT EXISTS artifacts_run_id_idx ON artifacts(run_id, kind);
@@ -269,6 +320,14 @@ const SCHEMA_MIGRATIONS = [
   "ALTER TABLE control_chats ADD COLUMN harness_id TEXT",
   "ALTER TABLE control_chats ADD COLUMN model TEXT",
   "ALTER TABLE control_chats ADD COLUMN thinking_level TEXT",
+  "ALTER TABLE runs ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'direct'",
+  "ALTER TABLE runs ADD COLUMN preferred_workflow TEXT",
+  "ALTER TABLE runs ADD COLUMN selected_workflow_id TEXT",
+  "ALTER TABLE runs ADD COLUMN selected_workflow_name TEXT",
+  "ALTER TABLE runs ADD COLUMN workflow_definition_json TEXT",
+  "ALTER TABLE runs ADD COLUMN current_stage_id TEXT",
+  "ALTER TABLE runs ADD COLUMN current_stage_attempt INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE runs ADD COLUMN workflow_state_json TEXT NOT NULL DEFAULT '{}'",
 ];
 
 const MIGRATE_RUN_LIFECYCLE = `
