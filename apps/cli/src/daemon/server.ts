@@ -13,6 +13,7 @@ import {
   deletePlaybookConfig,
   discoverAvailableSkills,
   ensureAnimusDirs,
+  generatePlaybookDraft,
   getSystemdServiceStatus,
   GitHubPoller,
   GitWorktreeManager,
@@ -45,6 +46,7 @@ import {
   type InitFactoryOptions,
   type InstalledRuntimeInfo,
   type LearningStatus,
+  type PlaybookFrontmatter,
   type RunEventRow,
 } from "@animus/core";
 import type { DeliveryCommand } from "@animus/core/delivery/commands";
@@ -428,6 +430,46 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
     }
   });
 
+  app.post("/api/v1/factories/:id/playbooks/generate", async (c) => {
+    const factory = engine.getFactory(c.req.param("id"));
+    if (!factory) return c.json({ error: "Factory not found" }, 404);
+    try {
+      const body = (await c.req.json()) as {
+        prompt?: string;
+        current?: {
+          id?: string;
+          name?: string;
+          description?: string;
+          when_to_use?: string;
+          body?: string;
+          hooks?: PlaybookFrontmatter["hooks"];
+        };
+      };
+      if (!body.prompt?.trim()) {
+        return c.json({ error: "Workflow description prompt is required." }, 400);
+      }
+      const factoryConfig = loadFactoryConfig(factory.repoPath);
+      const draft = await generatePlaybookDraft({
+        paths,
+        runtimeRegistry,
+        credentials,
+        controlMcpRegistry,
+        getDaemonBaseUrl: () => baseUrl,
+        getMcpBridgeSpawn: () => ({
+          command: process.execPath,
+          args: [cliEntryPath, "_mcp-bridge"],
+        }),
+        factoryConfig,
+        prompt: body.prompt,
+        current: body.current,
+        abortSignal: c.req.raw.signal,
+      });
+      return c.json({ draft });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
   app.put("/api/v1/factories/:id/playbooks/:playbookId", async (c) => {
     const factory = engine.getFactory(c.req.param("id"));
     if (!factory) return c.json({ error: "Factory not found" }, 404);
@@ -436,6 +478,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         name: string;
         description?: string;
         when_to_use?: string;
+        hooks?: PlaybookFrontmatter["hooks"];
         body: string;
       };
       const saved = savePlaybookConfig(factory.repoPath, {

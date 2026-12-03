@@ -4,7 +4,8 @@ description: Analyzes completed or anomalous Runs to capture Learnings and
   propose .animus/ improvements.
 harness: agy-multi
 model: gemini-4-hydrogen
-thinking_level: high
+thinking_level: medium
+context_mode: resume
 harness_options: {}
 permission_profile: custom
 permissions:
@@ -17,7 +18,7 @@ permissions:
   tools:
     read: true
     write: false
-    execute: false
+    execute: true
     fetch: false
     mcp: true
 skills: []

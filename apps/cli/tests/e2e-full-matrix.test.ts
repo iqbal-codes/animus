@@ -391,10 +391,10 @@ system_prompt: Implement changes following conventions.
       const dev1 = await readArtJson(prArts[0]!.id);
       const dev2 = await readArtJson(prArts[1]!.id);
 
-      // Context documents + Skills + External Stdio MCP + Secret Interpolation + Artifact Handoff + Dynamic read_artifact
+      // Context documents, scoped Skills and MCPs, and on-demand Artifact handoff.
       expect(dev1["hasConventionDoc"]).toBe(true);
       expect(dev1["hasQaDoc"]).toBe(false);
-      expect(dev1["hasInjectedTicketHandoff"]).toBe(true);
+      expect(dev1["hasInjectedTicketHandoff"]).toBe(false);
       expect(dev1["dynamicReadTicketOk"]).toBe(true);
       expect(dev1["ownSkillLoaded"]).toBe(true);
       expect(dev1["otherSkillDenied"]).toBe(true);
@@ -418,7 +418,8 @@ system_prompt: Implement changes following conventions.
       expect(dev2["hadPriorMemory"]).toBe(false);
       expect(dev2["pid"]).not.toBe(dev1["pid"]); // Brand-new OS process
       expect(dev2["acpSessionId"]).not.toBe(dev1["acpSessionId"]); // Brand-new ACP session
-      expect(dev2["hasInjectedQaFailure"]).toBe(true); // Received fresh QA failure artifact
+      expect(dev2["hasInjectedQaFailure"]).toBe(false);
+      expect(dev2["dynamicReadQaFailureOk"]).toBe(true);
 
       const fullstackSessions = done.sessions.filter((s) => s.agentId === "fullstack");
       expect(fullstackSessions).toHaveLength(1);

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FC } from "react";
+import type { TextMessagePartProps } from "@assistant-ui/react";
 import {
   MarkdownTextPrimitive,
   memoizeMarkdownComponents,
@@ -134,11 +135,14 @@ const markdownComponents = memoizeMarkdownComponents({
 
 const remarkPlugins = [remarkGfm];
 
-export function AssistantMarkdownText() {
+export function AssistantMarkdownText({
+  smooth,
+}: Partial<TextMessagePartProps> & { smooth?: boolean }) {
   return (
     <MarkdownTextPrimitive
       remarkPlugins={remarkPlugins}
       components={markdownComponents}
+      smooth={smooth}
       className="min-w-0 max-w-full text-sm leading-relaxed text-start wrap-break-word"
     />
   );

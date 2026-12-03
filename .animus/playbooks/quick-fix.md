@@ -1,14 +1,14 @@
 ---
 id: quick-fix
 name: Quick Fix
-description: Short, low-cost path for trivial copy, typo, or config tweaks.
-when_to_use: Single-file typos, docs edits, or non-behavioral changes with low risk.
+description: Direct implement-and-review path for small, well-scoped tweaks.
+when_to_use: Clear single-area UI tweaks, copy edits, config changes, or docs updates with unambiguous behavior.
 hooks:
   after_agent:
     fullstack: [ensure_draft_pr, sync_pr]
     reviewer: [post_pr_review]
 ---
 
-1. Start `fullstack` to apply the change, run the relevant checks, and commit it in the Run Workspace.
-2. Start `reviewer` with the workspace diff and check results. The Factory posts the review to the draft PR.
-3. Call `settle_run` with the outcome.
+1. Skip `planner` and `qa`; spawn `fullstack` to implement the change, run checks, and commit on the Run branch.
+2. Spawn `reviewer` to audit the diff and submit `review` (`approve` or `request_changes`); address any findings in `fullstack` and re-review.
+3. Leave the PR for human review (auto-merge requires `qa` `test_cases`) and call `settle_run`.

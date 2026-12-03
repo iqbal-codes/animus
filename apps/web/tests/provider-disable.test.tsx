@@ -588,5 +588,67 @@ describe("Downstream Pickers Exclude Disabled Providers", () => {
       allDisabledClient.clear();
       await allDisabledView.cleanup();
     }
+
+    // Scenario D: Editing a custom-profile reviewer preserves allow_pr_review and context_mode
+    const saveCalls: Array<Record<string, unknown>> = [];
+    const saveSpy = spyOn(animusClient, "saveAgent").mockImplementation(
+      async (_factoryId, _agentId, body) => {
+        saveCalls.push(body);
+        return { config: { agents: {}, playbooks: {}, triggers: [] } } as never;
+      },
+    );
+    const reviewerAgent: AnimusAgentConfig = {
+      ...makeAgent("prov-enabled"),
+      id: "reviewer",
+      name: "Code Reviewer",
+      context_mode: "fresh",
+      permission_profile: "custom",
+      permissions: {
+        allow_write: [],
+        deny_write: [],
+        allow_commands: [],
+        deny_commands: [],
+        ask_commands: [],
+        allow_preview: false,
+        allow_pr_review: true,
+        tools: { read: true, write: false, execute: true, fetch: false, mcp: true },
+      },
+    };
+    const saveClient = createTestQueryClient();
+    const saveView = await renderWithQuery(
+      <AgentEditorDialog
+        open
+        onOpenChange={() => {}}
+        factoryId="fac_demo"
+        agent={reviewerAgent}
+        isNew={false}
+        orchestratorId="orchestrator"
+        installedProviders={[provEnabled]}
+        disabledProviders={[]}
+        availableSkillItems={[]}
+        configuredMcpNames={[]}
+        contextDocsDetected={[]}
+        autoLearnings={[]}
+      />,
+      saveClient,
+    );
+
+    try {
+      const saveBtn = Array.from(document.body.querySelectorAll('button[type="submit"]')).find(
+        (btn) => btn.textContent?.includes("Save Agent"),
+      ) as HTMLButtonElement | undefined;
+      expect(saveBtn).toBeDefined();
+      await act(async () => {
+        saveBtn?.click();
+      });
+      expect(saveCalls).toHaveLength(1);
+      const saved = saveCalls[0]!;
+      expect(saved["context_mode"]).toBe("fresh");
+      expect((saved["permissions"] as Record<string, unknown>)["allow_pr_review"]).toBe(true);
+    } finally {
+      saveSpy.mockRestore();
+      saveClient.clear();
+      await saveView.cleanup();
+    }
   });
 });

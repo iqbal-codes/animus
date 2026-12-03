@@ -512,21 +512,37 @@ export class GitHubDeliveryService {
       const event = { approve: "APPROVE", request_changes: "REQUEST_CHANGES", comment: "COMMENT" }[
         payload.verdict
       ];
-      const post = async (comments: typeof inline, text: string) => {
-        const result = await this.command(
+      const post = (comments: typeof inline, text: string, reviewEvent = event) =>
+        this.command(
           ["gh", "api", endpoint, "--method", "POST", "--input", "-"],
           cwd,
           {
             ...this.reviewTokens(),
             GH_HOST: repository.host,
           },
-          JSON.stringify({ commit_id: reviewedCommit, event, body: text, comments }),
+          JSON.stringify({ commit_id: reviewedCommit, event: reviewEvent, body: text, comments }),
         );
-        return result;
+      const postWithInlineFallback = async (reviewEvent: string, prefix?: string) => {
+        const formatBody = (unanchored: typeof fallback) =>
+          prefix ? `${prefix}\n\n${body(unanchored)}` : body(unanchored);
+        let attempt = await post(inline, formatBody(fallback), reviewEvent);
+        if (attempt.exitCode && inline.length && /422|validation failed/i.test(attempt.stderr)) {
+          attempt = await post([], formatBody(payload.inline_comments), reviewEvent);
+        }
+        return attempt;
       };
-      let result = await post(inline, body(fallback));
-      if (result.exitCode && inline.length && /422|validation failed/i.test(result.stderr)) {
-        result = await post([], body(payload.inline_comments));
+      let result = await postWithInlineFallback(event);
+      // GitHub rejects APPROVE / REQUEST_CHANGES on the PR author's own pull request with 422
+      // when no separate ANIMUS_REVIEW_GH_TOKEN is configured.
+      if (
+        result.exitCode &&
+        event !== "COMMENT" &&
+        /422|validation failed|own pull request/i.test(result.stderr)
+      ) {
+        result = await postWithInlineFallback(
+          "COMMENT",
+          `**Verdict:** \`${payload.verdict}\` *(posted as PR comment because GitHub rejects \`${event}\` on your own pull request)*`,
+        );
       }
       const review = reviewResponse.parse(
         JSON.parse(commandOutput(result, "Create GitHub review")),

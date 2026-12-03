@@ -442,7 +442,7 @@ export function createFactoryMcpServer(callbacks: FactoryToolsCallbacks): McpSer
           name,
           {
             description:
-              "Start a specialist Turn and immediately return its handle. Resume its context by default.",
+              "Start a specialist Turn and immediately return its handle. Resume its context by default. Use a concise task and pass Artifact IDs in artifact_ids so the specialist can read them on demand.",
             inputSchema: {
               agent_id: z.string().min(1),
               task: z.string().min(1),
@@ -506,7 +506,7 @@ export function createFactoryMcpServer(callbacks: FactoryToolsCallbacks): McpSer
         "delegate_agent",
         {
           description:
-            "Compatibility delegation. Returns the specialist result if available within 25 seconds. Use spawn_agent for asynchronous delegation.",
+            "Compatibility delegation. Returns the specialist result if available within 25 seconds. Use spawn_agent for asynchronous delegation. Use a concise task and pass Artifact IDs in artifact_ids.",
           inputSchema: {
             agent_id: z.string().min(1),
             task: z.string().min(1),

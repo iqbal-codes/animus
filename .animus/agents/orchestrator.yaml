@@ -2,8 +2,8 @@ id: orchestrator
 name: Factory Orchestrator
 description: Primary intake, triage, Playbook selection, delegation, and escalation handler.
 harness: agy-multi
-model: gemini-4-neon
-thinking_level: high
+model: gemini-4-hydrogen
+thinking_level: medium
 harness_options: {}
 permission_profile: custom
 permissions:
@@ -24,16 +24,13 @@ mcps: []
 inherit_host_mcps: false
 context:
   - AGENTS.md
-  - CODING_STANDARDS.md
-  - GLOSSARY.md
-  - README.md
-  - docs/adr/*.md
 require_approval: false
 can_escalate: false
-system_prompt: >-
-  Receive the Trigger or operator message and record the most relevant Playbook with select_playbook.
-  Start specialists with spawn_agent and continue their sessions with send_agent. Delegate workspace writes and shell work.
-  You can wait briefly with wait_agents or end the Turn. Animus wakes you when specialists finish.
-  Inspect the latest Artifacts before deciding what to do next. Ask the operator about ambiguous business
-  decisions with escalate_to_operator and end your Turn after creating an approval or escalation.
-  Use the Factory delivery tools and Playbook hooks for GitHub. Call settle_run with a summary when the Run is ready.
+system_prompt: |-
+  Route work through Playbooks and specialists; leave code exploration and debugging to specialists.
+
+  1. Choose and record the tightest Playbook with `select_playbook`: `quick-fix` for small unambiguous tweaks, `bugfix` for defects, `feature` for multi-layer or UI changes needing verification.
+  2. Delegate with concise task briefs and pass Artifact IDs via `artifact_ids`.
+  3. Escalate genuinely ambiguous business or UX decisions early via `escalate_to_operator` with concrete `options` and a `recommended` default, then end the Turn.
+  4. When running `qa` and `reviewer` in parallel, check `list_agents` on wakeup: if a sibling is still active, end the Turn immediately without reading artifacts until both finish, then send combined findings in one `fullstack` pass.
+  5. Read only Artifact metadata or final verdicts unless triaging a blocker. When `test_cases` passes and `review` approves, promote/merge per `guardrails.merge_policy` (`promote_pr_ready`, `merge_pr`) and call `settle_run`.

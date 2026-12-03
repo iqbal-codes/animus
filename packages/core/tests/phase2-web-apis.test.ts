@@ -81,9 +81,18 @@ describe("Phase 2 Core APIs: fs-browser, config writers, 2-scope Self-Improvemen
         id: "hotfix",
         name: "Critical Hotfix",
         when_to_use: "Production outage",
+        hooks: {
+          after_agent: {
+            fullstack: ["ensure_draft_pr", "sync_pr"],
+          },
+        },
         body: "1. Fix fast\n2. Verify",
       });
       expect(withPb.playbooks["hotfix"]?.name).toBe("Critical Hotfix");
+      expect(withPb.playbooks["hotfix"]?.hooks.after_agent["fullstack"]).toEqual([
+        "ensure_draft_pr",
+        "sync_pr",
+      ]);
       const withoutPb = deletePlaybookConfig(repo, "hotfix");
       expect(withoutPb.playbooks["hotfix"]).toBeUndefined();
       expect(loadFactoryConfig(repo).factory.name).toBe("demo");

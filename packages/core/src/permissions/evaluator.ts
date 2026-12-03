@@ -213,7 +213,9 @@ export class PermissionEvaluator {
 
     // 1b. Read & search tools (workspace-scoped, optionally overridden by tool policy)
     if ((kind === "read" || kind === "search") && !isWriteOp && !isExecOp) {
-      if (this.overrides.tools?.read === false) {
+      const onlyHarnessSpill =
+        kind === "read" && paths.length > 0 && paths.every((p) => inHarnessReadDir(p));
+      if (this.overrides.tools?.read === false && !onlyHarnessSpill) {
         return {
           decision: "deny",
           reason: "Read/search tools denied by agent tool policy.",

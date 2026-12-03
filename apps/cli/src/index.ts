@@ -72,7 +72,8 @@ export function createCliProgram(): Command {
     .description("Local-first, YAML-configured software factory engine and CLI")
     .version("0.1.0");
 
-  const cliEntryPath = resolve(import.meta.dir, "index.ts");
+  const cliEntryPath = import.meta.path;
+  const ensureDaemon = () => ensureDaemonClient({ cliEntryPath });
 
   // ---- setup (user-level onboarding) ----
   program
@@ -100,7 +101,7 @@ export function createCliProgram(): Command {
     .option("--port <port>", "Local port for serving built web UI", "3001")
     .action(async (opts) => {
       const paths = resolveAnimusPaths();
-      const { state } = await ensureDaemonClient();
+      const { state } = await ensureDaemon();
       const webDist = resolve(import.meta.dir, "../../..", "web", "dist");
       if (existsSync(join(webDist, "index.html"))) {
         const port = Number.parseInt(opts.port, 10) || 3001;
@@ -343,7 +344,7 @@ export function createCliProgram(): Command {
     .option("--port <port>", "Local TCP port (0 for random free port)", "0")
     .action(async (opts) => {
       const port = Number.parseInt(opts.port, 10) || 0;
-      const running = await startAnimusDaemon({ port });
+      const running = await startAnimusDaemon({ port, cliEntryPath });
       console.log(`Animus daemon listening on ${running.state.baseUrl} (PID ${running.state.pid})`);
       let stopping = false;
       const shutdown = async (signal: string) => {
@@ -365,7 +366,7 @@ export function createCliProgram(): Command {
     .command("start")
     .description("Start the background Animus daemon if not running")
     .action(async () => {
-      const { state } = await ensureDaemonClient();
+      const { state } = await ensureDaemon();
       console.log(`Animus daemon running at ${state.baseUrl} (PID ${state.pid})`);
     });
 
@@ -421,7 +422,7 @@ export function createCliProgram(): Command {
           await Bun.sleep(100);
         }
       }
-      const { state: next } = await ensureDaemonClient();
+      const { state: next } = await ensureDaemon();
       console.log(`Animus daemon restarted at ${next.baseUrl} (PID ${next.pid}).`);
     });
 
@@ -491,7 +492,7 @@ export function createCliProgram(): Command {
     .command("sync")
     .description("Sync the local ACP runtime catalog from the official ACP Registry")
     .action(async () => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const res = await client.syncRuntimes();
       console.log(`Synced official ACP Registry v${res.version} (${res.count} agents available).`);
     });
@@ -501,7 +502,7 @@ export function createCliProgram(): Command {
     .description("List available and installed ACP harness runtimes")
     .option("--all", "Show all agents from the synced official ACP Registry catalog", false)
     .action(async (opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const runtimes = await client.listRuntimes(Boolean(opts.all));
       for (const rt of runtimes) {
         console.log(
@@ -514,7 +515,7 @@ export function createCliProgram(): Command {
     .command("install <harness>")
     .description("Install an isolated ACP harness runtime under ~/.animus/runtimes/")
     .action(async (harness: string) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const rt = await client.installRuntime(harness);
       console.log(`Installed ACP runtime "${rt.id}" (${rt.version}) at ${rt.executablePath}`);
     });
@@ -546,7 +547,7 @@ export function createCliProgram(): Command {
         }
         env[pair.slice(0, eqIdx)] = pair.slice(eqIdx + 1);
       }
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const rt = await client.addLocalRuntime({
         id,
         command: opts.command,
@@ -564,7 +565,7 @@ export function createCliProgram(): Command {
     .command("remove <id>")
     .description("Remove a custom local ACP runtime registration")
     .action(async (id: string) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       await client.removeLocalRuntime(id);
       console.log(`Removed local ACP runtime "${id}".`);
     });
@@ -576,7 +577,7 @@ export function createCliProgram(): Command {
     )
     .option("--cwd <dir>", "Working directory for the disposable probe session", process.cwd())
     .action(async (harness: string, opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const res = await client.probeRuntime(harness, resolve(opts.cwd));
       console.log(`Harness:  ${res.canonicalId} (${res.source})`);
       console.log(`Command:  ${res.executablePath} ${res.args.join(" ")}`);
@@ -644,7 +645,7 @@ export function createCliProgram(): Command {
     .command("doctor")
     .description("Check ACP runtimes and credentials readiness")
     .action(async () => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const paths = resolveAnimusPaths();
       const creds = new CredentialStore(paths.credentialsPath);
       const runtimes = await client.listRuntimes();
@@ -701,7 +702,7 @@ export function createCliProgram(): Command {
     .command("list")
     .description("List registered Factories")
     .action(async () => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const factories = await client.listFactories();
       if (factories.length === 0) {
         console.log("(No Factories registered. Run `animus init` inside a git repo.)");
@@ -716,7 +717,7 @@ export function createCliProgram(): Command {
     .command("add [dir]")
     .description("Register an existing repository containing .animus/")
     .action(async (dir = ".") => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const factory = await client.registerFactory(resolve(dir));
       console.log(`Registered "${factory.name}" (${factory.id}) -> ${factory.repoPath}`);
     });
@@ -725,7 +726,7 @@ export function createCliProgram(): Command {
     .command("remove <factory>")
     .description("Unregister a Factory from the local daemon")
     .action(async (factory: string) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       await client.removeFactory(factory);
       console.log(`Removed Factory "${factory}".`);
     });
@@ -752,7 +753,7 @@ export function createCliProgram(): Command {
     .option("-a, --attach", "Attach to live Run event stream", false)
     .action(async (prompt: string, opts) => {
       const factoryArg = detectCurrentFactoryArg(opts.factory);
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       // Auto-register if user pointed at a local directory not yet registered
       if (existsSync(join(resolve(factoryArg), ".animus", "factory.yaml"))) {
         await client.registerFactory(resolve(factoryArg));
@@ -775,7 +776,7 @@ export function createCliProgram(): Command {
     .option("-p, --playbook <playbook>", "Preferred Playbook id")
     .action(async (opts) => {
       const factoryArg = detectCurrentFactoryArg(opts.factory);
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const rl = createInterface({ input: process.stdin, output: process.stdout });
       console.log(`Connected to Factory "${factoryArg}". Type a task (or /exit to quit).`);
       for await (const line of rl) {
@@ -801,7 +802,7 @@ export function createCliProgram(): Command {
     .option("-s, --status <status>", "Filter by open, waiting_human, settled, or archived")
     .option("--archived", "Include archived Runs")
     .action(async (opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const runs = (await client.listRuns({ factory: opts.factory, status: opts.status })).filter(
         (run) => opts.archived || opts.status || run.status !== "archived",
       );
@@ -824,7 +825,7 @@ export function createCliProgram(): Command {
     .option("--json", "Output full inspection payload as JSON", false)
     .option("--deltas", "Include low-level text/thought delta events in timeline", false)
     .action(async (runId: string, opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const data = await client.getRun(runId, Boolean(opts.deltas));
       if (opts.json) {
         console.log(JSON.stringify(data, null, 2));
@@ -920,7 +921,7 @@ export function createCliProgram(): Command {
     .command("attach <runId>")
     .description("Attach to a Run's live SSE event stream")
     .action(async (runId: string) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       await attachToRun(client, runId);
     });
 
@@ -931,7 +932,7 @@ export function createCliProgram(): Command {
     .option("-r, --reason <reason>", "Optional note or rejection reason")
     .option("--steer", "Deny and continue with the supplied guidance", false)
     .action(async (runId: string, opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const approval = await client.approveRun(
         runId,
         !(opts.reject || opts.steer),
@@ -945,7 +946,7 @@ export function createCliProgram(): Command {
     .command("reply <runId> <message>")
     .description("Reply to a pending Escalation on a Run")
     .action(async (runId: string, message: string) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const approval = await client.replyToRun(runId, message);
       console.log(`Replied to Escalation ${approval.id}.`);
     });
@@ -958,7 +959,7 @@ export function createCliProgram(): Command {
     .option("-m, --message <message>", "Optional guidance for the Orchestrator")
     .option("-a, --attach", "Attach to live event stream after resuming", false)
     .action(async (runId: string, opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const run = await client.resumeRun(runId, opts.message);
       console.log(`Resumed Run ${run.id} (status: ${run.status}).`);
       if (opts.attach) {
@@ -970,7 +971,7 @@ export function createCliProgram(): Command {
     .command("cancel <runId>")
     .description("Cancel a running or queued Run")
     .action(async (runId: string) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const run = await client.cancelRun(runId);
       console.log(`Cancelled Run ${run.id}.`);
     });
@@ -982,7 +983,7 @@ export function createCliProgram(): Command {
     .option("--fresh", "Start with fresh Agent context", false)
     .option("-a, --attach", "Attach to the Run after sending", false)
     .action(async (runId: string, message: string, opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const run = await client.sendRunMessage(runId, {
         message,
         agentId: opts.agent,
@@ -997,7 +998,7 @@ export function createCliProgram(): Command {
     .description("Settle an idle Run after its guardrails pass")
     .option("--summary <summary>", "Settlement summary")
     .action(async (runId: string, opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const run = await client.setRunLifecycle(runId, "settle", opts.summary);
       console.log(`Run ${run.id} settled.`);
     });
@@ -1007,7 +1008,7 @@ export function createCliProgram(): Command {
     .description("Archive a Run and tear down its environment")
     .option("--undo", "Unarchive the Run", false)
     .action(async (runId: string, opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const run = await client.setRunLifecycle(runId, opts.undo ? "unarchive" : "archive");
       console.log(`Run ${run.id} is ${run.status}.`);
     });
@@ -1018,7 +1019,7 @@ export function createCliProgram(): Command {
     .description("List or inspect Artifacts (documents and binary evidence) for a Run")
     .option("--show <artifactId>", "Print text content or storage path of a specific Artifact")
     .action(async (runId: string, opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const items = await client.listArtifacts(runId);
       if (opts.show) {
         const match = items.find((a) => a.id === opts.show);
@@ -1052,7 +1053,7 @@ export function createCliProgram(): Command {
     .option("--run <runId>", "Specific Run id to analyze")
     .action(async (opts) => {
       const factoryArg = detectCurrentFactoryArg(opts.factory);
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const res = await client.triggerRetro(factoryArg, opts.run ? [opts.run] : undefined);
       console.log(
         `Retrospective ${res.runId} finished: ${res.learningsCreated} learning(s), ${res.proposalsCreated} proposal(s).`,
@@ -1067,7 +1068,7 @@ export function createCliProgram(): Command {
     .command("list")
     .option("-f, --factory <factory>", "Filter by Factory")
     .action(async (opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const items = await client.listLearnings(opts.factory);
       if (items.length === 0) {
         console.log("(No Learnings recorded yet)");
@@ -1079,7 +1080,7 @@ export function createCliProgram(): Command {
     });
 
   learningsCmd.command("delete <id>").action(async (id: string) => {
-    const { client } = await ensureDaemonClient();
+    const { client } = await ensureDaemon();
     await client.deleteLearning(id);
     console.log(`Deleted Learning ${id}.`);
   });
@@ -1093,7 +1094,7 @@ export function createCliProgram(): Command {
     .option("-f, --factory <factory>", "Filter by Factory")
     .option("-s, --status <status>", "Filter by status (pending|applied|rejected)")
     .action(async (opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const items = await client.listProposals(opts.factory, opts.status);
       if (items.length === 0) {
         console.log("(No Improvement Proposals)");
@@ -1105,7 +1106,7 @@ export function createCliProgram(): Command {
     });
 
   proposalsCmd.command("show <id>").action(async (id: string) => {
-    const { client } = await ensureDaemonClient();
+    const { client } = await ensureDaemon();
     const items = await client.listProposals();
     const match = items.find((p) => p.id === id);
     if (!match) throw new Error(`Proposal "${id}" not found.`);
@@ -1117,13 +1118,13 @@ export function createCliProgram(): Command {
   });
 
   proposalsCmd.command("approve <id>").action(async (id: string) => {
-    const { client } = await ensureDaemonClient();
+    const { client } = await ensureDaemon();
     const p = await client.approveProposal(id);
     console.log(`Applied Improvement Proposal ${p.id} to ${p.targetPath}.`);
   });
 
   proposalsCmd.command("reject <id>").action(async (id: string) => {
-    const { client } = await ensureDaemonClient();
+    const { client } = await ensureDaemon();
     const p = await client.rejectProposal(id);
     console.log(`Rejected Improvement Proposal ${p.id}.`);
   });
@@ -1134,7 +1135,7 @@ export function createCliProgram(): Command {
     .option("-f, --factory <factory>", "Clean a specific Factory")
     .option("--dry-run", "Show what would be removed without deleting", false)
     .action(async (opts) => {
-      const { client } = await ensureDaemonClient();
+      const { client } = await ensureDaemon();
       const res = await client.clean({ factory: opts.factory, dryRun: opts.dryRun });
       console.log(
         `${opts.dryRun ? "[dry-run] " : ""}Worktrees: ${res.removedWorktrees.length}, Binary Artifacts: ${res.removedBinaryArtifacts.length}, Freed: ${res.freedBytes} bytes.`,

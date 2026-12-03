@@ -476,4 +476,74 @@ describe("deterministic GitHub delivery", () => {
       fixture.dispose();
     }
   });
+
+  test("falls back to COMMENT when GitHub rejects self-review APPROVE or REQUEST_CHANGES with 422", async () => {
+    const fixture = setup();
+    try {
+      const sha = git(fixture.run.worktreePath!, "rev-parse", "HEAD");
+      const postedEvents: string[] = [];
+      const calls: Array<{ argv: string[]; input?: string }> = [];
+      const command: DeliveryCommand = async (argv, cwd, env, input) => {
+        calls.push({ argv, input });
+        switch (argv.slice(0, 3).join(" ")) {
+          case "git remote get-url":
+            return response("git@github.com:org/repo.git");
+          case "gh pr view":
+            return response(JSON.stringify({ headRefOid: sha }));
+          case "gh pr diff":
+            return response("");
+        }
+        if (argv[0] === "gh" && argv[1] === "api") {
+          if (argv.includes("POST")) {
+            const payload = JSON.parse(input!) as { event: string };
+            postedEvents.push(payload.event);
+            if (payload.event !== "COMMENT") {
+              return {
+                exitCode: 1,
+                stdout: "",
+                stderr:
+                  "gh: Unprocessable Entity (HTTP 422): Can not approve your own pull request",
+              };
+            }
+            return response(
+              JSON.stringify({ id: 55, html_url: "https://github.com/org/repo/pull/40#r55" }),
+            );
+          }
+          return response("[[]]");
+        }
+        return runDeliveryCommand(argv, cwd, env, input);
+      };
+      const delivery = new GitHubDeliveryService(
+        fixture.storage,
+        fixture.artifacts,
+        fixture.worktrees,
+        () => ({}) as Record<string, string>,
+        () => {},
+        command,
+      );
+      const run = { ...fixture.run, prNumber: 40, prUrl: "https://github.com/org/repo/pull/40" };
+      const artifact = fixture.artifacts.save({
+        runId: run.id,
+        agentId: "reviewer",
+        kind: "review",
+        title: "Approved Review",
+        content: "All checks passed.",
+        metadata: {
+          verdict: "approve",
+          confidence: 0.95,
+          inline_comments: [],
+          reviewed_commit: sha,
+        },
+      });
+      const review = await delivery.postNativePrReview({ run, config: fixture.config }, artifact);
+      expect(review.id).toBe(55);
+      expect(postedEvents).toEqual(["APPROVE", "COMMENT"]);
+      const commentPost = JSON.parse(calls.at(-1)!.input!) as { event: string; body: string };
+      expect(commentPost.event).toBe("COMMENT");
+      expect(commentPost.body).toContain("**Verdict:** `approve`");
+      expect(commentPost.body).toContain(`<!-- animus-run:${run.id} review:${artifact.id}:1 -->`);
+    } finally {
+      fixture.dispose();
+    }
+  });
 });

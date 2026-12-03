@@ -1486,9 +1486,11 @@ export class RunEngine {
         )
           continue;
         const payload = payloads.at(-1)!;
-        const artifactIds = Array.isArray(payload["artifactIds"])
-          ? payload["artifactIds"].filter((id): id is string => typeof id === "string")
-          : undefined;
+        const artifactIds = payloads.flatMap((item) =>
+          Array.isArray(item["artifactIds"])
+            ? item["artifactIds"].filter((id): id is string => typeof id === "string")
+            : [],
+        );
         this.sessions.markWakes(items, "claimed");
         try {
           const started = this.spawnAgent(
@@ -1541,8 +1543,13 @@ export class RunEngine {
           prompt,
           parentSessionId: null,
           contextMode: mode,
-          execute: (execution) =>
-            this.executeAgentSession({
+          execute: (execution) => {
+            for (const [index, item] of items.entries()) {
+              if (item.kind === "child_settled") {
+                this.recordSpecialistFeedback(execution.turn, payloads[index]!, "wake");
+              }
+            }
+            return this.executeAgentSession({
               ...context,
               worktreePath,
               agent,
@@ -1550,7 +1557,8 @@ export class RunEngine {
               execution,
               prompt,
               extraPreambleSections: this.orchestratorContext(config, runId),
-            }),
+            });
+          },
         });
         void started.done.then((result) => {
           this.releaseRunSlotIfIdle(runId);
@@ -1578,6 +1586,7 @@ export class RunEngine {
         title: "Orchestration",
         body: [
           "Use spawn_agent to start a specialist and send_agent to continue its session.",
+          "Give specialists a concise task and pass relevant Artifact IDs in artifact_ids. They can read the Artifacts with read_artifact.",
           "Use wait_agents for up to 30 seconds, or end your Turn so Animus can wake you when a specialist finishes.",
           "Delegate any work that needs workspace writes or shell access.",
           "A human gate pauses this Turn. Wait for the operator to resolve it.",
@@ -2192,9 +2201,13 @@ export class RunEngine {
         {
           title: "Tooling Boundaries",
           body: [
-            "Only the Run Workspace and the evidence capture directory are readable or writable.",
+            scopedAgent.permissions.tools?.read === false
+              ? "Workspace file read, search, and diff tools are disabled for this Agent. Rely strictly on assigned Artifacts (`read_artifact`) and runtime/blackbox verification."
+              : "Only the Run Workspace and the evidence capture directory are readable or writable.",
             "Host-only helpers referenced by repository docs, such as the `trail` CLI, host MCP servers, or host config files, are unavailable inside a Run. Do not read harness or home-directory files.",
-            "Inspect the repository with workspace reads and searches, or delegate inspection to a specialist.",
+            scopedAgent.permissions.tools?.read === false
+              ? "Run preview and blackbox checks directly without reading or searching repository source files."
+              : "Inspect the repository with workspace reads and searches, or delegate inspection to a specialist.",
           ].join("\n"),
         },
       ],
@@ -2496,6 +2509,7 @@ export class RunEngine {
             const timedOut = await this.waitForLegacyDelegation(started, signal);
             if (!timedOut) {
               const result = await started.done;
+              this.recordSpecialistFeedback(turn, started.turn, "delegate");
               if (result.errorMessage) throw new Error(result.errorMessage);
               return {
                 sessionId: started.turn.sessionId,
@@ -2542,7 +2556,10 @@ export class RunEngine {
                   item.kind === "child_settled" &&
                   targets.includes((JSON.parse(item.payloadJson) as { agentId: string }).agentId),
               );
-            if (!signal.aborted) this.sessions.markWakes(handled, "processed");
+            this.sessions.markWakes(handled, "processed");
+            for (const item of handled) {
+              this.recordSpecialistFeedback(turn, JSON.parse(item.payloadJson), "wait");
+            }
             const nudge = (this.emptyWaits.get(turn.id) ?? 0) >= 2;
             if (nudge && !pauseTimer) {
               pauseTimer = setTimeout(execution.abort, 150);
@@ -2638,7 +2655,10 @@ export class RunEngine {
             });
           }
         : undefined,
-      getWorkspaceDiff: !orchestrator ? () => this.getRunDiff(runId) : undefined,
+      getWorkspaceDiff:
+        !orchestrator && scopedAgent.permissions.tools?.read !== false
+          ? () => this.getRunDiff(runId)
+          : undefined,
       finishRun: orchestrator ? settle : undefined,
     };
 
@@ -2950,13 +2970,20 @@ export class RunEngine {
         contextMode: args.contextMode,
       });
     }
-    const artifacts = (args.artifactIds ?? []).map((id) => {
+    const artifacts = [...new Set(args.artifactIds)].map((id) => {
       const artifact = this.deps.artifacts.get(id);
       if (!artifact || artifact.runId !== run.id)
         throw new Error(`Artifact "${id}" was not found in this Run.`);
-      return `### ${artifact.title} (${artifact.id})\n${this.deps.artifacts.readTextContent(artifact)}`;
+      return `- ${artifact.id} (${artifact.kind}): ${artifact.title}`;
     });
-    const prompt = [`# Assigned Task\n${args.task}`, ...artifacts].join("\n\n");
+    const prompt = [
+      `# Assigned Task\n${args.task}`,
+      ...(artifacts.length
+        ? [
+            `# Artifact References\nUse read_artifact with artifact_id to read the relevant Artifacts.\n${artifacts.join("\n")}`,
+          ]
+        : []),
+    ].join("\n\n");
     const started = this.sessions.start({
       runId: run.id,
       agent: targetAgent,
@@ -3025,6 +3052,21 @@ export class RunEngine {
       clearTimeout(timeout);
       signal.removeEventListener("abort", interrupt);
     }
+  }
+
+  private recordSpecialistFeedback(
+    recipient: RunTurnRow,
+    source: { agentId?: unknown; turnId?: unknown; id?: unknown },
+    delivery: "wake" | "wait" | "delegate",
+  ): void {
+    const sourceTurnId = source.turnId ?? source.id;
+    if (typeof source.agentId !== "string" || typeof sourceTurnId !== "string") return;
+    this.emitRunEvent(
+      recipient.runId,
+      "specialist_feedback",
+      { turnId: recipient.id, sourceAgentId: source.agentId, sourceTurnId, delivery },
+      recipient.sessionId,
+    );
   }
 
   private enqueueSpecialistWake(

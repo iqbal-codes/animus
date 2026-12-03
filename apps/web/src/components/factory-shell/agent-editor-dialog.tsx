@@ -36,6 +36,7 @@ import { ScrollArea } from "@animus/ui/components/scroll-area";
 import { Spinner } from "@animus/ui/components/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@animus/ui/components/tabs";
 
+import { agentColorChoices, agentIconChoices, getAgentIcon } from "@/lib/agent-appearance";
 import {
   animusClient,
   getProviderConfigOptions,
@@ -298,6 +299,8 @@ const agentFormSchema = z.object({
     .regex(/^[a-z0-9-]+$/, "Use lowercase letters, numbers, and hyphens only."),
   name: z.string().trim().min(1, "Display name is required."),
   description: z.string(),
+  icon: z.string().optional(),
+  color: z.string().optional(),
   systemPrompt: z.string().trim().min(1, "Instructions prompt is required."),
   harness: z.string().trim().min(1, "Provider is required."),
   model: z.string().trim().min(1, "Model is required."),
@@ -309,6 +312,7 @@ const agentFormSchema = z.object({
   tool_fetch: z.boolean(),
   tool_preview: z.boolean(),
   tool_mcp: z.boolean(),
+  allow_pr_review: z.boolean(),
   allow_write: z.array(z.string()),
   deny_write: z.array(z.string()),
   allow_commands: z.array(z.string()),
@@ -324,6 +328,8 @@ const FIELD_TAB_MAP: Record<string, AgentTabId> = {
   id: "general",
   name: "general",
   description: "general",
+  icon: "general",
+  color: "general",
   systemPrompt: "general",
   harness: "model",
   model: "model",
@@ -339,6 +345,43 @@ export function partitionAgentProviders(providers: readonly AnimusProviderInfo[]
   return {
     installedProviders: providers.filter((p) => p.installed && p.enabled !== false),
     disabledProviders: providers.filter((p) => p.installed && p.enabled === false),
+  };
+}
+
+function agentAppearanceOptions(agent: AnimusAgentConfig) {
+  const icons = [...agentIconChoices];
+  if (agent.icon && !icons.some((option) => option.value === agent.icon)) {
+    icons.push({ value: agent.icon, label: agent.icon, Icon: getAgentIcon(agent.id, agent.icon) });
+  }
+  const colors = [...agentColorChoices];
+  if (agent.color && !colors.some((option) => option.value === agent.color)) {
+    colors.push({ value: agent.color, label: agent.color });
+  }
+  return {
+    icons: icons.map(({ value, label, Icon }) => ({
+      value,
+      searchText: label,
+      label: (
+        <span className="flex items-center gap-2">
+          <Icon aria-hidden="true" className="size-4" />
+          {label}
+        </span>
+      ),
+    })),
+    colors: colors.map(({ value, label }) => ({
+      value,
+      searchText: label,
+      label: (
+        <span className="flex items-center gap-2">
+          <span
+            aria-hidden="true"
+            className="size-3 rounded-full border"
+            style={{ backgroundColor: value }}
+          />
+          {label}
+        </span>
+      ),
+    })),
   };
 }
 
@@ -448,12 +491,15 @@ function AgentEditorDialogForm({
   );
 
   const initialTools = useMemo(() => resolveInitialToolPolicies(agent), [agent]);
+  const appearance = useMemo(() => agentAppearanceOptions(agent), [agent]);
 
   const form = useAppForm({
     defaultValues: {
       id: agent.id,
       name: agent.name,
       description: agent.description,
+      ...(agent.icon ? { icon: agent.icon } : {}),
+      ...(agent.color ? { color: agent.color } : {}),
       systemPrompt: agent.systemPrompt,
       harness: agent.harness,
       model: agent.model,
@@ -465,6 +511,8 @@ function AgentEditorDialogForm({
       tool_fetch: initialTools.fetch,
       tool_preview: initialTools.preview,
       tool_mcp: initialTools.mcp,
+      allow_pr_review:
+        agent.permissions.allow_pr_review ?? agent.permission_profile === "read_only",
       allow_write: agent.permissions.allow_write,
       deny_write: agent.permissions.deny_write,
       allow_commands: agent.permissions.allow_commands,
@@ -493,9 +541,12 @@ function AgentEditorDialogForm({
         await animusClient.saveAgent(factoryId, value.id.trim(), {
           name: value.name.trim(),
           description: value.description,
+          icon: value.icon,
+          color: value.color,
           harness: value.harness.trim(),
           model: value.model.trim(),
           thinking_level: value.thinking_level,
+          ...(agent.context_mode !== undefined ? { context_mode: agent.context_mode } : {}),
           permission_profile: value.permission_profile,
           permissions: {
             allow_write: value.allow_write,
@@ -504,6 +555,7 @@ function AgentEditorDialogForm({
             ask_commands: value.ask_commands,
             deny_commands: value.deny_commands,
             allow_preview: value.tool_preview,
+            allow_pr_review: value.allow_pr_review,
             tools: {
               read: value.tool_read,
               write: value.tool_write,
@@ -521,7 +573,10 @@ function AgentEditorDialogForm({
           inherit_host_mcps: agent.inherit_host_mcps,
           require_approval: agent.require_approval,
         });
-        await queryClient.invalidateQueries({ queryKey: animusKeys.factoryConfig(factoryId) });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: animusKeys.factoryConfig(factoryId) }),
+          queryClient.invalidateQueries({ queryKey: ["animus", "run"] }),
+        ]);
         toast.success(
           isNew ? `Created Agent "${value.id.trim()}".` : `Saved Agent "${value.id.trim()}".`,
         );
@@ -617,6 +672,7 @@ function AgentEditorDialogForm({
     form.setFieldValue("tool_fetch", defaults.fetch);
     form.setFieldValue("tool_preview", defaults.preview);
     form.setFieldValue("tool_mcp", defaults.mcp);
+    form.setFieldValue("allow_pr_review", nextProfile === "read_only");
   }
 
   function toggleToolPolicy(key: keyof ToolPolicyFlags, checked: boolean) {
@@ -725,6 +781,29 @@ function AgentEditorDialogForm({
               <form.AppField name="name">
                 {(field) => (
                   <field.TextField label="Display Name" required placeholder="Security Reviewer" />
+                )}
+              </form.AppField>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.AppField name="icon">
+                {(field) => (
+                  <field.SelectField
+                    label="Agent icon"
+                    options={appearance.icons}
+                    placeholder="Automatic"
+                    clearable
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="color">
+                {(field) => (
+                  <field.SelectField
+                    label="Agent color"
+                    options={appearance.colors}
+                    placeholder="Automatic"
+                    clearable
+                  />
                 )}
               </form.AppField>
             </div>
@@ -924,26 +1003,38 @@ function AgentEditorDialogForm({
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2 sm:items-end">
-                <form.AppField name="permission_profile">
-                  {(field) => (
-                    <>
-                      <ProfileSyncEffect
-                        value={field.state.value}
-                        onProfilePicked={applyPresetProfile}
-                      />
-                      <field.SelectField
-                        label="Permission Profile"
-                        options={PERMISSION_PROFILE_OPTIONS}
-                      />
-                    </>
-                  )}
-                </form.AppField>
+                <div className="sm:col-span-2">
+                  <form.AppField name="permission_profile">
+                    {(field) => (
+                      <>
+                        <ProfileSyncEffect
+                          value={field.state.value}
+                          onProfilePicked={applyPresetProfile}
+                        />
+                        <field.SelectField
+                          label="Permission Profile"
+                          options={PERMISSION_PROFILE_OPTIONS}
+                        />
+                      </>
+                    )}
+                  </form.AppField>
+                </div>
 
                 <form.AppField name="can_escalate">
                   {(field) => (
                     <field.SwitchField
                       label="Can Escalate Directly"
                       description="Ask operator when blocked"
+                      variant="card"
+                    />
+                  )}
+                </form.AppField>
+
+                <form.AppField name="allow_pr_review">
+                  {(field) => (
+                    <field.SwitchField
+                      label="Can Submit PR Reviews"
+                      description="Expose submit_pr_review tool"
                       variant="card"
                     />
                   )}

@@ -440,15 +440,15 @@ export const AssistantActivityToolRow: FC<ToolCallMessagePartProps> = ({
  * `reasoning` and `tool-call` parts with an expanded scrollable timeline.
  */
 export const AssistantActivityGroup: FC<
-  PropsWithChildren<{ group: AssistantActivityGroupPart }>
-> = ({ group, children }) => {
+  PropsWithChildren<{ group: AssistantActivityGroupPart; running?: boolean }>
+> = ({ group, running: runningOverride, children }) => {
   const isGroupRunning = group.status.type === "running";
   const isMessageRunning = useAuiState((s) => s.message.status?.type === "running");
   const messageParts = useAuiState((s) => s.message.parts);
   const messageMetadata = useAuiState((s) => s.message.metadata);
   const messageCreatedAt = useAuiState((s) => s.message.createdAt);
 
-  const running = isGroupRunning || isMessageRunning;
+  const running = runningOverride ?? (isGroupRunning || isMessageRunning);
   const [userToggled, setUserToggled] = useState<boolean | null>(null);
   const open = userToggled ?? running;
 

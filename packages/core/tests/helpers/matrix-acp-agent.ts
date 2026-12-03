@@ -381,13 +381,15 @@ new acp.AgentSideConnection((conn) => {
           "utf8",
         );
 
-        // Test dynamic list_artifacts + read_artifact via MCP
-        const listed = await callAnimusMcp(mcp, "list_artifacts", { kind: "ticket" });
-        const ticketList = Array.isArray(listed.data) ? (listed.data as Array<{ id: string }>) : [];
-        const dynamicRead =
-          ticketList.length > 0
-            ? await callAnimusMcp(mcp, "read_artifact", { artifact_id: ticketList[0]!.id })
-            : null;
+        const artifactReferences = promptText.split("# Artifact References\n").at(1) ?? "";
+        const ticketId = /^- (\S+) \(ticket\):/m.exec(artifactReferences)?.[1];
+        const qaReportId = /^- (\S+) \(qa_report\):/m.exec(artifactReferences)?.[1];
+        const ticket = ticketId
+          ? await callAnimusMcp(mcp, "read_artifact", { artifact_id: ticketId })
+          : null;
+        const qaReport = qaReportId
+          ? await callAnimusMcp(mcp, "read_artifact", { artifact_id: qaReportId })
+          : null;
 
         const payload = {
           pass: isSecondRun ? "run2" : isFixLoop ? "fix_loop_2" : "initial_1",
@@ -399,8 +401,9 @@ new acp.AgentSideConnection((conn) => {
           hasInjectedTicketHandoff: promptText.includes("TICKET_SPEC_77"),
           hasInjectedQaFailure: promptText.includes("FAIL_REASON_HEADER_MISSING_77"),
           hasInjectedLearning: promptText.includes("LEARNING_ALWAYS_ADD_HEADER_77"),
-          dynamicReadTicketOk: Boolean(
-            dynamicRead?.ok && dynamicRead.rawText.includes("TICKET_SPEC_77"),
+          dynamicReadTicketOk: Boolean(ticket?.ok && ticket.rawText.includes("TICKET_SPEC_77")),
+          dynamicReadQaFailureOk: Boolean(
+            qaReport?.ok && qaReport.rawText.includes("FAIL_REASON_HEADER_MISSING_77"),
           ),
           ownSkillLoaded: ownSkill.ok && ownSkill.rawText.includes("BACKEND_SKILL_BODY_789"),
           otherSkillDenied: !otherSkill.ok,

@@ -1,13 +1,6 @@
 import { useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import {
-  ArrowRightIcon,
-  BotIcon,
-  BookOpenIcon,
-  CrownIcon,
-  PlusIcon,
-  SparklesIcon,
-} from "lucide-react";
+import { BotIcon, CrownIcon, PlusIcon, SparklesIcon } from "lucide-react";
 
 import { Badge } from "@animus/ui/components/badge";
 import { Button } from "@animus/ui/components/button";
@@ -29,12 +22,8 @@ import {
   FactoryTopbarActions,
   useFactoryTopbarTitle,
 } from "@/components/factory-shell/factory-topbar-context";
-import {
-  extractPlaybookFlowNodes,
-  parseMarkdownSteps,
-  PlaybookEditorDialog,
-} from "@/components/factory-shell/playbook-editor-dialog";
-import type { AnimusAgentConfig, AnimusPlaybookConfig, AnimusSkillItem } from "@/lib/animus-client";
+import { PlaybookWorkspace } from "@/components/factory-shell/playbook-workspace";
+import type { AnimusAgentConfig, AnimusSkillItem } from "@/lib/animus-client";
 import { useFactoryConfig, useProviders } from "@/lib/animus-queries";
 
 export const Route = createFileRoute("/_factory/factories/$factoryId/agents")({
@@ -52,10 +41,7 @@ function FactoryAgentsPage() {
     agent: AnimusAgentConfig;
     isNew: boolean;
   } | null>(null);
-  const [editingPlaybook, setEditingPlaybook] = useState<{
-    playbook: AnimusPlaybookConfig;
-    isNew: boolean;
-  } | null>(null);
+  const [playbookCreateSignal, setPlaybookCreateSignal] = useState(0);
 
   const { installedProviders, disabledProviders } = useMemo(
     () => partitionAgentProviders(providers),
@@ -122,25 +108,15 @@ function FactoryAgentsPage() {
     });
   }
 
-  function openNewPlaybookDialog() {
-    setEditingPlaybook({
-      isNew: true,
-      playbook: {
-        id: "",
-        name: "",
-        description: "",
-        whenToUse: "",
-        body: "1. Delegate to `pm` to clarify scope.\n2. Delegate to `fullstack` to implement and test.\n3. Delegate to `qa` to verify.",
-        sourceFile: "",
-      },
-    });
+  function openNewPlaybookWorkspace() {
+    setPlaybookCreateSignal((prev) => prev + 1);
   }
 
   return (
     <div className="flex flex-col gap-6">
       <FactoryTopbarActions>
         {activeTab === "playbooks" ? (
-          <Button size="sm" onClick={openNewPlaybookDialog}>
+          <Button size="sm" onClick={openNewPlaybookWorkspace}>
             <PlusIcon className="size-3.5" />
             New Playbook
           </Button>
@@ -277,76 +253,14 @@ function FactoryAgentsPage() {
 
         {/* ---- TAB 2: PLAYBOOKS ---- */}
         <TabsContent value="playbooks" className="flex flex-col gap-4">
-          <p className="text-xs text-muted-foreground">
-            Playbooks guide the Orchestrator dynamically — no rigid DAG lock-in. Click any Playbook
-            to edit steps or raw Markdown.
-          </p>
-
-          <div className="grid gap-4">
-            {playbooks.map((pb) => {
-              const flowNodes = extractPlaybookFlowNodes(pb.body, allAgentIds);
-              const steps = parseMarkdownSteps(pb.body);
-              return (
-                <Card
-                  key={pb.id}
-                  className="cursor-pointer transition-colors hover:bg-accent/20"
-                  onClick={() => setEditingPlaybook({ playbook: { ...pb }, isNew: false })}
-                >
-                  <CardHeader className="pb-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <BookOpenIcon className="size-4 text-primary" />
-                        <CardTitle className="text-base">{pb.name}</CardTitle>
-                        <Badge variant="outline" className="font-mono text-xs">
-                          {pb.id}
-                        </Badge>
-                      </div>
-                      {pb.whenToUse ? (
-                        <Badge variant="secondary" className="text-xs">
-                          When: {pb.whenToUse}
-                        </Badge>
-                      ) : null}
-                    </div>
-                    {pb.description ? <CardDescription>{pb.description}</CardDescription> : null}
-                  </CardHeader>
-                  <CardContent className="flex flex-col gap-3">
-                    <div className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 px-3 py-2">
-                      <span className="mr-1 text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
-                        Flow Preview:
-                      </span>
-                      {flowNodes.map((node, idx) => (
-                        <span key={`${node}-${idx}`} className="inline-flex items-center gap-1.5">
-                          {idx > 0 ? (
-                            <ArrowRightIcon className="size-3 text-muted-foreground" />
-                          ) : null}
-                          <Badge
-                            variant={node === "orchestrator" ? "default" : "outline"}
-                            className="font-mono text-[11px]"
-                          >
-                            @{node}
-                          </Badge>
-                        </span>
-                      ))}
-                    </div>
-
-                    <ol className="flex flex-col gap-1.5">
-                      {steps.map((stepText, idx) => (
-                        <li
-                          key={idx}
-                          className="flex items-start gap-2 rounded border px-2.5 py-1.5 text-xs"
-                        >
-                          <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded bg-muted font-mono text-[10px] font-semibold">
-                            {idx + 1}
-                          </span>
-                          <span className="text-foreground/90">{stepText}</span>
-                        </li>
-                      ))}
-                    </ol>
-                  </CardContent>
-                </Card>
-              );
-            })}
-          </div>
+          <PlaybookWorkspace
+            factoryId={factoryId}
+            playbooks={playbooks}
+            agents={config.agents}
+            orchestratorId={orchestratorId}
+            disabledProviderIds={disabledProviderIds}
+            createSignal={playbookCreateSignal}
+          />
         </TabsContent>
       </Tabs>
 
@@ -370,16 +284,6 @@ function FactoryAgentsPage() {
               )
             : []
         }
-      />
-
-      {/* ---- PLAYBOOK EDITOR DIALOG ---- */}
-      <PlaybookEditorDialog
-        open={Boolean(editingPlaybook)}
-        onOpenChange={(open) => !open && setEditingPlaybook(null)}
-        factoryId={factoryId}
-        playbook={editingPlaybook?.playbook ?? null}
-        isNew={editingPlaybook?.isNew ?? false}
-        allAgentIds={allAgentIds}
       />
     </div>
   );
