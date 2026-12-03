@@ -94,14 +94,14 @@ export type ForbiddenScreenProps = {
 };
 
 /**
- * Reusable 403 forbidden screen helper for `_auth` routes and role-gated views.
+ * Reusable 403 forbidden screen helper for role-gated views.
  */
 export function ForbiddenScreen({
   title,
   description,
   layout = "embedded",
   headingLevel = "h1",
-  fallbackLabel = "Back to dashboard",
+  fallbackLabel = "Back to runs",
   renderFallbackLink,
   secondaryAction,
 }: ForbiddenScreenProps) {
@@ -124,7 +124,7 @@ export function ForbiddenScreen({
         renderFallbackLink ? (
           renderFallbackLink({ className: fallbackClassName, children: fallbackChildren })
         ) : (
-          <Link to="/dashboard" className={fallbackClassName}>
+          <Link to="/runs" className={fallbackClassName}>
             {fallbackChildren}
           </Link>
         )

@@ -13,12 +13,10 @@ import { NuqsAdapter } from "nuqs/adapters/tanstack-router";
 
 import { ErrorScreen, NotFoundScreen } from "@/components/status-screens";
 import { ThemeProvider } from "@/components/theme-provider";
-import type { trpc } from "@/utils/trpc";
 
 import "../index.css";
 
 export interface RouterAppContext {
-  trpc: typeof trpc;
   queryClient: QueryClient;
 }
 
@@ -68,9 +66,7 @@ function RootComponent() {
   return (
     <RootProviders>
       <Outlet />
-      {/* React Query devtools floats at a fixed position; lift it clear of the
-          bottom-right Assistant Modal trigger. */}
-      <div className="fixed end-18 bottom-4 z-30">
+      <div className="fixed end-4 bottom-4 z-30">
         <ReactQueryDevtools position="bottom" buttonPosition="relative" />
       </div>
     </RootProviders>

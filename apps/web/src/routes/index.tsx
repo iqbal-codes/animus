@@ -15,18 +15,15 @@ function CloudHomeComponent() {
       <header className="flex flex-col gap-2">
         <h1 className="text-3xl font-semibold tracking-tight">animus</h1>
         <p className="text-sm text-muted-foreground">
-          React and TanStack Router on the web, Hono and tRPC on the server, Drizzle on Postgres.
+          Local-first Software Factory for orchestrated coding runs, inbox triage, and control chat.
         </p>
       </header>
       <div className="flex flex-wrap items-center gap-2">
-        <Button nativeButton={false} render={<Link to="/dashboard" />}>
-          Dashboard
+        <Button nativeButton={false} render={<Link to="/runs" />}>
+          Open Runs
         </Button>
-        <Button nativeButton={false} variant="outline" render={<Link to="/sign-in" />}>
-          Sign in
-        </Button>
-        <Button nativeButton={false} variant="ghost" render={<Link to="/sign-up" />}>
-          Sign up
+        <Button nativeButton={false} variant="outline" render={<Link to="/setup" />}>
+          Setup
         </Button>
       </div>
     </div>

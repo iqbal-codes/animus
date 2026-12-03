@@ -32,11 +32,11 @@ describe("App status screen helpers and root wiring", () => {
     expect(html).not.toContain('role="button"');
   });
 
-  test("ForbiddenScreen renders 403 helper for _auth routes", () => {
+  test("ForbiddenScreen renders 403 helper for role-gated routes", () => {
     const html = renderToStaticMarkup(
       <ForbiddenScreen
         renderFallbackLink={({ className, children }) => (
-          <a href="/dashboard" className={className}>
+          <a href="/runs" className={className}>
             {children}
           </a>
         )}
@@ -44,7 +44,7 @@ describe("App status screen helpers and root wiring", () => {
     );
     expect(html).toContain('data-status="403"');
     expect(html).toContain("Access restricted");
-    expect(html).toContain('href="/dashboard"');
+    expect(html).toContain('href="/runs"');
     expect(html).not.toContain('role="button"');
   });
 

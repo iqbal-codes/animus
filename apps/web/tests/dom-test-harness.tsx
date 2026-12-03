@@ -61,7 +61,7 @@ export function ensureDomGlobals(): HappyWindow {
   if (currentWindow) {
     return currentWindow;
   }
-  const win = new Window({ url: "http://localhost/customers" });
+  const win = new Window({ url: "http://localhost/runs" });
   win.HTMLElement.prototype.scrollIntoView ??= () => {};
   win.matchMedia = (query: string) =>
     ({
@@ -123,245 +123,6 @@ function teardownDomGlobals() {
 
 ensureDomGlobals();
 
-export type SessionData = {
-  user: { id: string; name: string; email: string; role?: string };
-  session: { id: string; impersonatedBy?: string | null; activeOrganizationId?: string | null };
-};
-
-export type SessionHookState = {
-  data: SessionData | null;
-  error: { status?: number; message: string } | null;
-  isPending: boolean;
-  refetch: () => Promise<void>;
-};
-
-export type StopImpersonatingResult = {
-  data?: SessionData | null;
-  error?: { message?: string } | null;
-};
-
-export type BlockerState =
-  | { status: "idle" }
-  | { status: "blocked"; proceed: () => void; reset: () => void };
-
-export type OrganizationMock = {
-  id: string;
-  name: string;
-  slug: string;
-  logo?: string | null;
-  createdAt: Date;
-};
-
-function defaultSessionState(): SessionHookState {
-  return {
-    data: {
-      user: { id: "u-1", name: "Ada", email: "ada@example.com", role: "user" },
-      session: { id: "s-1", impersonatedBy: null, activeOrganizationId: "default-org" },
-    },
-    error: null,
-    isPending: false,
-    refetch: async () => {},
-  };
-}
-
-export const chromeMocks = {
-  sessionHookState: defaultSessionState(),
-  stopImpersonatingImpl: (async () => ({ error: null })) as () => Promise<StopImpersonatingResult>,
-  organizationsState: {
-    data: [
-      {
-        id: "default-org",
-        name: "animus",
-        slug: "default",
-        logo: null,
-        createdAt: new Date(Date.UTC(2026, 0, 1)),
-      },
-    ] as OrganizationMock[],
-    isPending: false,
-    refetch: async () => {},
-  },
-  activeOrganizationState: {
-    data: {
-      id: "default-org",
-      name: "animus",
-      slug: "default",
-      logo: null,
-      members: [{ id: "m-1", organizationId: "default-org", userId: "u-1", role: "owner" }],
-      invitations: [],
-    } as {
-      id: string;
-      name: string;
-      slug: string;
-      logo?: string | null;
-      members?: Array<{ id: string; organizationId: string; userId: string; role: string }>;
-      invitations?: unknown[];
-    } | null,
-    isPending: false,
-  },
-  activeMemberRoleState: {
-    data: { role: "owner" } as { role: string } | null,
-    isPending: false,
-  },
-  setActiveOrganizationImpl: (async () => ({ data: null, error: null })) as (input: {
-    organizationId: string;
-  }) => Promise<{ data?: unknown; error?: { message?: string } | null }>,
-  createOrganizationImpl: (async (input: { name: string; slug: string }) => ({
-    data: { id: "new-org", name: input.name, slug: input.slug },
-    error: null,
-  })) as (input: { name: string; slug: string }) => Promise<{
-    data?: { id: string; name: string; slug: string } | null;
-    error?: { message?: string } | null;
-  }>,
-  flagValues: {
-    orgCreation: false,
-    customerBulkImport: true,
-    customerExport: true,
-    assistantPanel: true,
-  } as Record<string, boolean>,
-  createCustomerImpl: (async () => ({ id: "c-1" })) as (input: unknown) => Promise<unknown>,
-  updateCustomerImpl: (async () => ({ id: "c-1" })) as (input: unknown) => Promise<unknown>,
-  customerByIdImpl: (async () => null) as (id: string) => Promise<unknown>,
-  customerTagsImpl: (async () => ["vip", "enterprise"]) as () => Promise<string[]>,
-  routerInvalidateCalls: 0,
-  blockerImpl: (() => ({ status: "idle" })) as () => BlockerState,
-  reset() {
-    this.sessionHookState = defaultSessionState();
-    this.stopImpersonatingImpl = async () => ({ error: null });
-    this.organizationsState = {
-      data: [
-        {
-          id: "default-org",
-          name: "animus",
-          slug: "default",
-          logo: null,
-          createdAt: new Date(Date.UTC(2026, 0, 1)),
-        },
-      ],
-      isPending: false,
-      refetch: async () => {},
-    };
-    this.activeOrganizationState = {
-      data: {
-        id: "default-org",
-        name: "animus",
-        slug: "default",
-        logo: null,
-        members: [{ id: "m-1", organizationId: "default-org", userId: "u-1", role: "owner" }],
-        invitations: [],
-      },
-      isPending: false,
-    };
-    this.activeMemberRoleState = {
-      data: { role: "owner" },
-      isPending: false,
-    };
-    this.setActiveOrganizationImpl = async () => ({ data: null, error: null });
-    this.createOrganizationImpl = async (input) => ({
-      data: { id: "new-org", name: input.name, slug: input.slug },
-      error: null,
-    });
-    this.flagValues = {
-      orgCreation: false,
-      customerBulkImport: true,
-      customerExport: true,
-      assistantPanel: true,
-    };
-    this.createCustomerImpl = async () => ({ id: "c-1" });
-    this.updateCustomerImpl = async () => ({ id: "c-1" });
-    this.customerByIdImpl = async () => null;
-    this.customerTagsImpl = async () => ["vip", "enterprise"];
-    this.routerInvalidateCalls = 0;
-    this.blockerImpl = () => ({ status: "idle" });
-  },
-};
-
-mock.module("@/lib/server-url", () => ({
-  serverUrl: "http://localhost:3000",
-  getServerUrl: (url: string) => url,
-}));
-
-mock.module("@/lib/auth-client", () => ({
-  authClient: {
-    useSession: () => chromeMocks.sessionHookState,
-    useListOrganizations: () => chromeMocks.organizationsState,
-    useActiveOrganization: () => chromeMocks.activeOrganizationState,
-    useActiveMemberRole: () => chromeMocks.activeMemberRoleState,
-    admin: {
-      stopImpersonating: () => chromeMocks.stopImpersonatingImpl(),
-    },
-    organization: {
-      setActive: (input: { organizationId: string }) =>
-        chromeMocks.setActiveOrganizationImpl(input),
-      create: (input: { name: string; slug: string }) => chromeMocks.createOrganizationImpl(input),
-    },
-  },
-}));
-
-mock.module("@/utils/trpc", () => ({
-  trpcClient: {
-    assistant: {
-      listThreads: { query: async () => [] },
-      listMessages: { query: async () => [] },
-      appendMessage: { mutate: async () => ({}) },
-      createThread: { mutate: async ({ id }: { id: string }) => ({ id, externalId: null }) },
-      renameThread: { mutate: async () => ({}) },
-      setThreadStatus: { mutate: async () => ({}) },
-      deleteThread: { mutate: async () => ({}) },
-      getThread: {
-        query: async ({ id }: { id: string }) => ({
-          id,
-          status: "regular" as const,
-          externalId: null,
-          title: null,
-        }),
-      },
-    },
-  },
-  trpc: {
-    flags: {
-      evaluate: {
-        queryOptions: ({ key }: { key: string }) => ({
-          queryKey: ["flags", "evaluate", key],
-          queryFn: async () => ({ key, enabled: chromeMocks.flagValues[key] ?? false }),
-        }),
-      },
-    },
-    customers: {
-      pathFilter: () => ({ queryKey: ["customers"] }),
-      byId: {
-        queryOptions: ({ id }: { id: string }) => ({
-          queryKey: ["customers", "byId", id],
-          queryFn: () => chromeMocks.customerByIdImpl(id),
-        }),
-      },
-      tags: {
-        queryOptions: () => ({
-          queryKey: ["customers", "tags"],
-          queryFn: () => chromeMocks.customerTagsImpl(),
-        }),
-      },
-      list: {
-        queryOptions: (input: unknown) => ({
-          queryKey: ["customers", "list", input],
-          queryFn: async () => ({ rows: [], rowCount: 0 }),
-        }),
-      },
-      create: {
-        mutationOptions: (opts: Record<string, unknown> = {}) => ({
-          ...opts,
-          mutationFn: (input: unknown) => chromeMocks.createCustomerImpl(input),
-        }),
-      },
-      update: {
-        mutationOptions: (opts: Record<string, unknown> = {}) => ({
-          ...opts,
-          mutationFn: (input: unknown) => chromeMocks.updateCustomerImpl(input),
-        }),
-      },
-    },
-  },
-}));
-
 const realRouterExports = { ...(await import("@tanstack/react-router")) };
 const {
   Link: RealLink,
@@ -393,23 +154,21 @@ mock.module("@tanstack/react-router", () => ({
     activeSuites === 0
       ? realUseRouter(...args)
       : {
-          invalidate: async () => {
-            chromeMocks.routerInvalidateCalls += 1;
-          },
+          invalidate: async () => {},
         },
   useRouterState: (opts?: Parameters<typeof realUseRouterState>[0]) => {
     if (activeSuites === 0) {
       return realUseRouterState(opts);
     }
     const state = {
-      location: { pathname: "/customers" },
-      matches: [{ staticData: { pageTitle: "Customers" } }],
+      location: { pathname: "/runs" },
+      matches: [],
     };
     const select = (opts as { select?: (s: unknown) => unknown } | undefined)?.select;
     return select ? select(state) : state;
   },
   useBlocker: (...args: Parameters<typeof realUseBlocker>) =>
-    activeSuites === 0 ? realUseBlocker(...args) : chromeMocks.blockerImpl(),
+    activeSuites === 0 ? realUseBlocker(...args) : { status: "idle" as const },
 }));
 
 const { createRoot } = await import("react-dom/client");
@@ -422,7 +181,6 @@ export function useChromeDomHarness() {
 
   beforeEach(() => {
     ensureDomGlobals();
-    chromeMocks.reset();
   });
 
   afterAll(() => {
