@@ -121,8 +121,37 @@ export function RunMetadataTab({
       <section className="grid gap-2 border-t pt-4">
         <h2 className="font-semibold">Run details</h2>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-xs">
-          <dt className="text-muted-foreground">Playbook</dt>
-          <dd>{run.selectedPlaybook ?? "None selected"}</dd>
+          <dt className="text-muted-foreground">Execution mode</dt>
+          <dd>
+            {run.executionMode === "workflow" ? "Deterministic Workflow" : "Direct Delegation"}
+          </dd>
+          {run.preferredWorkflowId ? (
+            <>
+              <dt className="text-muted-foreground">Preferred Workflow</dt>
+              <dd className="font-mono">{run.preferredWorkflowId}</dd>
+            </>
+          ) : null}
+          {run.workflowId ? (
+            <>
+              <dt className="text-muted-foreground">Selected Workflow</dt>
+              <dd>
+                {run.workflowName ?? run.workflowId} ({run.workflowId}
+                {run.workflowVersion ? ` v${run.workflowVersion}` : ""})
+              </dd>
+            </>
+          ) : null}
+          {run.currentStageId ? (
+            <>
+              <dt className="text-muted-foreground">Active Stage</dt>
+              <dd className="font-mono">{run.currentStageId}</dd>
+            </>
+          ) : null}
+          {run.selectedPlaybook ? (
+            <>
+              <dt className="text-muted-foreground">Legacy Playbook</dt>
+              <dd>{run.selectedPlaybook}</dd>
+            </>
+          ) : null}
           <dt className="text-muted-foreground">Trigger</dt>
           <dd>{run.triggerId ?? run.triggerType}</dd>
           {run.externalRef ? (

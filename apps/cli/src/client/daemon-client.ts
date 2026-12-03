@@ -7,13 +7,23 @@ import {
   type AcpProbeResult,
   type ApprovalRow,
   type ArtifactRow,
+  type BuiltinActionDescriptor,
   type FactoryRow,
   type ImprovementProposalRow,
   type InstalledRuntimeInfo,
   type LearningRow,
+  type LoadedFactoryConfig,
+  type LoadedWorkflow,
+  type MigratePlaybooksResult,
   type RegisterLocalRuntimeInput,
   type RunInspection,
   type RunRow,
+  type WorkflowDraftRow,
+  type WorkflowSimulationInput,
+  type WorkflowSimulationResult,
+  type WorkflowTemplateEntry,
+  type WorkflowValidationResult,
+  type WorkflowYaml,
 } from "@animus/core";
 import { readDaemonState, type DaemonStateFile } from "../daemon/server.ts";
 
@@ -79,7 +89,7 @@ export class DaemonClient {
     valid: boolean;
     name: string;
     agents: string[];
-    playbooks: string[];
+    workflows: string[];
     warnings: string[];
   }> {
     return await this.request(`/api/v1/factories/${encodeURIComponent(idOrName)}/validate`, {
@@ -87,7 +97,108 @@ export class DaemonClient {
     });
   }
 
-  async startRun(input: { factory: string; prompt: string; playbook?: string }): Promise<RunRow> {
+  async listActions(): Promise<BuiltinActionDescriptor[]> {
+    const res = await this.request<{ actions: BuiltinActionDescriptor[] }>("/api/v1/actions");
+    return res.actions;
+  }
+
+  async listWorkflowTemplates(factory?: string): Promise<WorkflowTemplateEntry[]> {
+    const suffix = factory ? `?factory=${encodeURIComponent(factory)}` : "";
+    const res = await this.request<{ templates: WorkflowTemplateEntry[] }>(
+      `/api/v1/workflow-templates${suffix}`,
+    );
+    return res.templates;
+  }
+
+  async listWorkflows(factory: string): Promise<{
+    workflows: LoadedWorkflow[];
+    legacyPlaybooks: string[];
+  }> {
+    return await this.request(`/api/v1/factories/${encodeURIComponent(factory)}/workflows`);
+  }
+
+  async saveWorkflow(
+    factory: string,
+    workflowId: string,
+    input: { yaml?: string; definition?: WorkflowYaml },
+  ): Promise<{ config: LoadedFactoryConfig; workflow: LoadedWorkflow }> {
+    return await this.request(
+      `/api/v1/factories/${encodeURIComponent(factory)}/workflows/${encodeURIComponent(workflowId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async deleteWorkflow(
+    factory: string,
+    workflowId: string,
+  ): Promise<{ config: LoadedFactoryConfig }> {
+    return await this.request(
+      `/api/v1/factories/${encodeURIComponent(factory)}/workflows/${encodeURIComponent(workflowId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async validateWorkflow(
+    factory: string,
+    input: { yaml?: string; definition?: WorkflowYaml; workflowId?: string },
+  ): Promise<WorkflowValidationResult> {
+    return await this.request(
+      `/api/v1/factories/${encodeURIComponent(factory)}/workflows/validate`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async simulateWorkflow(
+    factory: string,
+    input: {
+      yaml?: string;
+      definition?: WorkflowYaml;
+      workflowId?: string;
+    } & WorkflowSimulationInput,
+  ): Promise<WorkflowSimulationResult> {
+    return await this.request(
+      `/api/v1/factories/${encodeURIComponent(factory)}/workflows/simulate`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async migrateWorkflows(
+    factory: string,
+    customWorkflows?: Record<string, WorkflowYaml>,
+  ): Promise<MigratePlaybooksResult> {
+    return await this.request(
+      `/api/v1/factories/${encodeURIComponent(factory)}/workflows/migrate`,
+      {
+        method: "POST",
+        body: JSON.stringify({ customWorkflows }),
+      },
+    );
+  }
+
+  async listWorkflowDrafts(factory: string): Promise<WorkflowDraftRow[]> {
+    const res = await this.request<{ drafts: WorkflowDraftRow[] }>(
+      `/api/v1/factories/${encodeURIComponent(factory)}/workflow-drafts`,
+    );
+    return res.drafts;
+  }
+
+  async getWorkflowDraft(draftId: string): Promise<WorkflowDraftRow> {
+    const res = await this.request<{ draft: WorkflowDraftRow }>(
+      `/api/v1/workflow-drafts/${encodeURIComponent(draftId)}`,
+    );
+    return res.draft;
+  }
+
+  async startRun(input: { factory: string; prompt: string; workflow?: string }): Promise<RunRow> {
     const res = await this.request<{ run: RunRow }>("/api/v1/runs", {
       method: "POST",
       body: JSON.stringify(input),
@@ -138,23 +249,29 @@ export class DaemonClient {
     reason?: string,
     steer = false,
     approvalId?: string,
+    choiceId?: string,
   ): Promise<ApprovalRow> {
     const res = await this.request<{ approval: ApprovalRow }>(
       `/api/v1/runs/${encodeURIComponent(runId)}/approve`,
       {
         method: "POST",
-        body: JSON.stringify({ approved, reason, steer, approvalId }),
+        body: JSON.stringify({ approved, reason, steer, approvalId, choiceId }),
       },
     );
     return res.approval;
   }
 
-  async replyToRun(runId: string, message: string, approvalId?: string): Promise<ApprovalRow> {
+  async replyToRun(
+    runId: string,
+    message: string,
+    approvalId?: string,
+    choiceId?: string,
+  ): Promise<ApprovalRow> {
     const res = await this.request<{ approval: ApprovalRow }>(
       `/api/v1/runs/${encodeURIComponent(runId)}/reply`,
       {
         method: "POST",
-        body: JSON.stringify({ message, approvalId }),
+        body: JSON.stringify({ message, approvalId, choiceId }),
       },
     );
     return res.approval;

@@ -272,7 +272,7 @@ export function createCliProgram(): Command {
         try {
           const cfg = loadFactoryConfig(repoDir);
           console.log(
-            `  Current repo:   VALID Factory "${cfg.factory.name}" (${Object.keys(cfg.agents).length} agents, ${Object.keys(cfg.playbooks).length} playbooks)`,
+            `  Current repo:   VALID Factory "${cfg.factory.name}" (${Object.keys(cfg.agents).length} agents, ${Object.keys(cfg.workflows).length} workflows)`,
           );
         } catch (error) {
           console.log(
@@ -737,7 +737,7 @@ export function createCliProgram(): Command {
     .action((dir = ".") => {
       const cfg = loadFactoryConfig(resolve(dir));
       console.log(
-        `Valid Factory "${cfg.factory.name}": ${Object.keys(cfg.agents).length} agent(s), ${Object.keys(cfg.playbooks).length} playbook(s).`,
+        `Valid Factory "${cfg.factory.name}": ${Object.keys(cfg.agents).length} agent(s), ${Object.keys(cfg.workflows).length} workflow(s).`,
       );
       for (const w of cfg.warnings) {
         console.warn(`Warning: ${w}`);
@@ -749,7 +749,7 @@ export function createCliProgram(): Command {
     .command("run <prompt>")
     .description("Start a new Run in a Factory")
     .option("-f, --factory <factory>", "Factory id, name, or path")
-    .option("-p, --playbook <playbook>", "Preferred Playbook id")
+    .option("-w, --workflow <workflow>", "Preferred Workflow id")
     .option("-a, --attach", "Attach to live Run event stream", false)
     .action(async (prompt: string, opts) => {
       const factoryArg = detectCurrentFactoryArg(opts.factory);
@@ -761,7 +761,7 @@ export function createCliProgram(): Command {
       const run = await client.startRun({
         factory: factoryArg,
         prompt,
-        playbook: opts.playbook,
+        workflow: opts.workflow,
       });
       console.log(`Started Run ${run.id} (status: ${run.status})`);
       if (opts.attach) {
@@ -773,7 +773,7 @@ export function createCliProgram(): Command {
     .command("chat")
     .description("Start an interactive prompt loop with a Factory Orchestrator")
     .option("-f, --factory <factory>", "Factory id, name, or path")
-    .option("-p, --playbook <playbook>", "Preferred Playbook id")
+    .option("-w, --workflow <workflow>", "Preferred Workflow id")
     .action(async (opts) => {
       const factoryArg = detectCurrentFactoryArg(opts.factory);
       const { client } = await ensureDaemon();
@@ -786,7 +786,7 @@ export function createCliProgram(): Command {
         const run = await client.startRun({
           factory: factoryArg,
           prompt,
-          playbook: opts.playbook,
+          workflow: opts.workflow,
         });
         console.log(`Run ${run.id} started...`);
         await attachToRun(client, run.id);
@@ -838,7 +838,13 @@ export function createCliProgram(): Command {
       const durationSec = (Math.max(0, endMs - startMs) / 1000).toFixed(1);
 
       console.log(`Run:        ${run.id}  [${run.status}]  (${durationSec}s)`);
-      if (run.selectedPlaybook) console.log(`Playbook:   ${run.selectedPlaybook}`);
+      console.log(`Mode:       ${run.executionMode}`);
+      if (run.selectedWorkflowId) {
+        console.log(
+          `Workflow:   ${run.selectedWorkflowId}${run.selectedWorkflowName ? ` (${run.selectedWorkflowName})` : ""}`,
+        );
+      }
+      if (run.selectedPlaybook) console.log(`Legacy PB:  ${run.selectedPlaybook}`);
       if (run.branchName) console.log(`Branch:     ${run.branchName}`);
       if (run.worktreePath) console.log(`Worktree:   ${run.worktreePath}`);
       if (run.prUrl) console.log(`PR:         ${run.prUrl}`);
@@ -903,16 +909,20 @@ export function createCliProgram(): Command {
                   ? `ctx=${String(item.payload["used"])}/${String(item.payload["size"])} tok=${String(item.payload["totalTokens"])} $${Number(item.payload["costUsd"] ?? 0).toFixed(4)}`
                   : item.eventType === "delegation_started"
                     ? `-> ${String(item.payload["targetAgentId"])}${item.payload["isFixLoop"] ? " [FIX LOOP]" : ""}`
-                    : item.eventType === "playbook_selected"
-                      ? `${String(item.payload["playbookId"])}${item.payload["reason"] ? ` — ${String(item.payload["reason"])}` : ""}`
-                      : item.eventType === "pr_merged"
-                        ? `${String(item.payload["prUrl"] ?? "")} (${String(item.payload["mode"])}:${String(item.payload["method"])}, confidence=${String(item.payload["confidence"])})`
-                        : item.eventType === "guardrail_exceeded" ||
-                            item.eventType === "guardrail_budget_cutoff" ||
-                            item.eventType === "guardrail_blocked_merge" ||
-                            item.eventType === "guardrail_blocked_finish"
-                          ? String(item.payload["reason"] ?? JSON.stringify(item.payload))
-                          : JSON.stringify(item.payload).slice(0, 120);
+                    : item.eventType === "workflow_selected"
+                      ? `${String(item.payload["workflowId"])}${item.payload["reason"] ? ` — ${String(item.payload["reason"])}` : ""}`
+                      : item.eventType === "workflow_stage_started" ||
+                          item.eventType === "workflow_stage_completed" ||
+                          item.eventType === "workflow_stage_failed"
+                        ? `${String(item.payload["stageId"])}${item.payload["outcome"] ? ` (${String(item.payload["outcome"])})` : ""}`
+                        : item.eventType === "pr_merged"
+                          ? `${String(item.payload["prUrl"] ?? "")} (${String(item.payload["mode"])}:${String(item.payload["method"])}, confidence=${String(item.payload["confidence"])})`
+                          : item.eventType === "guardrail_exceeded" ||
+                              item.eventType === "guardrail_budget_cutoff" ||
+                              item.eventType === "guardrail_blocked_merge" ||
+                              item.eventType === "guardrail_blocked_finish"
+                            ? String(item.payload["reason"] ?? JSON.stringify(item.payload))
+                            : JSON.stringify(item.payload).slice(0, 120);
         console.log(`  ${time}  ${item.eventType.padEnd(24)} ${agentTag}${detail}`);
       }
     });
@@ -945,9 +955,10 @@ export function createCliProgram(): Command {
   program
     .command("reply <runId> <message>")
     .description("Reply to a pending Escalation on a Run")
-    .action(async (runId: string, message: string) => {
+    .option("-c, --choice <choiceId>", "Select a structured choice option ID")
+    .action(async (runId: string, message: string, opts) => {
       const { client } = await ensureDaemon();
-      const approval = await client.replyToRun(runId, message);
+      const approval = await client.replyToRun(runId, message, undefined, opts.choice);
       console.log(`Replied to Escalation ${approval.id}.`);
     });
 
@@ -1128,6 +1139,95 @@ export function createCliProgram(): Command {
     const p = await client.rejectProposal(id);
     console.log(`Rejected Improvement Proposal ${p.id}.`);
   });
+
+  const workflowCmd = program
+    .command("workflow")
+    .description("Inspect, validate, simulate, and migrate Workflows");
+
+  workflowCmd
+    .command("list")
+    .description("List Workflows in the current or specified Factory")
+    .option("-f, --factory <factory>", "Factory id, name, or path")
+    .action(async (opts) => {
+      const factoryArg = detectCurrentFactoryArg(opts.factory);
+      const { client } = await ensureDaemon();
+      const { workflows, legacyPlaybooks } = await client.listWorkflows(factoryArg);
+      for (const wf of workflows) {
+        console.log(`${wf.id.padEnd(18)} ${wf.name} (${wf.stages.length} stages)`);
+      }
+      if (legacyPlaybooks.length > 0) {
+        console.log(`Legacy Playbooks pending migration: ${legacyPlaybooks.join(", ")}`);
+      }
+    });
+
+  workflowCmd
+    .command("validate <file>")
+    .description("Validate a Workflow YAML file against a Factory")
+    .option("-f, --factory <factory>", "Factory id, name, or path")
+    .action(async (file: string, opts) => {
+      const factoryArg = detectCurrentFactoryArg(opts.factory);
+      const yaml = readFileSync(resolve(file), "utf8");
+      const { client } = await ensureDaemon();
+      const res = await client.validateWorkflow(factoryArg, { yaml });
+      if (!res.valid) {
+        for (const err of res.errors) console.error(`ERROR: ${err.message}`);
+        process.exit(1);
+      }
+      console.log(`Valid Workflow (${res.warnings.length} warning(s)).`);
+      for (const w of res.warnings) console.warn(`WARN: ${w.message}`);
+    });
+
+  workflowCmd
+    .command("simulate <workflowId>")
+    .description("Simulate a Workflow path with optional outcome overrides")
+    .option("-f, --factory <factory>", "Factory id, name, or path")
+    .option("--outcomes <json>", "JSON map of stageId -> outcome or outcome[]")
+    .option("--choices <json>", "JSON map of stageId -> escalation choiceId")
+    .action(async (workflowId: string, opts) => {
+      const factoryArg = detectCurrentFactoryArg(opts.factory);
+      const { client } = await ensureDaemon();
+      const res = await client.simulateWorkflow(factoryArg, {
+        workflowId,
+        stageOutcomes: opts.outcomes
+          ? (JSON.parse(opts.outcomes) as Record<string, string | string[]>)
+          : undefined,
+        escalationChoices: opts.choices
+          ? (JSON.parse(opts.choices) as Record<string, string | string[]>)
+          : undefined,
+      });
+      for (const step of res.steps) {
+        console.log(
+          `${step.step}. ${step.stageId} (${step.outcome}) -> ${step.transitionType}${step.nextStageId ? `:${step.nextStageId}` : ""}`,
+        );
+      }
+      console.log(
+        res.completed
+          ? `Completed (${res.terminalStatus})`
+          : res.pausedAtEscalation
+            ? `Paused at Escalation: ${res.pausedAtEscalation.reason}`
+            : res.blockedByGuardrail
+              ? "Blocked by Guardrail"
+              : "Stopped",
+      );
+    });
+
+  workflowCmd
+    .command("migrate")
+    .description("Migrate built-in Playbooks and Trigger references to Workflows")
+    .option("-f, --factory <factory>", "Factory id, name, or path")
+    .action(async (opts) => {
+      const factoryArg = detectCurrentFactoryArg(opts.factory);
+      const { client } = await ensureDaemon();
+      const res = await client.migrateWorkflows(factoryArg);
+      console.log(`Converted Workflows: ${res.convertedWorkflows.join(", ") || "(none)"}`);
+      console.log(`Direct delegation:   ${res.directDelegationPlaybooks.join(", ") || "(none)"}`);
+      console.log(`Updated Triggers:    ${res.updatedTriggers.join(", ") || "(none)"}`);
+      if (res.remainingLegacyPlaybooks.length > 0) {
+        console.warn(
+          `Custom Playbooks requiring manual Workflow authoring: ${res.remainingLegacyPlaybooks.join(", ")}`,
+        );
+      }
+    });
 
   program
     .command("clean")

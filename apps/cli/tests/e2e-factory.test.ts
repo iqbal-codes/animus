@@ -107,7 +107,7 @@ describe("Animus End-to-End Local Daemon + CLI Client + Fake ACP Harness", () =>
         const run = await client.startRun({
           factory: factory.id,
           prompt: `SCENARIO:ORCHESTRATOR_EARLY_EXIT ${scenario}`,
-          playbook: "feature",
+          workflow: "feature",
         });
         return await waitFor(async () => {
           const detail = await client.getRun(run.id);
@@ -118,9 +118,10 @@ describe("Animus End-to-End Local Daemon + CLI Client + Fake ACP Harness", () =>
       }
 
       const recovered = await runScenario("recover-by-delegating");
-      expect(recovered.timeline.some((event) => event.eventType === "playbook_selected")).toBe(
-        true,
-      );
+      expect(recovered.run.preferredWorkflow).toBe("feature");
+      expect(
+        recovered.timeline.some((event) => event.eventType === "orchestrator_recovery_started"),
+      ).toBe(true);
       expect(recovered.run.status).toBe("settled");
       expect(recovered.run.summary).toBe("Recovered through delegation.");
       expect(recovered.run.delegationCount).toBe(1);
@@ -302,7 +303,7 @@ describe("Animus End-to-End Local Daemon + CLI Client + Fake ACP Harness", () =>
       const startedRun = await client.startRun({
         factory: factory.id,
         prompt: "Fix bug #42 where /health fails header check",
-        playbook: "bugfix",
+        workflow: "bugfix",
       });
 
       // 2. Wait until Run pauses at the Approval Gate

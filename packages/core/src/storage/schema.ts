@@ -19,6 +19,16 @@ export const runsTable = sqliteTable("runs", {
   prompt: text("prompt").notNull(),
   status: text("status").notNull(), // open | waiting_human | settled | archived
   selectedPlaybook: text("selected_playbook"),
+  executionMode: text("execution_mode", { enum: ["intake", "workflow", "direct"] })
+    .notNull()
+    .default("direct"),
+  preferredWorkflow: text("preferred_workflow"),
+  selectedWorkflowId: text("selected_workflow_id"),
+  selectedWorkflowName: text("selected_workflow_name"),
+  workflowDefinitionJson: text("workflow_definition_json"),
+  currentStageId: text("current_stage_id"),
+  currentStageAttempt: integer("current_stage_attempt").notNull().default(0),
+  workflowStateJson: text("workflow_state_json").notNull().default("{}"),
   worktreePath: text("worktree_path"),
   branchName: text("branch_name"),
   prUrl: text("pr_url"),
@@ -96,7 +106,16 @@ export const runTurnsTable = sqliteTable(
     agentId: text("agent_id").notNull(),
     ordinal: integer("ordinal").notNull(),
     trigger: text("trigger", {
-      enum: ["operator", "delegation", "child_wake", "direct_steer", "pr_event", "recovery"],
+      enum: [
+        "operator",
+        "delegation",
+        "child_wake",
+        "direct_steer",
+        "pr_event",
+        "recovery",
+        "workflow_stage",
+        "workflow_escalation",
+      ],
     }).notNull(),
     prompt: text("prompt").notNull(),
     contextMode: text("context_mode", { enum: ["resume", "fresh"] })
@@ -134,6 +153,7 @@ export const runWakeQueueTable = sqliteTable("run_wake_queue", {
       "approval_resolved",
       "pr_feedback",
       "ci_failed",
+      "workflow_escalation",
     ],
   }).notNull(),
   payloadJson: text("payload_json").notNull(),
@@ -286,6 +306,53 @@ export const runTelemetryTable = sqliteTable("run_telemetry", {
   recordedAt: text("recorded_at").notNull(),
 });
 
+export const workflowStageRunsTable = sqliteTable(
+  "workflow_stage_runs",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => runsTable.id, { onDelete: "cascade" }),
+    ordinal: integer("ordinal").notNull(),
+    stageId: text("stage_id").notNull(),
+    stageName: text("stage_name").notNull(),
+    kind: text("kind", { enum: ["agent", "action"] }).notNull(),
+    executorRef: text("executor_ref").notNull(),
+    attempt: integer("attempt").notNull().default(1),
+    status: text("status", {
+      enum: ["running", "completed", "failed", "interrupted"],
+    }).notNull(),
+    inputsJson: text("inputs_json").notNull().default("{}"),
+    outcome: text("outcome"),
+    evidenceJson: text("evidence_json").notNull().default("{}"),
+    outputJson: text("output_json").notNull().default("{}"),
+    selectedTransitionJson: text("selected_transition_json"),
+    sessionId: text("session_id").references(() => agentSessionsTable.id, { onDelete: "set null" }),
+    turnId: text("turn_id"),
+    errorMessage: text("error_message"),
+    preSnapshotJson: text("pre_snapshot_json"),
+    startedAt: text("started_at").notNull(),
+    finishedAt: text("finished_at"),
+  },
+  (table) => [uniqueIndex("workflow_stage_runs_run_ordinal_idx").on(table.runId, table.ordinal)],
+);
+
+export const workflowDraftsTable = sqliteTable("workflow_drafts", {
+  id: text("id").primaryKey(),
+  factoryId: text("factory_id")
+    .notNull()
+    .references(() => factoriesTable.id, { onDelete: "cascade" }),
+  chatId: text("chat_id"),
+  workflowId: text("workflow_id").notNull(),
+  yaml: text("yaml").notNull(),
+  definitionJson: text("definition_json").notNull(),
+  validationJson: text("validation_json").notNull().default("{}"),
+  simulationJson: text("simulation_json"),
+  savedWorkflowId: text("saved_workflow_id"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
 export type FactoryRow = typeof factoriesTable.$inferSelect;
 export type RunRow = typeof runsTable.$inferSelect;
 export type RunTurnRow = typeof runTurnsTable.$inferSelect;
@@ -299,3 +366,5 @@ export type ImprovementProposalRow = typeof improvementProposalsTable.$inferSele
 export type RunTelemetryRow = typeof runTelemetryTable.$inferSelect;
 export type ControlChatRow = typeof controlChatsTable.$inferSelect;
 export type ControlMessageRow = typeof controlMessagesTable.$inferSelect;
+export type WorkflowStageRunRow = typeof workflowStageRunsTable.$inferSelect;
+export type WorkflowDraftRow = typeof workflowDraftsTable.$inferSelect;

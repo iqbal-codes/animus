@@ -67,6 +67,7 @@ const automationsSchema = z.object({
   ghInterval: z.union([z.number().min(15, "Minimum poll interval is 15 seconds."), z.undefined()]),
   ghEvents: z.array(z.string()),
   mergePatterns: z.array(z.string()),
+  ghWorkflow: z.string(),
   setupHook: z.string(),
   teardownHook: z.string(),
   previewCmd: z.string(),
@@ -94,6 +95,7 @@ function FactoryAutomationsForm({
       ghInterval: (ghTrigger?.interval_seconds ?? 60) as number | undefined,
       ghEvents: (ghTrigger?.events as string[] | undefined) ?? ["issue_opened"],
       mergePatterns: ghTrigger?.merge_comment_patterns ?? ["^lgtm\\b", "^/merge\\b"],
+      ghWorkflow: ghTrigger?.workflow ?? "",
       setupHook: hooks.setup ?? "",
       teardownHook: hooks.teardown ?? "",
       previewCmd: hooks.preview?.command ?? "",
@@ -119,6 +121,7 @@ function FactoryAutomationsForm({
               ? value.ghEvents
               : ["issue_opened"]) as AnimusTriggerConfig["events"],
             merge_comment_patterns: value.mergePatterns.filter(Boolean),
+            ...(value.ghWorkflow.trim() ? { workflow: value.ghWorkflow.trim() } : {}),
             comment_on_escalation: true,
           });
         }
@@ -210,6 +213,21 @@ function FactoryAutomationsForm({
               {(field) => <field.NumberField label="Poll Interval" min={15} unit="sec" />}
             </form.AppField>
           </div>
+
+          <form.AppField name="ghWorkflow">
+            {(field) => (
+              <field.SelectField
+                id="gh-workflow-pref"
+                label="Preferred Workflow (Optional)"
+                placeholder="Auto (Orchestrator decides)"
+                clearable
+                options={Object.values(payload.config.workflows).map((wf) => ({
+                  value: wf.id,
+                  label: `${wf.name} (${wf.id})`,
+                }))}
+              />
+            )}
+          </form.AppField>
 
           <form.AppField name="ghEvents">
             {(field) => (

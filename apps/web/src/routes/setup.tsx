@@ -425,7 +425,7 @@ function SetupWizardForm({ status }: { status: AnimusOnboardingStatus }) {
                   <CardHeader className="pb-2">
                     <CardTitle className="text-sm">Orchestrator Default</CardTitle>
                     <CardDescription className="text-xs">
-                      Plans, picks Playbooks, delegates, and reviews handoffs.
+                      Plans, selects Workflows or delegates directly, and reviews handoffs.
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="flex flex-col gap-3">

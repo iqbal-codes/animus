@@ -479,8 +479,9 @@ new acp.AgentSideConnection((conn) => {
       }
 
       const sawActivePlaybook =
-        promptText.includes("### bugfix (Selected)") &&
-        promptText.includes("PLAYBOOK_BUGFIX_MARKER_77");
+        promptText.includes("### bugfix —") &&
+        promptText.includes("(Preferred suggestion)") &&
+        promptText.includes("WORKFLOW_BUGFIX_MARKER_77");
 
       // Resume after the implementation agent's one-time permission grant.
       const continued = promptText.includes('Operator approved "Permission requested by fullstack');

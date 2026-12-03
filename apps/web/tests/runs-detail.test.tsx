@@ -32,6 +32,14 @@ function run(overrides: Partial<AnimusRun> = {}): AnimusRun {
     externalRef: null,
     prompt: "Rework the Runs view",
     status: "settled",
+    executionMode: "direct",
+    preferredWorkflowId: null,
+    workflowId: null,
+    workflowName: null,
+    workflowVersion: null,
+    currentStageId: null,
+    workflowDefinitionJson: null,
+    workflowStateJson: null,
     selectedPlaybook: "feature",
     worktreePath: "/tmp/run_ui",
     branchName: "animus/run_ui",
@@ -184,6 +192,23 @@ function inspection(): AnimusRunInspection {
     ],
     telemetry: null,
     guardrails: null,
+    workflow: {
+      executionMode: "direct",
+      preferredWorkflow: null,
+      selectedWorkflowId: null,
+      selectedWorkflowName: null,
+      definition: null,
+      currentStageId: null,
+      currentStageAttempt: 0,
+      state: {
+        loopCounts: {},
+        extraAttempts: {},
+        stageExecutions: 0,
+        clarifications: [],
+        stageOutputs: {},
+      },
+      stageRuns: [],
+    },
   };
 }
 

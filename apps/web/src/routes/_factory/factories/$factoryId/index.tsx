@@ -161,8 +161,8 @@ function FactoryDashboardPage() {
         <CardHeader className="pb-2">
           <CardTitle className="text-sm">Quick Launch Run in {factory.name}</CardTitle>
           <CardDescription className="text-xs">
-            The Orchestrator picks the best Playbook automatically and works inside an isolated git
-            worktree.
+            The Orchestrator picks the best Workflow automatically or delegates directly inside an
+            isolated git worktree.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -210,7 +210,13 @@ function FactoryDashboardPage() {
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{r.prompt}</div>
                     <div className="font-mono text-xs text-muted-foreground">
-                      {r.id} · {r.selectedPlaybook ?? "auto"} · {r.totalTokens.toLocaleString()} tok
+                      {r.id} ·{" "}
+                      {r.workflowName ??
+                        r.workflowId ??
+                        (r.selectedPlaybook
+                          ? `playbook:${r.selectedPlaybook}`
+                          : r.executionMode)}{" "}
+                      · {r.totalTokens.toLocaleString()} tok
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">

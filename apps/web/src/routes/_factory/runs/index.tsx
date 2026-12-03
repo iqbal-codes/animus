@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
@@ -57,7 +58,7 @@ import {
   useFactoryTopbarTitle,
 } from "@/components/factory-shell/factory-topbar-context";
 import { animusClient, type AnimusFactory, type AnimusRun } from "@/lib/animus-client";
-import { useFactories, useRuns } from "@/lib/animus-queries";
+import { useFactories, useFactoryConfig, useRuns } from "@/lib/animus-queries";
 
 export const Route = createFileRoute("/_factory/runs/")({
   component: RunsListPage,
@@ -118,10 +119,11 @@ function formatDuration(run: AnimusRun): string {
 
 const newRunSchema = z.object({
   factoryId: z.string().min(1, "Select a Factory."),
+  workflowId: z.string(),
   prompt: z.string().trim().min(1, "Describe what you want this Run to do."),
 });
 
-function NewRunDialogForm({
+export function NewRunDialogForm({
   factories,
   defaultFactoryId,
   onClose,
@@ -138,6 +140,7 @@ function NewRunDialogForm({
     defaultValues: {
       factoryId:
         factories.find((factory) => factory.id === defaultFactoryId)?.id ?? factories[0]?.id ?? "",
+      workflowId: "",
       prompt: "",
     },
     validators: { onSubmit: newRunSchema },
@@ -146,6 +149,7 @@ function NewRunDialogForm({
         const run = await animusClient.startRun({
           factory: value.factoryId,
           prompt: value.prompt.trim(),
+          ...(value.workflowId.trim() ? { workflow: value.workflowId.trim() } : {}),
         });
         await queryClient.invalidateQueries({ queryKey: ["animus", "runs"] });
         toast.success(`Started Run ${run.id}`);
@@ -173,6 +177,25 @@ function NewRunDialogForm({
           />
         )}
       </form.AppField>
+      <form.Subscribe selector={(s) => s.values.factoryId}>
+        {(selectedFactoryId) => (
+          <FactoryWorkflowOptions factoryId={selectedFactoryId}>
+            {(workflowOptions) => (
+              <form.AppField name="workflowId">
+                {(field) => (
+                  <field.SelectField
+                    id="new-run-workflow-pref"
+                    label="Workflow Preference (Optional)"
+                    placeholder="Auto (Orchestrator decides)"
+                    clearable
+                    options={workflowOptions}
+                  />
+                )}
+              </form.AppField>
+            )}
+          </FactoryWorkflowOptions>
+        )}
+      </form.Subscribe>
       <form.AppField name="prompt">
         {(field) => (
           <field.TextareaField
@@ -225,9 +248,14 @@ function RunsListPage() {
     if (run.status === "archived" && !showArchived) continue;
     if (
       query &&
-      ![run.prompt, run.id, run.selectedPlaybook, factoriesById.get(run.factoryId)].some((text) =>
-        text?.toLowerCase().includes(query),
-      )
+      ![
+        run.prompt,
+        run.id,
+        run.workflowId,
+        run.workflowName,
+        run.selectedPlaybook,
+        factoriesById.get(run.factoryId),
+      ].some((text) => text?.toLowerCase().includes(query))
     )
       continue;
     const group =
@@ -375,8 +403,8 @@ function RunsListPage() {
           <DialogHeader>
             <DialogTitle>Launch New Factory Run</DialogTitle>
             <DialogDescription>
-              The Orchestrator automatically selects the best Playbook and delegates inside an
-              isolated git worktree.
+              The Orchestrator automatically selects a matching Workflow or handles simple tasks via
+              direct Agent delegation inside an isolated git worktree.
             </DialogDescription>
           </DialogHeader>
           {newRunOpen ? (
@@ -394,6 +422,27 @@ function RunsListPage() {
       </Dialog>
     </div>
   );
+}
+
+function FactoryWorkflowOptions({
+  factoryId,
+  children,
+}: {
+  factoryId: string;
+  children: (options: Array<{ value: string; label: string }>) => ReactNode;
+}) {
+  const { data: factoryConfig } = useFactoryConfig(factoryId);
+  const options = useMemo(
+    () =>
+      factoryConfig
+        ? Object.values(factoryConfig.config.workflows).map((wf) => ({
+            value: wf.id,
+            label: `${wf.name} (${wf.id})`,
+          }))
+        : [],
+    [factoryConfig],
+  );
+  return <>{children(options)}</>;
 }
 
 function RunFilterSelect({
@@ -502,7 +551,15 @@ function RunListItem({ run, factoryName }: { run: AnimusRun; factoryName: string
             <span className="font-mono">{run.id}</span>
             <span>{run.triggerType}</span>
             {run.externalRef ? <span>{run.externalRef}</span> : null}
-            <span>{run.selectedPlaybook ?? "Auto playbook"}</span>
+            <span>
+              {run.workflowName ??
+                run.workflowId ??
+                (run.selectedPlaybook
+                  ? `Legacy Playbook: ${run.selectedPlaybook}`
+                  : run.executionMode === "workflow"
+                    ? "Workflow"
+                    : "Direct")}
+            </span>
           </div>
           <div className="flex flex-wrap gap-x-2 gap-y-0.5 tabular-nums">
             <span>{formatDuration(run)}</span>

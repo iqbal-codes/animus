@@ -174,10 +174,6 @@ new acp.AgentSideConnection(() => {
             summary: "Refined with early business clarification.",
           });
         } else {
-          await callMcp(mcp, "select_playbook", {
-            playbook_id: "feature",
-            reason: "Requires ticket refinement.",
-          });
           await callMcp(mcp, "delegate_agent", {
             agent_id: "pm",
             task: "Identify gaps in promo discount business rules.",
@@ -194,12 +190,6 @@ new acp.AgentSideConnection(() => {
       }
 
       const isBilling = promptText.includes("SENSITIVE_BILLING");
-
-      // Dynamically pick playbook (never forced by caller!)
-      await callMcp(mcp, "select_playbook", {
-        playbook_id: "bugfix",
-        reason: "Incoming critical Sentry error alert.",
-      });
 
       await callMcp(mcp, "delegate_agent", {
         agent_id: "fullstack",

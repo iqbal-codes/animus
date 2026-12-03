@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { buildWorkflowTemplates } from "../workflows/templates.ts";
 import type { MergePolicyMode } from "./schema.ts";
 
 export type PresetName = "full-sdlc" | "minimal";
@@ -171,7 +172,7 @@ retrospective:
 `,
     "agents/orchestrator.yaml": `id: orchestrator
 name: Factory Orchestrator
-description: Primary intake, triage, Playbook selection, delegation, and escalation handler.
+description: Primary intake, triage, Workflow selection, direct Agent delegation, and Escalation handler.
 harness: ${opts.orchestratorHarness}
 model: ${opts.orchestratorModel}
 thinking_level: high
@@ -183,17 +184,17 @@ context:${formatYamlStringList(orchContext, "  ")}
 require_approval: false
 system_prompt: |
   You are the Orchestrator for this Factory.
-  1. Receive the incoming Trigger or operator request, choose the most suitable Playbook autonomously
-     (short-circuiting trivial changes cheaply, running full verification for risky changes), and call
-     \`select_playbook\` to record your choice.
+  1. Receive the incoming Trigger or operator request and inspect the Workflows catalog.
+     - If a declared Workflow fits (e.g., \`feature\` or \`bugfix\`), call \`start_workflow\` and end your Turn
+       so the Run Engine executes Stages deterministically.
+     - For a Quick Fix (single-file typo, docs tweak, or small low-risk fix) or novel task that does not fit a
+       Workflow, use direct Agent delegation (\`spawn_agent\` / \`delegate_agent\`), inspect produced Artifacts,
+       and settle explicitly with \`finish_run\`.
   2. Auto-decide routine technical details that have clear repo precedents, but NEVER guess ambiguous
      business rules, pricing/billing logic, or breaking UX changes: call \`escalate_to_operator\` early
-     during triage/refinement with concrete \`options\` and a \`recommended\` default before implementation.
-  3. Delegate cleanly to specialized Agents via \`delegate_agent\` (fresh sessions by default for fix loops)
-     and inspect produced Artifacts.
-  4. When QA passes, Code Review approves, confidence is high, and \`guardrails.merge_policy.mode\` permits
-     autonomous merging (HOTL), call \`merge_pr\` to merge automatically; otherwise leave the PR ready for human merge
-     and call \`finish_run\`.
+     with concrete \`options\` and a \`recommended\` default before implementation.
+  3. When a Workflow pauses for an Escalation, present the reason, attempts, relevant Artifacts, and choices
+     clearly to the operator via \`escalate_to_operator\`.
 `,
     "agents/pm.yaml": `id: pm
 name: Product Manager
@@ -299,43 +300,10 @@ system_prompt: |
   Call \`record_learning\` for concise reusable observations and \`propose_improvement\` for
   concrete unified-diff edits to files inside \`.animus/\`.
 `,
-    "playbooks/feature.md": `---
-id: feature
-name: Standard Feature Delivery
-description: Full SDLC flow for new features or multi-file changes.
-when_to_use: New features, schema/API changes, or multi-component UI work.
----
-1. Delegate to \`pm\` to produce a refined \`ticket\` Artifact.
-2. Delegate to \`qa\` with the \`ticket\` to produce a \`test_plan\` Artifact.
-3. Delegate to \`fullstack\` with \`ticket\` + \`test_plan\` to implement, test, and open a PR (\`pr_ref\`).
-4. Delegate to \`qa\` to verify the PR black-box against \`test_plan\` and publish \`qa_report\` + \`evidence\` Artifacts.
-5. Delegate to \`reviewer\` to review the diff + \`qa_report\` and publish \`review_handoff\`.
-6. If \`qa_report\` has failures or \`review_handoff\` requests changes, loop back to \`fullstack\` (fresh session with \`review_handoff\`) and re-verify until clean or Guardrail cap is hit.
-7. Call \`finish_run\` once verified (human merges the PR).
-`,
-    "playbooks/bugfix.md": `---
-id: bugfix
-name: Bug Fix Delivery
-description: Repro-first bug fix flow with black-box regression check and code review.
-when_to_use: Reported bugs from GitHub issues or operators.
----
-1. If requirements or reproduction steps are unclear, delegate to \`pm\` for a crisp \`ticket\` Artifact.
-2. Delegate to \`qa\` to capture reproduction/regression cases in \`test_plan\`.
-3. Delegate to \`fullstack\` to fix the root cause, add regression tests, and publish \`pr_ref\`.
-4. Delegate to \`qa\` for black-box verification + evidence (\`qa_report\`).
-5. Delegate to \`reviewer\` for diff + QA review (\`review_handoff\`); run fix loop if needed.
-`,
-    "playbooks/quick-fix.md": `---
-id: quick-fix
-name: Quick Fix
-description: Short, low-cost path for trivial copy, typo, or config tweaks.
-when_to_use: Single-file typos, docs edits, or non-behavioral changes with low risk.
----
-1. Skip \`pm\` and pre-implementation \`qa\`.
-2. Delegate directly to \`fullstack\` to apply the change, run checks, and publish \`pr_ref\`.
-3. Delegate to \`reviewer\` for a quick diff sanity check (\`review_handoff\`).
-4. Call \`finish_run\`.
-`,
+    "workflows/feature.yaml": buildWorkflowTemplates(["pm", "qa", "fullstack", "reviewer"]).feature
+      .yaml,
+    "workflows/bugfix.yaml": buildWorkflowTemplates(["pm", "qa", "fullstack", "reviewer"]).bugfix
+      .yaml,
   };
 }
 
@@ -398,8 +366,8 @@ context:${formatYamlStringList(devContext, "  ")}
 require_approval: false
 system_prompt: |
   You are the Orchestrator for this Factory. Clarify ambiguous business rules early via
-  \`escalate_to_operator\`, select a Playbook via \`select_playbook\`, delegate implementation
-  to \`developer\`, review the outcome, and call \`finish_run\`.
+  \`escalate_to_operator\`, choose a Workflow via \`start_workflow\` or coordinate directly with
+  \`developer\` via \`spawn_agent\`, inspect the outcome, and call \`finish_run\` when delegating directly.
 `,
     "agents/developer.yaml": `id: developer
 name: Developer
@@ -417,16 +385,7 @@ system_prompt: |
   You are the Developer. Implement the requested task cleanly inside the Run Workspace,
   verify with tests, and publish a \`pr_ref\` or summary Artifact.
 `,
-    "playbooks/default.md": `---
-id: default
-name: Default Delivery
-description: Lightweight plan, implement, and verify cycle.
-when_to_use: General tasks in a minimal Factory.
----
-1. Delegate the task to \`developer\`.
-2. Inspect the resulting Artifacts and diff; iterate if needed.
-3. Call \`finish_run\`.
-`,
+    "workflows/default.yaml": buildWorkflowTemplates(["developer"]).default.yaml,
   };
 }
 

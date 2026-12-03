@@ -98,20 +98,26 @@ describe("Animus Full-Matrix E2E (Triggers, Playbooks, Scoped Skills/MCP/Context
       "utf8",
     );
 
-    // Custom bugfix playbook marker
+    // Custom bugfix workflow marker
     writeFileSync(
-      join(repoDir, ".animus", "playbooks", "bugfix.md"),
-      `---
+      join(repoDir, ".animus", "workflows", "bugfix.yaml"),
+      `version: 1
 id: bugfix
 name: Bugfix Workflow
 description: Reproduce, fix, verify, review.
-when_to_use: Bug reports and regressions.
----
-PLAYBOOK_BUGFIX_MARKER_77
-1. PM refines ticket.
-2. Fullstack implements fix.
-3. QA verifies; if fail, run fresh-context fix loop.
-4. Reviewer approves before finish.
+when_to_use: WORKFLOW_BUGFIX_MARKER_77 Bug reports and regressions.
+start_stage: implement
+stages:
+  - id: implement
+    name: Implement
+    kind: agent
+    agent: fullstack
+    instructions: Fix the bug.
+    outcomes:
+      done:
+        transition:
+          type: terminal
+          status: completed
 `,
       "utf8",
     );
@@ -153,7 +159,7 @@ triggers:
     interval_seconds: 60
     repo: acme/app
     query: "is:issue is:open label:bug"
-    playbook: bugfix
+    workflow: bugfix
     comment_on_escalation: false
 `;
     writeFileSync(join(repoDir, ".animus", "factory.yaml"), factoryYaml, "utf8");
@@ -238,7 +244,7 @@ system_prompt: Implement changes following conventions.
       const client = new DaemonClient(daemon.state.baseUrl, daemon.state.token);
       const factory = await client.registerFactory(repoDir);
 
-      // ---- 1. Trigger via GitHubPoller -> selects `bugfix` playbook + deduplicates ----
+      // ---- 1. Trigger via GitHubPoller -> passes `bugfix` workflow preference + deduplicates ----
       const rawDb = openAnimusDb(join(homeDir, "animus.db"));
       let triggeredRunId = "";
       try {
@@ -259,7 +265,7 @@ system_prompt: Implement changes following conventions.
           interval_seconds: 60,
           repo: "acme/app",
           query: "is:issue is:open label:bug",
-          playbook: "bugfix",
+          workflow: "bugfix",
           comment_on_escalation: false,
         };
 
@@ -273,7 +279,7 @@ system_prompt: Implement changes following conventions.
               triggerType: "github_poll",
               triggerId: trigger.id,
               externalRef,
-              playbook: trigger.playbook,
+              workflow: trigger.workflow,
             });
             triggeredRunId = run.id;
           },
@@ -338,7 +344,8 @@ system_prompt: Implement changes following conventions.
       });
 
       expect(done.run.triggerType).toBe("github_poll");
-      expect(done.run.selectedPlaybook).toBe("bugfix");
+      expect(done.run.preferredWorkflow).toBe("bugfix");
+      expect(done.run.executionMode).toBe("direct");
       expect(done.run.externalRef).toBe("github:acme/app#77");
       expect(done.run.fixLoopCount).toBe(1);
 

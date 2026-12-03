@@ -74,7 +74,7 @@ export class TriggerScheduler {
                     triggerType: "github_poll",
                     triggerId: trigger.id,
                     externalRef,
-                    playbook: trigger.playbook,
+                    workflow: trigger.workflow,
                   });
                 },
                 onMergeComment: (comment, externalRef) => {
@@ -112,7 +112,7 @@ export class TriggerScheduler {
                 prompt: trigger.prompt,
                 triggerType: "cron",
                 triggerId: trigger.id,
-                playbook: trigger.playbook,
+                workflow: trigger.workflow,
               });
             }
           });

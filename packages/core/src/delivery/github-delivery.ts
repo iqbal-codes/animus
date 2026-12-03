@@ -94,12 +94,40 @@ function validatePr(pr: PullRequest, repository: GitHubRepository): PullRequest 
   return pr;
 }
 
-interface DeliveryContext {
+export interface DeliveryContext {
   run: RunRow;
   config: LoadedFactoryConfig;
 }
 
 const reviewResponse = z.object({ id: z.number().int(), html_url: z.url() });
+const issueCommentResponse = z.object({
+  id: z.number().int(),
+  html_url: z.url().optional(),
+  body: z.string().nullable().optional(),
+});
+
+export class StalePullRequestReviewError extends Error {
+  readonly artifactId: string;
+  readonly reviewedCommit: string | null;
+  readonly head: string;
+  readonly prNumber: number;
+
+  constructor(params: {
+    artifactId: string;
+    reviewedCommit: string | null;
+    head: string;
+    prNumber: number;
+  }) {
+    super(
+      `The review was prepared for ${params.reviewedCommit?.slice(0, 12) ?? "an unrecorded commit"}, but PR #${params.prNumber} is now at ${params.head.slice(0, 12)}. Re-run the review.`,
+    );
+    this.name = "StalePullRequestReviewError";
+    this.artifactId = params.artifactId;
+    this.reviewedCommit = params.reviewedCommit;
+    this.head = params.head;
+    this.prNumber = params.prNumber;
+  }
+}
 const watchReview = z.object({
   id: z.number().int(),
   state: z.string(),
@@ -267,7 +295,10 @@ export class GitHubDeliveryService {
     }
   }
 
-  async publishOrSyncPr(context: DeliveryContext, mode: PublishMode): Promise<PullRequest> {
+  async publishOrSyncPr(
+    context: DeliveryContext,
+    mode: PublishMode,
+  ): Promise<PullRequest & { headSha: string }> {
     const { run, config } = context;
     const { cwd } = this.target(context, false);
     const branch = run.branchName;
@@ -293,6 +324,7 @@ export class GitHubDeliveryService {
         else commandOutput(staged, "git diff");
       }
       await this.git(cwd, ["push", "--", "origin", `HEAD:refs/heads/${branch}`]);
+      const headSha = (await this.currentCommit(cwd)).toLowerCase();
 
       const readPr = async () => {
         const result = await this.gh(repository, cwd, [
@@ -366,7 +398,7 @@ export class GitHubDeliveryService {
         ]);
         pr = { ...pr, isDraft: false };
       }
-      return this.persistPr(run, pr);
+      return { ...this.persistPr(run, pr, headSha), headSha };
     });
   }
 
@@ -484,9 +516,12 @@ export class GitHubDeliveryService {
           reviewedCommit: reviewedCommit ?? null,
           head,
         });
-        throw new Error(
-          `The review was prepared for ${reviewedCommit?.slice(0, 12) ?? "an unrecorded commit"}, but PR #${number} is now at ${head.slice(0, 12)}. Re-run the review.`,
-        );
+        throw new StalePullRequestReviewError({
+          artifactId: latest.id,
+          reviewedCommit: reviewedCommit ?? null,
+          head,
+          prNumber: number,
+        });
       }
       const diff = await this.gh(repository, cwd, [
         "pr",
@@ -549,6 +584,83 @@ export class GitHubDeliveryService {
       );
       return this.persistReview(latest, review, reviewedCommit);
     });
+  }
+
+  async postPullRequestComment(
+    context: DeliveryContext,
+    input: { body: string; marker: string },
+  ): Promise<{ commentId: number; commentUrl: string; prNumber: number; deduplicated: boolean }> {
+    const { run } = context;
+    const { cwd, repository, number } = await this.requirePrTarget(context);
+    return this.worktrees.withWriteLock(cwd, "comment", async () => {
+      const existing = await this.findExistingPrComment(context, input.marker);
+      if (existing) {
+        return {
+          commentId: existing.id,
+          commentUrl:
+            existing.html_url ?? `${repository.webUrl}/pull/${number}#issuecomment-${existing.id}`,
+          prNumber: number,
+          deduplicated: true,
+        };
+      }
+      const endpoint = `repos/${repository.slug}/issues/${number}/comments`;
+      const fullBody = `${input.body.trim()}\n\n${input.marker}`;
+      const result = await this.command(
+        ["gh", "api", endpoint, "--method", "POST", "--input", "-"],
+        cwd,
+        {
+          ...this.reviewTokens(),
+          GH_HOST: repository.host,
+        },
+        JSON.stringify({ body: fullBody }),
+      );
+      const created = issueCommentResponse.parse(
+        JSON.parse(commandOutput(result, "Create PR comment")),
+      );
+      const commentUrl =
+        created.html_url ?? `${repository.webUrl}/pull/${number}#issuecomment-${created.id}`;
+      this.emit(run.id, "pr_comment_posted", {
+        prNumber: number,
+        commentId: created.id,
+        commentUrl,
+        marker: input.marker,
+      });
+      return {
+        commentId: created.id,
+        commentUrl,
+        prNumber: number,
+        deduplicated: false,
+      };
+    });
+  }
+
+  async findExistingPrComment(
+    context: DeliveryContext,
+    marker: string,
+  ): Promise<{ id: number; html_url?: string } | undefined> {
+    const { cwd, repository, number } = await this.requirePrTarget(context);
+    const endpoint = `repos/${repository.slug}/issues/${number}/comments`;
+    const raw = await this.gh(repository, cwd, ["api", endpoint, "--paginate", "--slurp"]);
+    const comments = z.array(z.array(issueCommentResponse)).parse(JSON.parse(raw)).flat();
+    const match = comments.find((comment) => comment.body?.includes(marker));
+    return match ? { id: match.id, html_url: match.html_url } : undefined;
+  }
+
+  async findExistingPrReview(
+    context: DeliveryContext,
+    artifact: ArtifactRow,
+  ): Promise<{ id: number; html_url: string } | undefined> {
+    const { run } = context;
+    const { cwd, repository, number } = await this.requirePrTarget(context);
+    const marker = `<!-- animus-run:${run.id} review:${artifact.id}:${artifact.version} -->`;
+    const endpoint = `repos/${repository.slug}/pulls/${number}/reviews`;
+    const raw = await this.gh(repository, cwd, ["api", endpoint, "--paginate", "--slurp"]);
+    const reviews = z
+      .array(z.array(watchReview.extend({ html_url: z.url() })))
+      .parse(JSON.parse(raw))
+      .flat();
+    const match = reviews.find((review) => review.body?.includes(marker));
+    return match ? { id: match.id, html_url: match.html_url } : undefined;
   }
 
   /**
@@ -655,9 +767,15 @@ export class GitHubDeliveryService {
     });
   }
 
-  private persistPr(run: RunRow, pr: PullRequest): PullRequest {
+  private persistPr(run: RunRow, pr: PullRequest, headSha?: string): PullRequest {
     const state = pr.isDraft ? "draft" : "open";
-    const metadata = { pr_url: pr.url, pr_number: pr.number, state, branch: run.branchName };
+    const metadata = {
+      pr_url: pr.url,
+      pr_number: pr.number,
+      state,
+      branch: run.branchName,
+      ...(headSha ? { head_sha: headSha } : {}),
+    };
     const previous = this.artifacts
       .listForRun(run.id, "pr")
       .find((artifact) => artifact.agentId === "host");
@@ -684,7 +802,12 @@ export class GitHubDeliveryService {
       .set({ prUrl: pr.url, prNumber: pr.number, prState: state })
       .where(eq(runsTable.id, run.id))
       .run();
-    this.emit(run.id, "pr_synced", { prNumber: pr.number, prUrl: pr.url, prState: state });
+    this.emit(run.id, "pr_synced", {
+      prNumber: pr.number,
+      prUrl: pr.url,
+      prState: state,
+      ...(headSha ? { headSha } : {}),
+    });
     return pr;
   }
 

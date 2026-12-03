@@ -1,13 +1,17 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { parse as parseYaml, YAMLParseError } from "yaml";
+import {
+  stringifyWorkflowYaml,
+  workflowYamlSchema,
+  type LoadedWorkflow,
+} from "../workflows/schema.ts";
+import { validateWorkflow } from "../workflows/validator.ts";
 import {
   agentYamlSchema,
   factoryYamlSchema,
-  playbookFrontmatterSchema,
   type LoadedAgentConfig,
   type LoadedFactoryConfig,
-  type LoadedPlaybook,
 } from "./schema.ts";
 
 export class FactoryConfigError extends Error {
@@ -51,58 +55,7 @@ function parseYamlFile(filePath: string, repoPath: string): { raw: string; data:
   }
 }
 
-function parsePlaybookMarkdown(filePath: string, repoPath: string): LoadedPlaybook {
-  const raw = readFileSync(filePath, "utf8");
-  const rel = relative(repoPath, filePath);
-  const fallbackId = basename(filePath, ".md")
-    .toLowerCase()
-    .replace(/[^a-z0-9-_]+/g, "-");
-
-  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(raw);
-  if (!fmMatch) {
-    return {
-      id: fallbackId,
-      name: fallbackId,
-      description: "",
-      whenToUse: "",
-      hooks: { after_agent: {} },
-      body: raw.trim(),
-      sourceFile: rel,
-    };
-  }
-
-  let parsedFm: unknown;
-  try {
-    parsedFm = parseYaml(fmMatch[1] ?? "");
-  } catch (error) {
-    throw new FactoryConfigError(`Invalid YAML frontmatter in ${rel}`, [
-      error instanceof Error ? error.message : String(error),
-    ]);
-  }
-
-  const normalized =
-    parsedFm && typeof parsedFm === "object"
-      ? { id: fallbackId, name: fallbackId, ...(parsedFm as Record<string, unknown>) }
-      : { id: fallbackId, name: fallbackId };
-
-  const result = playbookFrontmatterSchema.safeParse(normalized);
-  if (!result.success) {
-    throw new FactoryConfigError(
-      `Invalid Playbook frontmatter in ${rel}`,
-      result.error.issues.map((i) => `${i.path.join(".") || "frontmatter"}: ${i.message}`),
-    );
-  }
-
-  return {
-    id: result.data.id,
-    name: result.data.name,
-    description: result.data.description,
-    whenToUse: result.data.when_to_use,
-    hooks: result.data.hooks,
-    body: (fmMatch[2] ?? "").trim(),
-    sourceFile: rel,
-  };
-}
+// Workflow YAML loader replaces legacy Markdown Playbook parsing.
 
 export function loadFactoryConfig(repoPathInput: string): LoadedFactoryConfig {
   const repoPath = resolve(repoPathInput);
@@ -209,27 +162,76 @@ export function loadFactoryConfig(repoPathInput: string): LoadedFactoryConfig {
     }
   }
 
-  // Load playbooks
-  const playbooksDir = join(configDir, "playbooks");
-  const playbooks: Record<string, LoadedPlaybook> = {};
-  if (existsSync(playbooksDir)) {
-    const entries = readdirSync(playbooksDir)
-      .filter((f) => f.endsWith(".md"))
+  // Load Workflows
+  const workflowsDir = join(configDir, "workflows");
+  const workflows: Record<string, LoadedWorkflow> = {};
+  if (existsSync(workflowsDir)) {
+    const entries = readdirSync(workflowsDir)
+      .filter((f) => f.endsWith(".yaml") || f.endsWith(".yml"))
       .sort();
     for (const entry of entries) {
-      const pb = parsePlaybookMarkdown(join(playbooksDir, entry), repoPath);
-      if (playbooks[pb.id]) {
-        issues.push(`${pb.sourceFile}: duplicate playbook id "${pb.id}"`);
+      const wfPath = join(workflowsDir, entry);
+      const rel = relative(repoPath, wfPath);
+      const { raw: wfRaw, data: wfData } = parseYamlFile(wfPath, repoPath);
+      scanForLiteralSecrets(rel, wfRaw, warnings);
+
+      const parsed = workflowYamlSchema.safeParse(wfData);
+      if (!parsed.success) {
+        for (const issue of parsed.error.issues) {
+          issues.push(`${rel} (${issue.path.join(".") || "root"}): ${issue.message}`);
+        }
         continue;
       }
-      playbooks[pb.id] = pb;
+
+      const data = parsed.data;
+      if (workflows[data.id]) {
+        issues.push(`${rel}: duplicate workflow id "${data.id}"`);
+        continue;
+      }
+
+      const validation = validateWorkflow(data, {
+        agents,
+        artifactKinds: factory.artifacts,
+        guardrails: factory.guardrails,
+        orchestratorAgentId: factory.orchestrator_agent,
+      });
+      for (const err of validation.errors) {
+        issues.push(`${rel}: ${err.message}`);
+      }
+      for (const warn of validation.warnings) {
+        warnings.push(`${rel}: ${warn.message}`);
+      }
+
+      workflows[data.id] = {
+        ...data,
+        sourceFile: rel,
+        yaml: wfRaw.trim() ? wfRaw : stringifyWorkflowYaml(data),
+      };
     }
   }
 
+  // Detect legacy Playbooks for explicit cutover guidance
+  const playbooksDir = join(configDir, "playbooks");
+  const legacyPlaybooks = existsSync(playbooksDir)
+    ? readdirSync(playbooksDir)
+        .filter((f) => f.endsWith(".md"))
+        .sort()
+    : [];
+  if (legacyPlaybooks.length > 0) {
+    warnings.push(
+      `Found legacy Playbook files in .animus/playbooks/ (${legacyPlaybooks.join(", ")}). Run \`animus workflow migrate\` to convert and remove them.`,
+    );
+  }
+
   for (const trigger of factory.triggers) {
-    if (trigger.playbook && !playbooks[trigger.playbook]) {
+    if (trigger.playbook) {
       issues.push(
-        `factory.yaml: trigger "${trigger.id}" references unknown playbook "${trigger.playbook}"`,
+        `factory.yaml: trigger "${trigger.id}" still references legacy playbook "${trigger.playbook}"; migrate to "workflow" via \`animus workflow migrate\`.`,
+      );
+    }
+    if (trigger.workflow && !workflows[trigger.workflow]) {
+      issues.push(
+        `factory.yaml: trigger "${trigger.id}" references unknown workflow "${trigger.workflow}"`,
       );
     }
   }
@@ -243,7 +245,8 @@ export function loadFactoryConfig(repoPathInput: string): LoadedFactoryConfig {
     configDir,
     factory,
     agents,
-    playbooks,
+    workflows,
+    legacyPlaybooks,
     warnings,
   };
 }

@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   BotIcon,
   FolderGit2Icon,
+  GitForkIcon,
   InboxIcon,
   MessageSquarePlusIcon,
   PlayCircleIcon,
@@ -128,7 +129,16 @@ export function FactoryCommandCenter({
                     onSelect={() => go(`/factories/${f.id}/agents`)}
                   >
                     <BotIcon />
-                    <span>{f.name} · Agents & Playbooks</span>
+                    <span>{f.name} · Agents</span>
+                  </CommandItem>
+                ))}
+                {factories.slice(0, 4).map((f) => (
+                  <CommandItem
+                    key={`${f.id}-workflows`}
+                    onSelect={() => go(`/factories/${f.id}/workflows`)}
+                  >
+                    <GitForkIcon />
+                    <span>{f.name} · Workflows</span>
                   </CommandItem>
                 ))}
                 {factories.slice(0, 4).map((f) => (

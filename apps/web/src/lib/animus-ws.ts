@@ -103,6 +103,12 @@ export function invalidateAnimusScopes(
       void queryClient.invalidateQueries({
         queryKey: ["animus", "factory", message.factoryId, "config"],
       });
+      void queryClient.invalidateQueries({
+        queryKey: ["animus", "factory", message.factoryId, "workflows"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["animus", "factory", message.factoryId, "workflow-drafts"],
+      });
     } else {
       void queryClient.invalidateQueries({ queryKey: ["animus", "factory"] });
     }

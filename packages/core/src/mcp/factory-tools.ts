@@ -87,10 +87,22 @@ export interface FactoryToolsCallbacks {
     artifactIds?: string[];
   }) => Promise<HumanGate>;
   // Orchestrator-only
-  selectPlaybook?: (args: {
-    playbookId: string;
+  startWorkflow?: (args: {
+    workflowId: string;
     reason?: string;
-  }) => Promise<{ selected: boolean; playbookId: string; reason?: string }>;
+  }) => Promise<{ started: boolean; workflowId: string; startStage?: string; reason?: string }>;
+  // Worker-only (when executing a Workflow Agent Stage)
+  reportStageOutcome?: (args: {
+    outcome: string;
+    summary: string;
+    artifactIds?: string[];
+    data?: Record<string, unknown>;
+  }) => Promise<{
+    accepted: boolean;
+    outcome: string;
+    reason?: string;
+    missingEvidence?: string[];
+  }>;
   delegateAgent?: (
     args: DelegateAgentArgs,
   ) => Promise<DelegateAgentOutcome | AgentHandle | HumanGate>;
@@ -408,26 +420,56 @@ export function createFactoryMcpServer(callbacks: FactoryToolsCallbacks): McpSer
     );
   }
 
+  if (callbacks.role === "worker" && callbacks.reportStageOutcome) {
+    const reportFn = callbacks.reportStageOutcome;
+    server.registerTool(
+      "report_stage_outcome",
+      {
+        description:
+          "Declare the explicit outcome for this Workflow Stage after publishing any required evidence Artifacts.",
+        inputSchema: {
+          outcome: z.string().min(1),
+          summary: z.string().min(1),
+          artifact_ids: z.array(z.string()).optional(),
+          data: z.record(z.string(), z.unknown()).optional(),
+        },
+      },
+      async (args) => {
+        try {
+          const res = await reportFn({
+            outcome: args.outcome,
+            summary: args.summary,
+            artifactIds: args.artifact_ids,
+            data: args.data,
+          });
+          return textResult(res, !res.accepted);
+        } catch (error) {
+          return textResult(error instanceof Error ? error.message : String(error), true);
+        }
+      },
+    );
+  }
+
   if (callbacks.role === "orchestrator") {
-    if (callbacks.selectPlaybook) {
-      const selectFn = callbacks.selectPlaybook;
+    if (callbacks.startWorkflow) {
+      const startWfFn = callbacks.startWorkflow;
       server.registerTool(
-        "select_playbook",
+        "start_workflow",
         {
           description:
-            "Record which Playbook you autonomously selected for this Run so it is tracked in telemetry and Run inspection.",
+            "Select and start a deterministic Workflow for this Run. Once started, the Run Engine owns Stage transitions and you should end your intake Turn.",
           inputSchema: {
-            playbook_id: z.string().min(1),
+            workflow_id: z.string().min(1),
             reason: z.string().optional(),
           },
         },
         async (args) => {
           try {
-            const res = await selectFn({
-              playbookId: args.playbook_id,
+            const res = await startWfFn({
+              workflowId: args.workflow_id,
               reason: args.reason,
             });
-            return textResult(res, !res.selected);
+            return textResult(res, !res.started);
           } catch (error) {
             return textResult(error instanceof Error ? error.message : String(error), true);
           }

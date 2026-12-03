@@ -625,6 +625,7 @@ describe("_factory/* Route Header Consolidation Invariants", () => {
     "runs/$runId.tsx",
     "factories/$factoryId/index.tsx",
     "factories/$factoryId/agents.tsx",
+    "factories/$factoryId/workflows.tsx",
     "factories/$factoryId/automations.tsx",
     "factories/$factoryId/self-improvement.tsx",
     "factories/$factoryId/settings.tsx",
@@ -669,11 +670,14 @@ describe("_factory/* Route Header Consolidation Invariants", () => {
     expect(factoryDash).toContain("<FactoryTopbarActions>");
 
     const agents = readRoute("factories/$factoryId/agents.tsx");
-    expect(agents).toContain('useFactoryTopbarTitle("Agents & Playbooks")');
+    expect(agents).toContain('useFactoryTopbarTitle("Agents")');
     expect(agents).toContain("<FactoryTopbarActions>");
-    expect(agents).toContain("value={activeTab}");
     expect(agents.match(/Add Agent/g)).toHaveLength(1);
-    expect(agents.match(/New Playbook/g)).toHaveLength(1);
+    expect(agents).not.toContain("New Playbook");
+
+    const workflows = readRoute("factories/$factoryId/workflows.tsx");
+    expect(workflows).toContain('useFactoryTopbarTitle("Workflows")');
+    expect(workflows).toContain("<FactoryTopbarActions>");
 
     const automations = readRoute("factories/$factoryId/automations.tsx");
     expect(automations).toContain('useFactoryTopbarTitle("Automations")');

@@ -5,6 +5,7 @@ import {
   ChevronRightIcon,
   FactoryIcon,
   FolderGit2Icon,
+  GitForkIcon,
   InboxIcon,
   LayoutDashboardIcon,
   MessageSquarePlusIcon,
@@ -82,6 +83,7 @@ function FactoryNavGroup({
   const subItems = [
     { title: "Dashboard", to: basePath, icon: LayoutDashboardIcon, exact: true },
     { title: "Agents", to: `${basePath}/agents`, icon: BotIcon, exact: false },
+    { title: "Workflows", to: `${basePath}/workflows`, icon: GitForkIcon, exact: false },
     { title: "Automations", to: `${basePath}/automations`, icon: WorkflowIcon, exact: false },
     {
       title: "Self-Improvement",

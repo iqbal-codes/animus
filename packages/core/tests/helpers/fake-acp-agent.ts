@@ -82,7 +82,11 @@ new acp.AgentSideConnection((conn) => {
       const sessionId = `fake_acp_${process.pid}_${sessionCounter}`;
       let mcp: McpHttpTarget | null = null;
       for (const server of params.mcpServers) {
-        if ("type" in server && server.type === "http" && server.name === "animus") {
+        if (
+          "type" in server &&
+          server.type === "http" &&
+          (server.name === "animus" || server.name === "animus-control")
+        ) {
           const headers: Record<string, string> = {};
           for (const h of server.headers) {
             headers[h.name] = h.value;
@@ -128,7 +132,11 @@ new acp.AgentSideConnection((conn) => {
       const { sessionId } = params;
       let mcp: McpHttpTarget | null = null;
       for (const server of params.mcpServers) {
-        if ("type" in server && server.type === "http" && server.name === "animus") {
+        if (
+          "type" in server &&
+          server.type === "http" &&
+          (server.name === "animus" || server.name === "animus-control")
+        ) {
           const headers: Record<string, string> = {};
           for (const h of server.headers) {
             headers[h.name] = h.value;
@@ -246,6 +254,244 @@ new acp.AgentSideConnection((conn) => {
         return { stopReason: "end_turn" };
       }
 
+      // ---- Control Chat Workflow Authoring Scenarios ----
+      if (promptText.includes("# Role: Animus Control Assistant")) {
+        const latestUserMessage = promptText.split("## Latest User Message").at(-1) ?? promptText;
+        if (latestUserMessage.includes("SCENARIO:CHAT_WORKFLOW_DRAFT")) {
+          await callMcpTool(mcp, "get_workflow_authoring_context", {});
+          // 1. Validate a broken workflow with missing agent + unbounded loop -> expect errors
+          let badVal: Record<string, unknown> | null = null;
+          try {
+            badVal = await callMcpTool(mcp, "validate_workflow", {
+              yaml: `version: 1
+id: bad-loop
+name: Bad Loop
+start_stage: a
+stages:
+  - id: a
+    name: A
+    kind: agent
+    agent: nonexistent
+    instructions: Do work
+    outcomes:
+      retry:
+        transition:
+          type: stage
+          stage: a
+`,
+            });
+          } catch (err) {
+            badVal = { valid: false, message: String(err) };
+          }
+          // 2. Draft from bugfix template
+          const draft = await callMcpTool(mcp, "draft_workflow", {
+            template: "bugfix",
+            workflow_id: "chat-drafted-bugfix",
+          });
+          // 3. Simulate draft
+          const sim = await callMcpTool(mcp, "simulate_workflow", {
+            draft_id: String(draft["draftId"]),
+            stage_outcomes: {
+              implement: "ready",
+              publish_pr: "published",
+              wait_ci: "passed",
+              qa_verify: "passed",
+              code_review: "approved",
+              submit_review: "submitted",
+            },
+          });
+          await emitText(
+            JSON.stringify({
+              badValid: badVal?.["valid"] ?? false,
+              draftId: draft["draftId"],
+              editorPath: draft["editorPath"],
+              simCompleted: sim["completed"],
+            }),
+          );
+          return { stopReason: "end_turn" };
+        }
+
+        if (latestUserMessage.includes("SCENARIO:CHAT_WORKFLOW_CREATE_SAVE")) {
+          const draft = await callMcpTool(mcp, "draft_workflow", {
+            template: "blank",
+            workflow_id: "chat-saved-flow",
+          });
+          const saved = await callMcpTool(mcp, "save_workflow", {
+            draft_id: String(draft["draftId"]),
+            workflow_id: "chat-saved-flow",
+          });
+          await emitText(
+            JSON.stringify({
+              saved: saved["saved"],
+              workflowId: saved["workflowId"],
+              editorPath: saved["editorPath"],
+            }),
+          );
+          return { stopReason: "end_turn" };
+        }
+      }
+
+      // ---- Deterministic Workflow Intake & Stage Scenarios ----
+      if (agentId === "orchestrator" && promptText.includes("# Workflow Escalation Required")) {
+        const reasonMatch = /Reason: ([^\n]+)/.exec(promptText);
+        await callMcpTool(mcp, "escalate_to_operator", {
+          question: reasonMatch?.[1] ?? "Operator decision required for Workflow.",
+          category: "guardrail_cap",
+        });
+        return { stopReason: "end_turn" };
+      }
+
+      if (agentId === "orchestrator" && promptText.includes("SCENARIO:QUICK_FIX_DIRECT")) {
+        const sawPreference = promptText.includes("(Preferred suggestion)");
+        const dev = await callMcpTool(mcp, "delegate_agent", {
+          agent_id: "fullstack",
+          task: "Apply quick one-line fix.",
+        });
+        await callMcpTool(mcp, "finish_run", {
+          status: "completed",
+          summary: JSON.stringify({ directDelegation: true, sawPreference, dev }),
+        });
+        return { stopReason: "end_turn" };
+      }
+
+      if (agentId === "orchestrator" && promptText.includes("SCENARIO:WORKFLOW_START:")) {
+        const wfMatch = /SCENARIO:WORKFLOW_START:([a-z0-9-_]+)/.exec(promptText);
+        const workflowId = wfMatch?.[1] ?? "bugfix";
+        const started = await callMcpTool(mcp, "start_workflow", {
+          workflow_id: workflowId,
+          reason: `Selected deterministic Workflow "${workflowId}".`,
+        });
+        if (!started["started"]) {
+          throw new Error(`start_workflow failed: ${JSON.stringify(started)}`);
+        }
+        await emitText(`Started workflow ${workflowId}.`);
+        return { stopReason: "end_turn" };
+      }
+
+      if (agentId !== "orchestrator" && promptText.includes("# Workflow Stage:")) {
+        if (promptText.includes("SCENARIO:WF_NO_OUTCOME")) {
+          await emitText("Ending turn without calling report_stage_outcome.");
+          return { stopReason: "end_turn" };
+        }
+
+        if (promptText.includes("SCENARIO:WF_MISSING_EVIDENCE")) {
+          let rejected = false;
+          try {
+            await callMcpTool(mcp, "report_stage_outcome", {
+              outcome: "passed",
+              summary: "Trying to pass without qa_report artifact.",
+            });
+          } catch {
+            rejected = true;
+          }
+          if (!rejected) {
+            throw new Error("Expected report_stage_outcome to reject missing required evidence.");
+          }
+          await emitText("Missing evidence was deterministically rejected.");
+          return { stopReason: "end_turn" };
+        }
+
+        if (promptText.includes("SCENARIO:WF_INTERRUPTED_WRITE")) {
+          writeFileSync(join(state!.cwd, "partial-work.txt"), "uncommitted partial work\n", "utf8");
+          await Bun.sleep(15_000);
+          return { stopReason: "end_turn" };
+        }
+
+        if (agentId === "pm") {
+          const art = await callMcpTool(mcp, "publish_artifact", {
+            kind: "ticket",
+            title: "Refined Ticket",
+            content: "Acceptance criteria: add workflow support.",
+          });
+          await callMcpTool(mcp, "report_stage_outcome", {
+            outcome: "ready",
+            summary: "Published ticket artifact.",
+            artifact_ids: [String(art["id"])],
+          });
+          return { stopReason: "end_turn" };
+        }
+
+        if (agentId === "fullstack" || agentId === "developer") {
+          if (
+            promptText.includes("SCENARIO:WF_CLARIFICATION") &&
+            !promptText.includes("## Operator Clarification")
+          ) {
+            await callMcpTool(mcp, "report_stage_outcome", {
+              outcome: "needs_clarification",
+              summary: "Need operator clarification on retry copy.",
+            });
+            return { stopReason: "end_turn" };
+          }
+          const targetFile = join(state!.cwd, "src-workflow.ts");
+          const clarMatch = /## Operator Clarification\n([^\n]+)/.exec(promptText);
+          writeFileSync(
+            targetFile,
+            `export const impl = ${JSON.stringify(clarMatch?.[1] ?? "ok")}; // ${Date.now()}\n`,
+            "utf8",
+          );
+          Bun.spawnSync(["git", "add", "."], { cwd: state!.cwd });
+          Bun.spawnSync(["git", "commit", "-m", "Workflow implementation commit"], {
+            cwd: state!.cwd,
+          });
+          const readyOutcome = promptText.includes("- `done`") ? "done" : "ready";
+          await callMcpTool(mcp, "report_stage_outcome", {
+            outcome: readyOutcome,
+            summary: clarMatch ? `Applied clarification: ${clarMatch[1]}` : "Implemented changes.",
+            data: { clarificationReceived: clarMatch?.[1] ?? null },
+          });
+          return { stopReason: "end_turn" };
+        }
+
+        if (agentId === "qa") {
+          if (promptText.includes("(plan_tests)")) {
+            const tp = await callMcpTool(mcp, "publish_artifact", {
+              kind: "test_plan",
+              title: "Workflow Test Plan",
+              content: "Verify happy path and edge cases.",
+            });
+            await callMcpTool(mcp, "report_stage_outcome", {
+              outcome: "planned",
+              summary: "Published test plan.",
+              artifact_ids: [String(tp["id"])],
+            });
+            return { stopReason: "end_turn" };
+          }
+          const qaArt = await callMcpTool(mcp, "publish_artifact", {
+            kind: "qa_report",
+            title: "QA Verification Report",
+            content: "All checks passed.",
+            metadata: { passed: true, confidence: 0.96 },
+          });
+          await callMcpTool(mcp, "report_stage_outcome", {
+            outcome: "passed",
+            summary: "QA verification passed.",
+            artifact_ids: [String(qaArt["id"])],
+          });
+          return { stopReason: "end_turn" };
+        }
+
+        if (agentId === "reviewer") {
+          const headProc = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: state!.cwd });
+          const headSha = headProc.stdout.toString("utf8").trim();
+          const revArt = await callMcpTool(mcp, "publish_artifact", {
+            kind: "review_handoff",
+            title: "Code Review Handoff",
+            content: "Looks great.",
+            metadata: {
+              verdict: "approve",
+              confidence: 0.95,
+              reviewed_commit: headSha,
+            },
+          });
+          await callMcpTool(mcp, "report_stage_outcome", {
+            outcome: "approved",
+            summary: "Code review approved.",
+            artifact_ids: [String(revArt["id"])],
+          });
+          return { stopReason: "end_turn" };
+        }
+      }
+
       if (agentId === "orchestrator" && promptText.includes("SCENARIO:ASYNC_RUN")) {
         const worker = await callMcpTool(mcp, "spawn_agent", {
           agent_id: "fullstack",
@@ -320,7 +566,6 @@ new acp.AgentSideConnection((conn) => {
             task: "Refine the ticket before continuing.",
           });
         }
-        await callMcpTool(mcp, "select_playbook", { playbook_id: "feature" });
         const permission = await conn.requestPermission({
           sessionId: params.sessionId,
           toolCall: {

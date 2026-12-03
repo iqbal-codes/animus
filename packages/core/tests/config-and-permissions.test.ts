@@ -36,7 +36,7 @@ describe("Factory Config, Credentials, Permissions, and Extensions", () => {
         "reviewer",
       ]);
       expect(loadedFull.agents["fullstack"]?.model).toBe("hydrogen");
-      expect(Object.keys(loadedFull.playbooks).sort()).toEqual(["bugfix", "feature", "quick-fix"]);
+      expect(Object.keys(loadedFull.workflows).sort()).toEqual(["bugfix", "feature"]);
 
       const minDir = join(dir, "minimal");
       mkdirSync(minDir);
@@ -120,7 +120,7 @@ guardrails:
       // The Antigravity harness titles built-in tools as `Run mcp_animus_<tool>`, and the
       // strict Orchestrator guard must still recognise them.
       for (const title of [
-        "Run mcp_animus_select_playbook",
+        "Run mcp_animus_start_workflow",
         "Run mcp_animus_spawn_agent",
         "Run mcp_animus_settle_run",
         "mcp_animus_publish_artifact",
