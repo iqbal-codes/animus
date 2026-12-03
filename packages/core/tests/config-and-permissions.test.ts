@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   CredentialStore,
   discoverAvailableSkills,
@@ -10,6 +11,7 @@ import {
   loadFactoryConfig,
   PermissionEvaluator,
   readScopedSkillFile,
+  registerAntigravitySpill,
   resolveAgentExtensions,
   resolveEffectiveMergePolicy,
 } from "../src/index.ts";
@@ -406,6 +408,65 @@ system_prompt: "Build cleanly."
           toolKind: "other",
         }).decision,
       ).toBe("allow");
+
+      const blackboxQaEval = new PermissionEvaluator({
+        profile: "custom",
+        overrides: {
+          allow_write: [],
+          deny_write: ["src/**", "apps/**", "packages/**"],
+          allow_commands: [],
+          deny_commands: ["cat *", "rg *", "git diff*"],
+          ask_commands: [],
+          allow_preview: true,
+          allow_pr_review: false,
+          tools: {
+            read: false,
+            write: false,
+            execute: true,
+            fetch: true,
+            mcp: true,
+          },
+        },
+        worktreePath: worktree,
+        artifactCaptureDir: artifacts,
+        allowedReadDirs: [join(base, "spill", ".system_generated")],
+      });
+      expect(
+        blackboxQaEval.evaluate({
+          toolTitle: "read_file",
+          toolKind: "read",
+          locations: [{ path: join(worktree, "apps/web/src/main.tsx") }],
+        }).decision,
+      ).toBe("deny");
+      expect(
+        blackboxQaEval.evaluate({
+          toolTitle: "grep_search",
+          toolKind: "search",
+        }).decision,
+      ).toBe("deny");
+      expect(
+        blackboxQaEval.evaluate({
+          toolTitle: "read_file",
+          toolKind: "read",
+          locations: [
+            { path: join(base, "spill", ".system_generated", "steps", "1", "output.txt") },
+          ],
+        }).decision,
+      ).toBe("allow");
+      expect(
+        blackboxQaEval.evaluate({
+          toolTitle: "bash",
+          toolKind: "execute",
+          rawInput: { command: "agent-browser open http://127.0.0.1:4100" },
+        }).decision,
+      ).toBe("allow");
+      expect(
+        blackboxQaEval.evaluate({
+          toolTitle: "bash",
+          toolKind: "execute",
+          rawInput: { command: "git diff master...HEAD" },
+        }).decision,
+      ).toBe("deny");
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
@@ -460,6 +521,107 @@ system_prompt: "Build cleanly."
         "learned-fix": "self-improvement",
         "repo-ui": "machine",
       });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("registerAntigravitySpill grants read access for wrapped truncation spill URLs and symlinks while rejecting stale/outside paths", () => {
+    const base = mkdtempSync(join(tmpdir(), "animus-spill-"));
+    const root = join(base, ".agy-multi");
+    const brainId = "91fa831a-9d38-4fe1-88a5-b3833e93d5a8";
+    const sharedBrainDir = join(root, "shared", "gemini", "antigravity-cli", "brain");
+    const sharedSpillDir = join(sharedBrainDir, brainId, ".system_generated", "steps");
+    const profileBrainParent = join(
+      root,
+      "profiles",
+      "account-3",
+      "home",
+      ".gemini",
+      "antigravity-cli",
+    );
+    mkdirSync(join(sharedSpillDir, "3"), { recursive: true });
+    mkdirSync(join(sharedSpillDir, "10"), { recursive: true });
+    mkdirSync(profileBrainParent, { recursive: true });
+    symlinkSync(sharedBrainDir, join(profileBrainParent, "brain"));
+
+    const step3 = join(
+      profileBrainParent,
+      "brain",
+      brainId,
+      ".system_generated",
+      "steps",
+      "3",
+      "output.txt",
+    );
+    const step10Shared = join(sharedSpillDir, "10", "output.txt");
+    writeFileSync(step3, "diff part 1", "utf8");
+    writeFileSync(step10Shared, "diff part 2", "utf8");
+
+    const staleBrain = join(
+      sharedBrainDir,
+      "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      ".system_generated",
+      "steps",
+      "1",
+    );
+    mkdirSync(staleBrain, { recursive: true });
+    const staleFile = join(staleBrain, "output.txt");
+    writeFileSync(staleFile, "old", "utf8");
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(staleFile, past, past);
+
+    const outsideFile = join(base, "secret.txt");
+    writeFileSync(outsideFile, "nope", "utf8");
+
+    try {
+      const evaluator = new PermissionEvaluator({
+        profile: "custom",
+        overrides: {
+          allow_write: [],
+          deny_write: [],
+          allow_commands: [],
+          deny_commands: [],
+          ask_commands: [],
+          tools: { read: true, write: false, execute: true, fetch: false, mcp: true },
+        },
+        worktreePath: join(base, "worktree"),
+        artifactCaptureDir: join(base, "capture"),
+      });
+
+      const startedAt = Date.now();
+      registerAntigravitySpill(
+        [
+          `The tool's output was truncated due to being too long. You can find the full output in a file at ${pathToFileURL(step3).href}.\n\nPreview...`,
+          [{ type: "text", text: pathToFileURL(staleFile).href }],
+          pathToFileURL(outsideFile).href,
+        ],
+        root,
+        startedAt,
+        evaluator,
+      );
+
+      expect(
+        evaluator.evaluate({
+          toolTitle: "read_file",
+          toolKind: "read",
+          locations: [{ path: step10Shared }],
+        }).decision,
+      ).toBe("allow");
+      expect(
+        evaluator.evaluate({
+          toolTitle: "read_file",
+          toolKind: "read",
+          locations: [{ path: staleFile }],
+        }).decision,
+      ).toBe("deny");
+      expect(
+        evaluator.evaluate({
+          toolTitle: "read_file",
+          toolKind: "read",
+          locations: [{ path: outsideFile }],
+        }).decision,
+      ).toBe("deny");
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

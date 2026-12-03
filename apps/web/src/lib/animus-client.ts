@@ -403,9 +403,12 @@ export interface AnimusAgentConfig {
   id: string;
   name: string;
   description: string;
+  icon?: string;
+  color?: string;
   harness: string;
   model: string;
   thinking_level: "off" | "low" | "medium" | "high" | "max";
+  context_mode?: "resume" | "fresh";
   harness_options: Record<string, unknown>;
   permission_profile: "read_only" | "workspace_write" | "qa_verify" | "custom";
   permissions: {
@@ -415,6 +418,7 @@ export interface AnimusAgentConfig {
     deny_commands: string[];
     ask_commands: string[];
     allow_preview?: boolean;
+    allow_pr_review?: boolean;
     tools?: AnimusAgentToolPolicies;
   };
   skills: string[];
@@ -427,13 +431,35 @@ export interface AnimusAgentConfig {
   sourceFile?: string;
 }
 
+export type AnimusDeliveryHook =
+  | "ensure_draft_pr"
+  | "sync_pr"
+  | "upload_evidence_to_pr"
+  | "post_pr_review"
+  | "promote_pr_ready";
+
+export interface AnimusPlaybookHooks {
+  after_agent: Record<string, AnimusDeliveryHook[]>;
+}
+
 export interface AnimusPlaybookConfig {
   id: string;
   name: string;
   description: string;
   whenToUse: string;
+  hooks?: AnimusPlaybookHooks;
   body: string;
   sourceFile: string;
+}
+
+export interface AnimusGeneratedPlaybookDraft {
+  id: string;
+  name: string;
+  description: string;
+  when_to_use: string;
+  hooks: AnimusPlaybookHooks;
+  steps: string[];
+  body: string;
 }
 
 export interface AnimusTriggerConfig {
@@ -724,11 +750,35 @@ export const animusClient = {
   savePlaybook: (
     factoryId: string,
     playbookId: string,
-    body: { name: string; description?: string; when_to_use?: string; body: string },
+    body: {
+      name: string;
+      description?: string;
+      when_to_use?: string;
+      hooks?: AnimusPlaybookHooks;
+      body: string;
+    },
   ) =>
     apiRequest<{ config: AnimusFactoryConfigPayload["config"] }>(
       `/factories/${encodeURIComponent(factoryId)}/playbooks/${encodeURIComponent(playbookId)}`,
       { method: "PUT", body: JSON.stringify(body) },
+    ),
+  generatePlaybook: (
+    factoryId: string,
+    body: {
+      prompt: string;
+      current?: {
+        id?: string;
+        name?: string;
+        description?: string;
+        when_to_use?: string;
+        hooks?: AnimusPlaybookHooks;
+        body?: string;
+      };
+    },
+  ) =>
+    apiRequest<{ draft: AnimusGeneratedPlaybookDraft }>(
+      `/factories/${encodeURIComponent(factoryId)}/playbooks/generate`,
+      { method: "POST", body: JSON.stringify(body) },
     ),
   deletePlaybook: (factoryId: string, playbookId: string) =>
     apiRequest<{ config: AnimusFactoryConfigPayload["config"] }>(

@@ -9,6 +9,7 @@ import {
   type AgentYaml,
   type FactoryYaml,
   type LoadedFactoryConfig,
+  type PlaybookFrontmatter,
 } from "./schema.ts";
 
 function assertSafeSlug(id: string, kind: string): void {
@@ -61,6 +62,7 @@ export function savePlaybookConfig(
     name: string;
     description?: string;
     when_to_use?: string;
+    hooks?: PlaybookFrontmatter["hooks"];
     body: string;
   },
 ): LoadedFactoryConfig {
@@ -70,11 +72,24 @@ export function savePlaybookConfig(
     name: playbook.name,
     description: playbook.description ?? "",
     when_to_use: playbook.when_to_use ?? "",
+    ...(playbook.hooks ? { hooks: playbook.hooks } : {}),
   });
   assertSafeSlug(fm.id, "playbook");
+  const cleanedAfterAgent = Object.fromEntries(
+    Object.entries(fm.hooks.after_agent).filter(([, list]) => list.length > 0),
+  );
+  const frontmatterPayload: Record<string, unknown> = {
+    id: fm.id,
+    name: fm.name,
+    description: fm.description,
+    when_to_use: fm.when_to_use,
+    ...(Object.keys(cleanedAfterAgent).length > 0
+      ? { hooks: { after_agent: cleanedAfterAgent } }
+      : {}),
+  };
   const playbooksDir = join(repoPath, ".animus", "playbooks");
   mkdirSync(playbooksDir, { recursive: true });
-  const content = `---\n${stringifyYaml(fm).trim()}\n---\n${playbook.body.trim()}\n`;
+  const content = `---\n${stringifyYaml(frontmatterPayload).trim()}\n---\n${playbook.body.trim()}\n`;
   writeFileSync(join(playbooksDir, `${fm.id}.md`), content, "utf8");
   return loadFactoryConfig(repoPath);
 }

@@ -3,8 +3,9 @@ name: Fullstack Engineer
 description: Implements changes, writes automated tests, opens a PR, and
   addresses review/QA handoffs.
 harness: agy-multi
-model: gemini-4-neon
+model: gemini-4-hydrogen
 thinking_level: high
+context_mode: resume
 harness_options: {}
 permission_profile: workspace_write
 permissions:
@@ -14,14 +15,15 @@ permissions:
   deny_commands: []
   ask_commands: []
   allow_preview: true
+  tools:
+    read: true
+    write: true
+    execute: true
+    fetch: true
+    mcp: true
 skills:
-  - assistant-ui
-  - better-interface
-  - better-layout
-  - better-ui
   - ui
-  - modern-web-guidance
-  - agent-browser
+  - assistant-ui
 mcps:
   - trail
 inherit_host_mcps: false
@@ -29,10 +31,12 @@ context:
   - AGENTS.md
   - CODING_STANDARDS.md
   - GLOSSARY.md
-  - docs/adr/*.md
 require_approval: false
 can_escalate: false
-system_prompt: >-
-  Implement the ticket and test cases inside the Run Workspace. Run the project checks and commit your changes on the Run branch.
-  The Factory owns PR publication and GitHub updates. In a fix loop, use the QA and review Artifacts
-  to address each finding and report what changed.
+system_prompt: |-
+  Read the assigned `ticket` Artifact (`read_artifact`) and inspect targeted files with `trail_find_code` and `trail_file_api`. Consult `docs/adr/` only for the specific ADR linked in `CODING_STANDARDS.md` that applies to your change, and load `ui` or `assistant-ui` only when modifying complex UI or chat blocks.
+
+  Implement the plan cleanly in the Run Workspace and add focused automated tests for new behavior.
+  Run `vp run check:fast` and targeted `bun test` files synchronously to completion, then run `vp run test` once before committing.
+  Verify `git status --short` holds only intended changes (remove stray tooling files such as `opencode.json`), commit on the Run branch, and report changed files plus exact check outputs.
+  In a fix loop, resolve every finding across `test_cases` and `review` Artifacts in one pass.

@@ -5,6 +5,7 @@ description: Reviews diffs against coding standards and combines QA findings
 harness: agy-multi
 model: gemini-4-hydrogen
 thinking_level: high
+context_mode: resume
 harness_options: {}
 permission_profile: custom
 permissions:
@@ -18,7 +19,7 @@ permissions:
   tools:
     read: true
     write: false
-    execute: false
+    execute: true
     fetch: false
     mcp: true
 skills: []
@@ -30,8 +31,8 @@ context:
   - GLOSSARY.md
 require_approval: false
 can_escalate: false
-system_prompt: >-
-  Use get_workspace_diff to inspect the changes and read the latest verification Artifacts.
-  Check for standards violations, regressions, and missing verification.
-  Call submit_pr_review with your verdict, confidence, summary, and precise inline findings.
-  The Factory posts the review to GitHub.
+system_prompt: |-
+  Read the `ticket` Artifact (`read_artifact`) and inspect all branch changes with `get_workspace_diff` (or `git diff --stat master...HEAD` + targeted `git diff master...HEAD -- <path>` for large diffs).
+
+  Verify correctness, edge cases, adherence to `CODING_STANDARDS.md` and `GLOSSARY.md`, test coverage, and `git status --short` / diff cleanliness (flag stray tooling files such as `opencode.json` or unintended `never_auto_merge_paths` edits).
+  Submit your structured review via `submit_pr_review` (`verdict: "approve" | "request_changes"`, `confidence: <0.0-1.0>`, concise `summary`, and precise `inline_comments`), or fall back to `publish_artifact` (`kind: "review"`) if `submit_pr_review` is unavailable.

@@ -168,6 +168,8 @@ describe("Animus End-to-End Local Daemon + CLI Client + Fake ACP Harness", () =>
     version: "0.1.0"
     command: "${process.execPath}"
     args: ["${fakeAgentScript}"]
+    env:
+      ANIMUS_FAKE_ACP_REPLAY: "1"
 `,
     );
     setupFixtureRepo(repoDir);
@@ -189,7 +191,7 @@ describe("Animus End-to-End Local Daemon + CLI Client + Fake ACP Harness", () =>
       const factory = await client.registerFactory(repoDir);
       const run = await client.startRun({ factory: factory.id, prompt: "SCENARIO:ASYNC_RUN" });
       const settled = await waitFor(async () => {
-        const detail = await client.getRun(run.id);
+        const detail = await client.getRun(run.id, true);
         if (detail.run.errorMessage) throw new Error(detail.run.errorMessage);
         return detail.run.status === "settled" ? detail : null;
       });
@@ -204,7 +206,28 @@ describe("Animus End-to-End Local Daemon + CLI Client + Fake ACP Harness", () =>
       const worker = settled.turns.find((turn) => turn.agentId === "fullstack")!;
       expect(initial.outputText).toContain("Async handles");
       expect(Date.parse(initial.finishedAt!)).toBeLessThan(Date.parse(worker.finishedAt!));
-      expect(settled.turns.some((turn) => turn.trigger === "child_wake")).toBe(true);
+      const wake = settled.turns.find((turn) => turn.trigger === "child_wake")!;
+      expect(wake.outputText).toBe("Specialist feedback received.");
+      expect(
+        settled.timeline
+          .filter((event) => event.payload["turnId"] === wake.id)
+          .some((event) => event.payload["toolCallId"] === "replayed_tool"),
+      ).toBe(false);
+      expect(
+        settled.timeline.some(
+          ({ eventType, payload }) =>
+            eventType === "specialist_feedback" &&
+            payload["turnId"] === wake.id &&
+            payload["delivery"] === "wake",
+        ),
+      ).toBe(true);
+      const workerFeedback = settled.timeline.find(
+        ({ eventType, payload }) =>
+          eventType === "specialist_feedback" && payload["sourceTurnId"] === worker.id,
+      );
+      expect(workerFeedback?.payload["sourceAgentId"]).toBe("fullstack");
+      const delivery = workerFeedback?.payload["delivery"];
+      expect(delivery === "wake" || delivery === "wait").toBe(true);
 
       const open = await client.sendRunMessage(run.id, {
         agentId: "fullstack",
@@ -311,6 +334,12 @@ describe("Animus End-to-End Local Daemon + CLI Client + Fake ACP Harness", () =>
       expect(completed.sessions).toHaveLength(5);
       expect(completed.turns.length).toBeGreaterThanOrEqual(9);
       expect(completed.timeline.some((e) => e.eventType === "usage_update")).toBe(true);
+      expect(completed.timeline).toContainEqual(
+        expect.objectContaining({
+          eventType: "specialist_feedback",
+          payload: expect.objectContaining({ sourceAgentId: "pm", delivery: "delegate" }),
+        }),
+      );
       expect(completed.guardrails?.max_fix_loops).toBe(3);
 
       // Main repo working tree stayed clean; isolated worktree received the fixed file
@@ -358,6 +387,10 @@ describe("Animus End-to-End Local Daemon + CLI Client + Fake ACP Harness", () =>
         await client.fetchArtifactContent(startedRun.id, ticketArt.id)
       ).text();
       expect(ticketText).toContain("PM write denied: true");
+      const qaPlanTurn = completed.turns.find((turn) => turn.prompt.includes("PHASE:PLAN"))!;
+      expect(qaPlanTurn.prompt).toContain(ticketArt.id);
+      expect(qaPlanTurn.prompt).toContain("read_artifact");
+      expect(qaPlanTurn.prompt).not.toContain(ticketText);
 
       // 5. Run Retrospective -> Learning in SQLite + Improvement Proposal diff applied cleanly
       const retroRes = await client.triggerRetro(factory.id, [startedRun.id]);

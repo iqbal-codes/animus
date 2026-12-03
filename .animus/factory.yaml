@@ -5,8 +5,9 @@ concurrency: 2
 orchestrator_agent: orchestrator
 
 guardrails:
-  max_delegations: 16
+  max_delegations: 12
   max_fix_loops: 3
+  max_tokens: 8000000
   max_budget_usd: 15.0
   require_human_merge: false
   merge_policy:
@@ -34,10 +35,10 @@ guardrails:
 
 artifacts:
   ticket:
-    label: Tickets
+    label: Plans
     updatable: true
   test_cases:
-    label: Test cases
+    label: QA Verification
     updatable: true
   review:
     label: Reviews

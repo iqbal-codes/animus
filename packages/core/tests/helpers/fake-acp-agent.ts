@@ -137,6 +137,38 @@ new acp.AgentSideConnection((conn) => {
         }
       }
       sessions.set(sessionId, { cwd: params.cwd, mcp });
+      if (process.env["ANIMUS_FAKE_ACP_REPLAY"] === "1") {
+        await conn.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: "Old task" },
+          },
+        });
+        await conn.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "Replayed thinking" },
+          },
+        });
+        await conn.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "replayed_tool",
+            title: "Replayed tool",
+            status: "completed",
+          },
+        });
+        await conn.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Replayed response." },
+          },
+        });
+      }
       return {};
     },
 
@@ -246,6 +278,7 @@ new acp.AgentSideConnection((conn) => {
           (item) => item.status === "running",
         );
         if (!active) await callMcpTool(mcp, "settle_run", { summary: "Cohort completed." });
+        await emitText("Specialist feedback received.");
         return { stopReason: "end_turn" };
       }
 
@@ -408,6 +441,12 @@ new acp.AgentSideConnection((conn) => {
 
       if (agentId === "qa") {
         if (promptText.includes("PHASE:PLAN")) {
+          const tickets = (await callMcpTool(mcp, "list_artifacts", {
+            kind: "ticket",
+          })) as unknown as Array<{ id: string }>;
+          const ticket = await callMcpTool(mcp, "read_artifact", { artifact_id: tickets[0]!.id });
+          if (!String(ticket["content"]).includes("PM write denied: true"))
+            throw new Error("Could not read the delegated ticket.");
           const skill = await callMcpTool(mcp, "load_skill", { name: "qa-checklist" });
           await callMcpTool(mcp, "publish_artifact", {
             kind: "test_plan",

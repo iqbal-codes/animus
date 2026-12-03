@@ -11,6 +11,10 @@ import { Form, useAppForm } from "@animus/ui/components/form";
 import { animusClient, type AnimusPlaybookConfig } from "@/lib/animus-client";
 import { animusKeys } from "@/lib/animus-queries";
 
+import { extractPlaybookFlowNodes, parseMarkdownSteps } from "./playbook-flow";
+
+export { extractPlaybookFlowNodes, parseMarkdownSteps };
+
 const playbookFormSchema = z.object({
   id: z
     .string()
@@ -24,35 +28,6 @@ const playbookFormSchema = z.object({
   rawBody: z.string(),
   steps: z.array(z.string()),
 });
-
-export function extractPlaybookFlowNodes(body: string, agentIds: string[]): string[] {
-  const ordered: string[] = ["orchestrator"];
-  const lines = body.split(/\r?\n/);
-  for (const line of lines) {
-    for (const id of agentIds) {
-      if (id === "orchestrator") continue;
-      if (new RegExp(`\\b${id}\\b`, "i").test(line) && ordered[ordered.length - 1] !== id) {
-        ordered.push(id);
-      }
-    }
-  }
-  return ordered;
-}
-
-export function parseMarkdownSteps(body: string): string[] {
-  const lines = body
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const steps: string[] = [];
-  for (const line of lines) {
-    const m = /^\d+[.)]\s+(.*)$/.exec(line);
-    if (m?.[1]) steps.push(m[1]);
-    else if (steps.length > 0) steps[steps.length - 1] = `${steps[steps.length - 1]} ${line}`;
-    else steps.push(line);
-  }
-  return steps.length > 0 ? steps : [""];
-}
 
 export interface PlaybookEditorDialogProps {
   open: boolean;

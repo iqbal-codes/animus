@@ -218,36 +218,68 @@ async function closeProvider(
   await closed;
 }
 
-function registerAntigravitySpill(
+function collectOutputStrings(value: unknown, out: string[], depth = 0): void {
+  if (depth > 5 || out.length >= 32 || value == null) return;
+  if (typeof value === "string") {
+    if (value.includes("file://")) out.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectOutputStrings(item, out, depth + 1);
+    return;
+  }
+  if (typeof value === "object") {
+    for (const entry of Object.values(value)) collectOutputStrings(entry, out, depth + 1);
+  }
+}
+
+function extractFileUrls(text: string): string[] {
+  const urls: string[] = [];
+  for (const match of text.matchAll(/file:\/\/\/[^\s"'<>`]+/g)) {
+    const raw = match[0];
+    const trimmed = raw.replace(/[.,;:)\]]+$/, "");
+    urls.push(raw);
+    if (trimmed !== raw) urls.push(trimmed);
+  }
+  return urls;
+}
+
+export function registerAntigravitySpill(
   output: unknown,
   root: string,
   startedAt: number,
   evaluator: PermissionEvaluator,
 ): void {
-  if (typeof output !== "string" || !output.startsWith("file:///")) return;
-  try {
-    const lexicalPath = fileURLToPath(output);
-    const relativePath = relative(root, lexicalPath);
-    const scope =
-      /^(?:shared\/gemini|profiles\/[^/]+\/home\/\.gemini)\/antigravity-cli\/brain\/[a-f0-9-]+\/\.system_generated\//i.exec(
-        relativePath,
-      );
-    if (!scope) return;
-    const actual = realpathSync(lexicalPath);
-    const actualRoot = realpathSync(root);
-    const actualScope = realpathSync(join(root, scope[0]));
-    const pathFromRoot = relative(actualRoot, actualScope);
-    const pathFromSpill = relative(actualScope, actual);
-    if (
-      pathFromRoot.startsWith("..") ||
-      pathFromSpill.startsWith("..") ||
-      !/\/\.system_generated$/.test(actualScope) ||
-      statSync(actual).mtimeMs < startedAt - 1_000
-    )
-      return;
-    evaluator.allowHarnessSpillRead(actualScope);
-  } catch {
-    // Spill files may be deleted by the harness before another read.
+  const texts: string[] = [];
+  collectOutputStrings(output, texts);
+  for (const text of texts) {
+    for (const url of extractFileUrls(text)) {
+      try {
+        const lexicalPath = fileURLToPath(url);
+        const relativePath = relative(root, lexicalPath);
+        const scope =
+          /^(?:shared\/gemini|profiles\/[^/]+\/home\/\.gemini)\/antigravity-cli\/brain\/[a-f0-9-]+\/\.system_generated\//i.exec(
+            relativePath,
+          );
+        if (!scope) continue;
+        const actual = realpathSync(lexicalPath);
+        const actualRoot = realpathSync(root);
+        const actualScope = realpathSync(join(root, scope[0]));
+        const pathFromRoot = relative(actualRoot, actualScope);
+        const pathFromSpill = relative(actualScope, actual);
+        if (
+          pathFromRoot.startsWith("..") ||
+          pathFromSpill.startsWith("..") ||
+          !/\/\.system_generated$/.test(actualScope) ||
+          statSync(actual).mtimeMs < startedAt - 1_000
+        ) {
+          continue;
+        }
+        evaluator.allowHarnessSpillRead(actualScope);
+      } catch {
+        // Spill files may not exist yet or may be cleaned up before another read.
+      }
+    }
   }
 }
 
@@ -328,6 +360,7 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
   let costUsd = 0;
   let permissionDenials = 0;
   let activeSessionId = "";
+  let promptActive = false;
 
   const buildUsageSnapshot = (): AcpUsageSnapshot => {
     const summed = tokensIn + tokensOut + thoughtTokens;
@@ -353,14 +386,15 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
   const client = new acp.ClientSideConnection(
     () => ({
       sessionUpdate: async (params: acp.SessionNotification) => {
+        // ACP session/load replays the session history before the next prompt.
+        if (!promptActive || params.sessionId !== activeSessionId) return;
         const update = params.update;
         if (
           antigravityRoot &&
-          params.sessionId === activeSessionId &&
           (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
         ) {
           registerAntigravitySpill(
-            update.rawOutput,
+            [update.rawOutput, update.content],
             antigravityRoot,
             startedAt,
             options.permissionEvaluator,
@@ -447,7 +481,7 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
             },
           });
           options.onUsageUpdate?.(snap);
-        } else {
+        } else if (update.sessionUpdate !== "user_message_chunk") {
           options.onEvent({
             type: "raw_update",
             data: { sessionUpdate: update.sessionUpdate },
@@ -503,15 +537,26 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
     stream,
   );
 
+  let abortReject: ((reason?: unknown) => void) | undefined;
+  const abortPromise = options.abortSignal
+    ? new Promise<never>((_, reject) => {
+        abortReject = reject;
+      })
+    : undefined;
   const onAbort = () => {
     if (activeSessionId) {
       void client.cancel({ sessionId: activeSessionId }).catch(() => {});
     }
     signalProcessTree(child, "SIGTERM");
+    abortReject?.(new Error("ACP session aborted."));
   };
-  options.abortSignal?.addEventListener("abort", onAbort, { once: true });
+  if (options.abortSignal?.aborted) {
+    onAbort();
+  } else {
+    options.abortSignal?.addEventListener("abort", onAbort, { once: true });
+  }
 
-  try {
+  const runSession = async (): Promise<RunAcpPromptResult> => {
     const initResp = await client.initialize({
       protocolVersion: acp.PROTOCOL_VERSION,
       clientCapabilities: {},
@@ -685,28 +730,14 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
       }
     }
 
+    promptActive = true;
     const promptPromise = client.prompt({
       sessionId: activeSessionId,
       prompt: promptBlocks,
     });
     void promptPromise.catch(() => {});
 
-    const promptResp = options.abortSignal
-      ? await Promise.race([
-          promptPromise,
-          new Promise<never>((_, rejectAbort) => {
-            if (options.abortSignal?.aborted) {
-              rejectAbort(new Error("ACP session aborted."));
-              return;
-            }
-            options.abortSignal?.addEventListener(
-              "abort",
-              () => rejectAbort(new Error("ACP session aborted.")),
-              { once: true },
-            );
-          }),
-        ])
-      : await promptPromise;
+    const promptResp = await promptPromise;
 
     // Extract standard ACP PromptResponse.usage when present
     if (promptResp.usage) {
@@ -745,6 +776,12 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
       ...finalUsage,
       permissionDenials,
     };
+  };
+
+  try {
+    const sessionPromise = runSession();
+    void sessionPromise.catch(() => {});
+    return abortPromise ? await Promise.race([sessionPromise, abortPromise]) : await sessionPromise;
   } catch (error) {
     const stderrText = stderrChunks.join("").trim();
     if (stderrText.length > 0 && error instanceof Error) {
@@ -752,6 +789,7 @@ export async function runAcpPrompt(options: RunAcpPromptOptions): Promise<RunAcp
     }
     throw error;
   } finally {
+    promptActive = false;
     options.abortSignal?.removeEventListener("abort", onAbort);
     await closeProvider(child);
   }

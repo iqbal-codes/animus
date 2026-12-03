@@ -19,6 +19,7 @@ export * from "./notify/notifier.ts";
 export * from "./retro/telemetry.ts";
 export * from "./engine/run-engine.ts";
 export * from "./engine/control-chat.ts";
+export * from "./engine/playbook-generator.ts";
 export * from "./triggers/github-poller.ts";
 export * from "./triggers/scheduler.ts";
 export * from "./onboarding/user-config.ts";

@@ -2,6 +2,15 @@ export { RichTextEditor } from "./rich-text-editor";
 export { RichTextField } from "./rich-text-field";
 export { RichTextViewer } from "./rich-text-viewer";
 export {
+  filterTriggerItems,
+  InlineMentionInput,
+  parseStringToMentionDoc,
+  serializeMentionDocToString,
+  type InlineMentionInputProps,
+  type MentionTriggerConfig,
+  type MentionTriggerItem,
+} from "./mention-input";
+export {
   isRichTextEmpty,
   normalizeRichTextContent,
   RICH_TEXT_PROSE_CLASSES,

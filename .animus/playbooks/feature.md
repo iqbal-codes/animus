@@ -1,19 +1,18 @@
 ---
 id: feature
 name: Standard Feature Delivery
-description: Full SDLC flow for new features or multi-file changes.
-when_to_use: New features, schema/API changes, or multi-component UI work.
+description: Plan-build-verify flow with parallel blackbox QA and code review.
+when_to_use: Multi-file features, schema/API changes, or UI flows requiring live verification.
 hooks:
   after_agent:
+    planner: [upload_evidence_to_pr]
     fullstack: [ensure_draft_pr, sync_pr]
     qa: [upload_evidence_to_pr]
-    reviewer: [post_pr_review, promote_pr_ready]
+    reviewer: [post_pr_review]
 ---
 
-1. Start `pm` with `spawn_agent` to refine the `ticket`. Ask the operator about unresolved business decisions.
-2. Start `qa` with the ticket to produce a `test_cases` Artifact, then assign implementation to `fullstack` with both Artifacts.
-3. After the implementation Turn, the Factory opens or syncs the draft PR.
-4. Send `qa` a verification task. Have QA update its existing test cases and attach any screencaptures.
-5. Start `reviewer` when implementation and verification Artifacts are ready. The Factory posts the structured review to the PR.
-6. If verification fails or the review requests changes, send `fullstack` the findings and resume verification after the fix. Use fresh context for an independent review when needed.
-7. Call `settle_run` once verification passes and the outcome is ready for the operator.
+1. Spawn `planner` to inspect relevant code, capture `before` screencaptures when modifying existing UI, and publish one concise `ticket` Artifact (implementation plan + blackbox verification scenarios). If `needs_clarification: true`, call `escalate_to_operator` with concrete options and end the Turn.
+2. Spawn `fullstack` with the `ticket` Artifact ID to implement, run checks, and commit on the Run branch (the Factory syncs the draft PR).
+3. Spawn `qa` (blackbox verification) and `reviewer` (code review) in parallel with the `ticket` Artifact ID. End the Turn while either sibling is still active (`list_agents`) until both settle.
+4. If `qa` fails (`passed: false`) or `reviewer` requests changes (`verdict: "request_changes"`), send all combined findings to `fullstack` in one pass, then re-verify with the relevant verifier(s).
+5. Once `test_cases` passes and `review` approves, promote/merge per `guardrails.merge_policy` (`promote_pr_ready`, `merge_pr`) and call `settle_run`.

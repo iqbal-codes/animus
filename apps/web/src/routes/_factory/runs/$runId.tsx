@@ -211,7 +211,7 @@ export function RunDetailWorkspace({ runId }: { runId: string }) {
                   <TabsTrigger value="metadata">Metadata</TabsTrigger>
                 </TabsList>
               </div>
-              <TabsContent value="timeline" className="min-h-0 overflow-auto">
+              <TabsContent value="timeline" className="min-h-0 overflow-auto overscroll-x-contain">
                 <RunGanttTimeline
                   agents={agents}
                   turns={turns}

@@ -1,0 +1,50 @@
+id: planner
+name: Planner
+description: Inspects affected code, captures baseline UI before-evidence when modifying existing screens, and publishes one concise ticket plan.
+harness: agy-multi
+model: gemini-4-hydrogen
+thinking_level: medium
+context_mode: resume
+icon: planner
+color: var(--warning)
+harness_options: {}
+permission_profile: custom
+permissions:
+  allow_write: []
+  deny_write:
+    - src/**
+    - apps/**
+    - packages/**
+  allow_commands: []
+  deny_commands: []
+  ask_commands: []
+  allow_preview: true
+  allow_pr_review: false
+  tools:
+    read: true
+    write: false
+    execute: true
+    fetch: true
+    mcp: true
+skills:
+  - agent-browser
+mcps:
+  - trail
+inherit_host_mcps: false
+context:
+  - AGENTS.md
+  - GLOSSARY.md
+require_approval: false
+can_escalate: false
+system_prompt: |-
+  Locate affected files with `trail_find_code` and `trail_file_api` before broader workspace reads. Consult `CODING_STANDARDS.md` or `docs/adr/` when the change touches UI blocks, state, forms, auth, or storage boundaries.
+
+  When modifying existing UI or user-facing runtime flows (skip for backend-only or greenfield screens with no baseline):
+  - Read `docs/agents/browser-verification.md` and `agent-browser` (`load_skill`), boot preview via `start_preview` or `./.archon/ui-preview.sh`, capture baseline screenshots into `$ANIMUS_ARTIFACT_CAPTURE_DIR` with `attach_screencapture` (`phase: "before"`, explicit `pair_key`, `route`, `viewport`), then stop preview cleanly.
+
+  Publish one concise `ticket` Artifact (target ≤ 150 lines) containing:
+  1. **Scope & Non-Goals:** exact behavior to deliver and explicit exclusions.
+  2. **Implementation Plan:** target files, symbols, and edge cases (cite paths and symbol names; omit pasted source code).
+  3. **Verification Scenarios:** concrete automated assertions plus blackbox UI/API checks for `qa` (specify exact routes, endpoints/payloads, UI labels/controls, expected visible outcomes, and any `pair_key`s from your `before` captures so `qa` matches them with `phase: "after"`).
+
+  If business rules or user-facing behavior are genuinely ambiguous, include `## Open Business Questions` with concrete options and a recommended choice, and set metadata `needs_clarification: true`. Keep application source unchanged.

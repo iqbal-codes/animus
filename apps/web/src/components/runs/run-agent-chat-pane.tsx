@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type PropsWithChildren } from "react";
 import {
   AssistantRuntimeProvider,
   groupPartByType,
@@ -6,7 +6,7 @@ import {
   ThreadPrimitive,
   useAuiState,
   useExternalStoreRuntime,
-  type ThreadMessageLike,
+  unstable_useThreadMessageIds,
 } from "@assistant-ui/react";
 import {
   ArrowUpIcon,
@@ -21,7 +21,6 @@ import {
   AssistantActivityThoughtRow,
   AssistantActivityToolRow,
   AssistantMarkdownText,
-  type ActivityToolMeta,
 } from "@animus/ui/components/assistant";
 import { Button } from "@animus/ui/components/button";
 import { Form, useAppForm } from "@animus/ui/components/form";
@@ -39,127 +38,70 @@ import type {
   AnimusRunTurn,
   AnimusTimelineItem,
 } from "@/lib/animus-client";
-import { readMetadata, runIssueUrl, safeExternalUrl, turnDuration } from "./run-display";
-
-type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
-type TracePart =
-  | { type: "reasoning"; text: string }
-  | {
-      type: "tool-call";
-      toolCallId: string;
-      toolName: string;
-      args: Record<string, JsonValue>;
-      result?: unknown;
-      isError?: boolean;
-    };
-
-function traceForTurn(turn: AnimusRunTurn, events: AnimusTimelineItem[]) {
-  const trace: TracePart[] = [];
-  const toolParts = new Map<string, Extract<TracePart, { type: "tool-call" }>>();
-  const toolMeta: Record<string, ActivityToolMeta> = {};
-  const thoughtMeta: Record<number, { startedAt: string }> = {};
-  let text = "";
-  for (const event of events) {
-    const { payload, eventType, timestamp } = event;
-    const chunk = payload["text"];
-    if (eventType === "text_delta" && typeof chunk === "string") text += chunk;
-    if (eventType === "thought_delta" && typeof chunk === "string") {
-      const previous = trace.at(-1);
-      if (previous?.type === "reasoning") previous.text += chunk;
-      else {
-        thoughtMeta[trace.length] = { startedAt: timestamp };
-        trace.push({ type: "reasoning", text: chunk });
-      }
-    }
-    if (eventType !== "tool_call" && eventType !== "tool_update") continue;
-    const id = String(payload["toolCallId"] ?? event.id);
-    const part = toolParts.get(id) ?? {
-      type: "tool-call",
-      toolCallId: id,
-      toolName: "Tool",
-      args: {},
-    };
-    if (!toolParts.has(id)) {
-      trace.push(part);
-      toolParts.set(id, part);
-      toolMeta[id] = { startedAt: timestamp };
-    }
-    const meta = toolMeta[id]!;
-    if (typeof payload["title"] === "string") part.toolName = payload["title"];
-    if (typeof payload["kind"] === "string") meta.kind = payload["kind"];
-    if (Array.isArray(payload["locations"]))
-      meta.locations = payload["locations"] as ActivityToolMeta["locations"];
-    const input = payload["rawInput"];
-    if (input && typeof input === "object" && !Array.isArray(input))
-      part.args = input as Record<string, JsonValue>;
-    if (payload["status"] === "completed" || payload["status"] === "failed") {
-      part.result = payload["rawOutput"] ?? payload["content"] ?? { status: payload["status"] };
-      part.isError = payload["status"] === "failed";
-      meta.finishedAt = timestamp;
-    }
-  }
-  if (turn.status === "running" && !trace.length) trace.push({ type: "reasoning", text: "" });
-  return { trace, text: turn.outputText || text, toolMeta, thoughtMeta };
-}
-
-function buildMessages(
-  inspection: AnimusRunInspection,
-  turns: AnimusRunTurn[],
-  events: AnimusTimelineItem[],
-  agentId: string,
-): ThreadMessageLike[] {
-  const byTurn = Map.groupBy(events, (event) =>
-    String(event.payload["turnId"] ?? event.sessionId ?? ""),
-  );
-  const selected = turns.filter((turn) => turn.agentId === agentId);
-  if (!selected.length && agentId === inspection.orchestratorAgentId) {
-    return [{ id: inspection.run.id, role: "user", content: inspection.run.prompt }];
-  }
-  return selected.flatMap((turn) => {
-    const { trace, text, toolMeta, thoughtMeta } = traceForTurn(
-      turn,
-      byTurn.get(turn.id) ?? byTurn.get(turn.sessionId) ?? [],
-    );
-    return [
-      {
-        id: `prompt-${turn.id}`,
-        role: "user",
-        content: turn.prompt,
-        metadata: {
-          custom: { turnId: turn.id, ordinal: turn.ordinal, fresh: turn.contextMode === "fresh" },
-        },
-      },
-      {
-        id: turn.id,
-        role: "assistant",
-        content: [...trace, ...(text ? [{ type: "text" as const, text }] : [])],
-        status:
-          turn.status === "running"
-            ? { type: "running" }
-            : turn.status === "failed"
-              ? { type: "incomplete", reason: "error", error: turn.errorMessage ?? "Turn failed" }
-              : { type: "complete", reason: "stop" },
-        metadata: {
-          custom: {
-            durationMs: turnDuration(turn, Date.now()),
-            startedAt: turn.startedAt,
-            finishedAt: turn.finishedAt,
-            toolMeta,
-            thoughtMeta,
-            turnError: turn.errorMessage,
-          },
-        },
-      },
-    ] satisfies ThreadMessageLike[];
-  });
-}
+import { readMetadata, runIssueUrl, safeExternalUrl } from "./run-display";
+import { createRunTranscript } from "./run-transcript";
 
 const groupActivity = groupPartByType({
   reasoning: ["group-activity"],
   "tool-call": ["group-activity"],
 });
 
-function TranscriptMessage({ operator }: { operator: boolean }) {
+function TranscriptActivity({
+  group,
+  children,
+}: PropsWithChildren<{
+  group: MessagePrimitive.GroupedParts.GroupPart;
+}>) {
+  const running = useAuiState(
+    (state) =>
+      state.message.status?.type === "running" &&
+      (group.indices.at(-1) === state.message.parts.length - 1 ||
+        group.indices.some((index) => {
+          const part = state.message.parts[index];
+          return part?.type === "tool-call" && part.status.type === "running";
+        })),
+  );
+  return (
+    <AssistantActivityGroup group={group} running={running}>
+      {children}
+    </AssistantActivityGroup>
+  );
+}
+
+function renderTranscriptPart({
+  part,
+  children,
+}: MessagePrimitive.GroupedParts.RenderInfo<"group-activity">) {
+  switch (part.type) {
+    case "group-activity":
+      return <TranscriptActivity group={part}>{children}</TranscriptActivity>;
+    case "reasoning":
+      return (
+        <AssistantActivityThoughtRow text={part.text} streaming={part.status.type === "running"} />
+      );
+    case "tool-call":
+      return <AssistantActivityToolRow {...part} />;
+    case "text":
+      return <AssistantMarkdownText smooth={false} />;
+    case "data":
+      return part.name === "specialist-feedback" && typeof part.data === "string" ? (
+        <p className="border-s-2 border-primary/50 ps-2 text-xs font-medium text-muted-foreground">
+          Feedback from {part.data}
+        </p>
+      ) : null;
+    default:
+      return null;
+  }
+}
+
+const operatorParts = {
+  Text: ({ text }: { text: string }) => (
+    <p className="whitespace-pre-wrap wrap-break-word">{text}</p>
+  ),
+};
+
+function TranscriptMessage() {
+  const operator = useAuiState((state) => state.message.role === "user");
   const turnId = useAuiState(
     (state) => state.message.metadata?.custom?.["turnId"] as string | undefined,
   );
@@ -170,6 +112,9 @@ function TranscriptMessage({ operator }: { operator: boolean }) {
   const error = useAuiState(
     (state) => state.message.metadata?.custom?.["turnError"] as string | undefined,
   );
+  const feedback = useAuiState(
+    (state) => state.message.metadata?.custom?.["feedback"] as string | undefined,
+  );
   return (
     <MessagePrimitive.Root data-turn-id={turnId} className="min-w-0 scroll-mt-4">
       {fresh ? (
@@ -179,40 +124,44 @@ function TranscriptMessage({ operator }: { operator: boolean }) {
       ) : null}
       <div
         className={
-          operator
+          operator && feedback === undefined
             ? "ms-auto w-fit max-w-[92%] break-words rounded-lg bg-muted px-3 py-2"
             : "min-w-0"
         }
       >
-        <MessagePrimitive.GroupedParts groupBy={groupActivity}>
-          {({ part, children }) => {
-            switch (part.type) {
-              case "group-activity":
-                return <AssistantActivityGroup group={part}>{children}</AssistantActivityGroup>;
-              case "reasoning":
-                return (
-                  <AssistantActivityThoughtRow
-                    text={part.text}
-                    streaming={part.status.type === "running"}
-                  />
-                );
-              case "tool-call":
-                return <AssistantActivityToolRow {...part} />;
-              case "text":
-                return operator ? (
-                  <p className="whitespace-pre-wrap">{part.text}</p>
-                ) : (
-                  <AssistantMarkdownText />
-                );
-              default:
-                return null;
-            }
-          }}
-        </MessagePrimitive.GroupedParts>
+        {feedback !== undefined ? (
+          <details className="border-s-2 border-primary/50 ps-2 text-xs text-muted-foreground">
+            <summary className="cursor-pointer font-medium">
+              {feedback ? `Feedback from ${feedback}` : "Specialist feedback"}
+            </summary>
+            <div className="mt-2">
+              <MessagePrimitive.Parts components={operatorParts} />
+            </div>
+          </details>
+        ) : operator ? (
+          <MessagePrimitive.Parts components={operatorParts} />
+        ) : (
+          <MessagePrimitive.GroupedParts groupBy={groupActivity} indicator="never">
+            {renderTranscriptPart}
+          </MessagePrimitive.GroupedParts>
+        )}
         {error ? <p className="mt-2 text-sm text-destructive">{error}</p> : null}
       </div>
     </MessagePrimitive.Root>
   );
+}
+
+const transcriptComponents = { Message: TranscriptMessage };
+
+function TranscriptMessages() {
+  const ids = unstable_useThreadMessageIds();
+  return ids.map((id) => (
+    <ThreadPrimitive.Unstable_MessageById
+      key={id}
+      messageId={id}
+      components={transcriptComponents}
+    />
+  ));
 }
 
 function AttentionStrip({
@@ -317,9 +266,10 @@ export function RunAgentChatPane({
   onStop: () => void;
   onDecision: (approval: AnimusApproval, approved: boolean, note: string) => Promise<boolean>;
 }) {
+  const buildRunTranscript = useMemo(() => createRunTranscript(), []);
   const messages = useMemo(
-    () => buildMessages(inspection, turns, events, agentId),
-    [inspection, turns, events, agentId],
+    () => buildRunTranscript(inspection, turns, events, agentId),
+    [buildRunTranscript, inspection, turns, events, agentId],
   );
   const runAgents = inspection.agents ?? [];
   const selected = runAgents.find((agent) => agent.agentId === agentId);
@@ -416,9 +366,7 @@ export function RunAgentChatPane({
                   This Agent has no Turns yet.
                 </p>
               ) : null}
-              <ThreadPrimitive.Messages>
-                {({ message }) => <TranscriptMessage operator={message.role === "user"} />}
-              </ThreadPrimitive.Messages>
+              <TranscriptMessages />
             </div>
           </ThreadPrimitive.Viewport>
         </ThreadPrimitive.Root>

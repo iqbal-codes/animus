@@ -644,7 +644,7 @@ describe("_factory/* Route Header Consolidation Invariants", () => {
 
     const chat = readRoute("chat.tsx");
     expect(chat).toContain('useFactoryTopbarTitle(sessionStarted ? "Chat" : "New Chat")');
-    expect(chat).not.toContain("<FactoryTopbarActions>");
+    expect(chat).toMatch(/<FactoryTopbarActions>\s*<ChatHistoryPopover/);
 
     const inbox = readRoute("inbox.tsx");
     expect(inbox).toContain('useFactoryTopbarTitle("Inbox")');
