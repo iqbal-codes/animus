@@ -5,7 +5,7 @@ A local-first software factory platform where each git repository operates as an
 ## Software Factory
 
 **Factory**:
-A single local git repository registered with Animus, together with its version-controlled configuration of **Agents**, **Playbooks**, **Triggers**, and **Guardrails**.
+A single local git repository registered with Animus, together with its version-controlled configuration of **Agents**, **Workflows**, **Triggers**, and **Guardrails**.
 _Avoid_: project, workspace, repo config
 
 **Agent**:
@@ -13,8 +13,8 @@ A configured role within a **Factory**—defined by its system prompt, **Harness
 _Avoid_: assistant, worker, bot, persona
 
 **Skill**:
-A reusable, portable package of specialized instructions and supporting references attached to specific **Agents**—distinct from a **Playbook**, which guides cross-agent orchestration.
-_Avoid_: plugin, prompt snippet, workflow module
+A reusable, portable package of specialized instructions and supporting references attached to specific **Agents**.
+_Avoid_: plugin, prompt snippet
 
 **Permission Profile**:
 A named set of access rules attached to an **Agent** defining which file, command, and workspace operations are allowed, denied, or require an **Approval Gate**.
@@ -25,12 +25,16 @@ An external coding-agent runtime managed by Animus that executes an **Agent**'s 
 _Avoid_: backend, engine, provider, CLI wrapper
 
 **Orchestrator**:
-The primary entry-point **Agent** of a **Factory** that receives work from a **Trigger**, selects and adapts a **Playbook**, delegates dynamically to other **Agents**, and handles **Escalations**.
+The primary entry-point **Agent** of a **Factory** that selects a **Workflow** for a **Run** or coordinates it through direct delegation to other **Agents**. It brings **Escalations** to the operator.
 _Avoid_: router, manager, dispatcher, coordinator
 
-**Playbook**:
-A named, configurable guide inside a **Factory** describing recommended steps and decision criteria that the **Orchestrator** selects and adapts based on task complexity rather than executing as a rigid graph.
-_Avoid_: workflow, DAG, pipeline, SOP
+**Workflow**:
+A named set of **Stages** in a **Factory** with declared transitions based on their outcomes.
+_Avoid_: playbook, pipeline, SOP
+
+**Stage**:
+A named unit of work in a **Workflow** with defined outcomes that determine how the **Run** proceeds.
+_Avoid_: phase, step
 
 **Guardrail**:
 A runtime-enforced safety, budget, merge-policy, or completion constraint on a **Run**—such as delegation limits, spend caps, automated merge preconditions, or mandatory verification checks—that no **Agent** can bypass.
@@ -41,7 +45,7 @@ A configured event source—manual operator invocation, inbound HTTP event webho
 _Avoid_: automation hook, cron job
 
 **Run**:
-One end-to-end execution initiated by a **Trigger** inside a **Factory**, spanning one or more **Agent** sessions inside a **Run Workspace** until completion, **Escalation**, or cancellation.
+One end-to-end execution initiated by a **Trigger** inside a **Factory**, spanning one or more **Agent** sessions in a **Run Workspace**. It can pause for an **Escalation**.
 _Avoid_: job, pipeline execution, task run
 
 **Run Workspace**:
@@ -61,7 +65,7 @@ A configurable checkpoint that pauses a **Run** until an operator explicitly app
 _Avoid_: manual step, human review, confirmation prompt
 
 **Escalation**:
-A **Run** state in which the **Orchestrator** pauses execution and requests operator input because requirements are ambiguous or a **Guardrail** threshold was reached.
+A request for an operator decision during a paused **Run**, brought to the operator by the **Orchestrator**. Ambiguous requirements, **Guardrails**, and limits declared in a **Workflow** can prompt an **Escalation**.
 _Avoid_: intervention, manual fallback, error pause
 
 **Retrospective**:
