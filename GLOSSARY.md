@@ -25,7 +25,7 @@ An external coding-agent runtime managed by Animus that executes an **Agent**'s 
 _Avoid_: backend, engine, provider, CLI wrapper
 
 **Orchestrator**:
-The primary entry-point **Agent** of a **Factory** that selects a **Workflow** for a **Run** or coordinates it through direct delegation to other **Agents**. It brings **Escalations** to the operator.
+The primary entry-point **Agent** of a **Factory** that selects a **Workflow** for a **Run** or coordinates it through direct delegation to other **Agents**. It brings **Escalations** to the operator and helps author **Workflows** in Control Chat.
 _Avoid_: router, manager, dispatcher, coordinator
 
 **Workflow**:
@@ -33,11 +33,17 @@ A named set of **Stages** in a **Factory** with declared transitions based on th
 _Avoid_: playbook, pipeline, SOP
 
 **Stage**:
-A named unit of work in a **Workflow** with defined outcomes that determine how the **Run** proceeds.
+A named unit of work in a **Workflow** that assigns one **Agent** or invokes one **Action**. Its declared outcomes determine how the **Run** proceeds.
 _Avoid_: phase, step
 
+**Action**:
+A predefined operation that the Run Engine executes with declared inputs and structured outcomes, such as checking CI, publishing a PR, or posting a PR comment.
+
+**Transition**:
+A rule in a **Workflow** that maps a **Stage** outcome to the next **Stage**, an **Escalation**, or a terminal outcome.
+
 **Guardrail**:
-A runtime-enforced safety, budget, merge-policy, or completion constraint on a **Run**—such as delegation limits, spend caps, automated merge preconditions, or mandatory verification checks—that no **Agent** can bypass.
+A runtime-enforced constraint on a **Run**, such as delegation limits, spend caps, automated merge preconditions, or mandatory verification checks. It applies to work performed by **Agents** and **Actions**.
 _Avoid_: policy rule, prompt constraint, soft limit
 
 **Trigger**:
@@ -57,7 +63,7 @@ A lifecycle script declared by a **Factory** to prepare, preview, or clean up a 
 _Avoid_: bootstrap script, setup command, lifecycle step
 
 **Artifact**:
-A deliverable, structured document, or binary evidence file—such as a ticket, test plan, PR reference, screenshot, video recording, or log—produced by an **Agent** during a **Run** for handoff to another **Agent** or to the operator.
+A deliverable or piece of evidence produced during a **Run**, such as a ticket, test plan, PR reference, screenshot, video recording, or log. It can be used by a **Stage**, an **Agent**, or the operator.
 _Avoid_: output file, payload, attachment, report blob
 
 **Approval Gate**:
