@@ -17,14 +17,20 @@ const { WorkflowEditor } = await import("../src/components/workflows/workflow-ed
 const { RunWorkflowTab } = await import("../src/components/runs/run-workflow-tab");
 const { buildWorkflowCanvasPrefsKey, useWorkflowCanvasStore } =
   await import("../src/lib/workflow-canvas-store");
-const { EMPTY_CANVAS_DRAFT_STATE, projectWorkflowToCanvas, stringifyWorkflowYamlClient } =
-  await import("../src/components/workflows/workflow-model");
+const {
+  EMPTY_CANVAS_DRAFT_STATE,
+  TRIGGER_FIELD_CATALOG_CLIENT,
+  projectWorkflowToCanvas,
+  stringifyWorkflowYamlClient,
+} = await import("../src/components/workflows/workflow-model");
 const { copyCanvasSelection, deleteCanvasSelection, pasteCanvasSelection } =
   await import("../src/components/workflows/workflow-canvas-edits");
 const { extractWorkflowHandoffCards, WorkflowDraftHandoffCard } =
   await import("../src/routes/_factory/chat");
 const { RunDetailWorkspace } = await import("../src/routes/_factory/runs/$runId");
 const { NewRunDialogForm, Route: runsRoute } = await import("../src/routes/_factory/runs/index");
+const { FactorySettingsForm } =
+  await import("../src/routes/_factory/factories/$factoryId/settings");
 const { FactoryTopbarProvider } =
   await import("../src/components/factory-shell/factory-topbar-context");
 const { animusClient } = await import("../src/lib/animus-client");
@@ -455,14 +461,16 @@ describe("Workflow UI components and routes", () => {
     );
 
     try {
-      // React Flow Canvas renders rich Agent and Action Stage cards with attribution hidden
+      // React Flow Canvas renders inline Agent and Action Stage cards with attribution hidden
       const agentNode = view.host.querySelector('[data-stage-id="fix"]');
       const actionNode = view.host.querySelector('[data-stage-id="publish_pr"]');
       expect(agentNode?.getAttribute("data-node-kind")).toBe("agent");
       expect(actionNode?.getAttribute("data-node-kind")).toBe("action");
-      expect(agentNode?.textContent).toContain("Fullstack");
+      expect(agentNode?.textContent).toContain("Fullstack Engineer (fullstack)");
+      expect(actionNode?.textContent).toContain("Publish or Sync PR");
       expect(view.host.querySelector(".react-flow__attribution")).toBeNull();
-      // Form Builder tab is removed
+      // Right-hand inspector Sheet and Form Builder tab are removed
+      expect(document.querySelector('[data-testid="workflow-stage-inspector"]')).toBeNull();
       expect(
         [...view.host.querySelectorAll("[role=tab]")].find(
           (t) => t.textContent?.trim() === "Form Builder",
@@ -479,17 +487,24 @@ describe("Workflow UI components and routes", () => {
       );
       expect(saveBtn?.hasAttribute("disabled")).toBe(true);
 
-      // Open Workflow Settings in slide-over Sheet -> rename -> open YAML modal -> verify sync
+      // Open Workflow Settings Dialog -> rename -> apply -> open YAML modal -> verify sync
       const settingsBtn = view.host.querySelector(
-        'button[aria-label="Edit workflow settings"]',
+        '[data-testid="workflow-settings-button"]',
       ) as HTMLButtonElement;
+      expect(settingsBtn).toBeTruthy();
       await act(async () => {
         settingsBtn.click();
       });
-      const nameInput = document.querySelector("#wf-canvas-meta-name") as HTMLInputElement;
+      const nameInput = document.querySelector("#wf-settings-name") as HTMLInputElement;
       expect(nameInput).toBeTruthy();
       await act(async () => {
         setInputValue(nameInput, "Renamed Bugfix");
+      });
+      const applySettingsBtn = [...document.querySelectorAll("button")].find(
+        (b) => b.textContent?.trim() === "Apply Settings",
+      ) as HTMLButtonElement;
+      await act(async () => {
+        applySettingsBtn.click();
       });
 
       const yamlBtn = [...view.host.querySelectorAll("button")].find(
@@ -503,6 +518,7 @@ describe("Workflow UI components and routes", () => {
       ) as HTMLTextAreaElement;
       expect(yamlArea).toBeTruthy();
       expect(yamlArea.value).toContain("name: Renamed Bugfix");
+      expect(yamlArea.value).toContain("version: 3");
     } finally {
       validateSpy.mockRestore();
       await view.cleanup();
@@ -632,30 +648,29 @@ describe("Workflow UI components and routes", () => {
     );
 
     try {
-      // 1. Trigger node shows linked Automation source & Workflow preference, and React Flow attribution is hidden
-      const triggerNode = view.host.querySelector('[data-testid="rf-node-trigger"]');
-      expect(triggerNode?.textContent).toContain("bugfix");
-      expect(triggerNode?.textContent).toContain("github_poll");
+      // 1. Auto-converted v1 -> v3 banner is shown and per-source Trigger node renders GitHub source details
+      expect(view.host.querySelector('[data-testid="workflow-v3-conversion-banner"]')).toBeTruthy();
+      const triggerNode = view.host.querySelector('[data-testid="rf-node-trigger:gh-issue-poll"]');
+      expect(triggerNode).toBeTruthy();
+      expect(triggerNode?.textContent).toContain("GitHub");
+      expect(triggerNode?.textContent).toContain("gh-issue-poll");
       expect(view.host.querySelector(".react-flow__attribution")).toBeNull();
+      // Legacy outcome routing on "fix" converted into Condition stage "route_fix"
+      expect(view.host.querySelector('[data-stage-id="route_fix"]')).toBeTruthy();
 
-      // 2. Click node in canvas -> opens slide-over Sheet inspector -> rewire "blocked" outcome to Stage "publish_pr"
-      const fixNodeBtn = view.host.querySelector(
-        '[data-testid="rf-node-stage:fix"]',
-      ) as HTMLElement;
+      // 2. Inline card Inputs section expands inside the card without any Sheet inspector
+      const fixNode = view.host.querySelector('[data-testid="rf-node-stage:fix"]') as HTMLElement;
+      const inputsToggle = [...fixNode.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("Inputs"),
+      ) as HTMLButtonElement;
+      expect(inputsToggle).toBeTruthy();
       await act(async () => {
-        fixNodeBtn.click();
+        inputsToggle.click();
       });
-      const blockedSelect = document.querySelector(
-        'select[aria-label="Connect blocked target"]',
-      ) as HTMLSelectElement | null;
-      if (blockedSelect) {
-        await act(async () => {
-          blockedSelect.value = "stage:publish_pr";
-          blockedSelect.dispatchEvent(new Event("change", { bubbles: true }));
-        });
-      }
+      expect(document.querySelector('[data-testid="workflow-stage-inspector"]')).toBeNull();
+      expect(fixNode.textContent).toContain("Run Input");
 
-      // 3. Open + Add node popover from bottom dock and add Condition node
+      // 3. Open + Add node popover (compact 6-item menu) and add Condition node
       const addNodeTrigger = view.host.querySelector(
         '[data-testid="workflow-add-node-trigger"]',
       ) as HTMLButtonElement;
@@ -663,14 +678,19 @@ describe("Workflow UI components and routes", () => {
       await act(async () => {
         addNodeTrigger.click();
       });
-      const conditionPaletteBtn = [
-        ...document.querySelectorAll('[data-testid="workflow-node-palette"] button'),
-      ].find((b) => b.textContent?.includes("Condition")) as HTMLButtonElement;
+      expect(
+        [...document.querySelectorAll('[data-testid="workflow-node-palette"] button')].length,
+      ).toBe(6);
+      const conditionPaletteBtn = document.querySelector(
+        '[data-testid="add-menu-condition"]',
+      ) as HTMLButtonElement;
       expect(conditionPaletteBtn).toBeTruthy();
       await act(async () => {
         conditionPaletteBtn.click();
       });
-      expect(view.host.querySelector('[data-node-kind="condition"]')).toBeTruthy();
+      expect(
+        view.host.querySelectorAll('[data-node-kind="condition"]').length,
+      ).toBeGreaterThanOrEqual(2);
 
       // 4. Layout preference stored per-user/Factory/Workflow without mutating YAML
       const yamlBeforeMove = stringifyWorkflowYamlClient(fixtureDef);
@@ -738,14 +758,8 @@ describe("Workflow UI components and routes", () => {
       expect(minimapBtn.getAttribute("aria-pressed")).toBe("true");
       expect(view.host.querySelector(".react-flow__minimap")).toBeTruthy();
 
-      // 7. Clicking {} on Agent card opens Stage Inspector Sheet, and Simulate button opens Simulate modal
-      const outputsQuickBtn = view.host.querySelector(
-        'button[aria-label="Edit stage inputs and outputs"]',
-      ) as HTMLButtonElement;
-      await act(async () => {
-        outputsQuickBtn.click();
-      });
-      expect(document.querySelector('[data-testid="workflow-stage-inspector"]')).toBeTruthy();
+      // 7. Inline cards replace the Stage Inspector Sheet, and Simulate button opens Simulate modal
+      expect(document.querySelector('[data-testid="workflow-stage-inspector"]')).toBeNull();
 
       const simulateBtn = [...view.host.querySelectorAll("button")].find(
         (b) => b.textContent?.trim() === "Simulate",
@@ -969,9 +983,8 @@ describe("Workflow UI components and routes", () => {
       expect(
         view.host.querySelector('[data-testid="run-active-stage-bar"]')?.textContent,
       ).toContain("Active Stage: publish_pr (#1)");
-      expect(view.host.querySelector('[data-testid="hard-cap-warning"]')?.textContent).toContain(
-        "guardrail cap reached (2/2)",
-      );
+      // ADR 0015: Workflow Escalations are governed by Workflow retry/stage execution limits, not Factory max_fix_loops
+      expect(view.host.querySelector('[data-testid="hard-cap-warning"]')).toBeNull();
 
       const choiceContainer = view.host.querySelector('[data-testid="escalation-choice-buttons"]')!;
       const retryBtn = [...choiceContainer.querySelectorAll("button")].find((b) =>
@@ -980,7 +993,7 @@ describe("Workflow UI components and routes", () => {
       const abortBtn = [...choiceContainer.querySelectorAll("button")].find((b) =>
         b.textContent?.includes("Abort Run"),
       )!;
-      expect(retryBtn.hasAttribute("disabled")).toBe(true);
+      expect(retryBtn.hasAttribute("disabled")).toBe(false);
       expect(abortBtn.hasAttribute("disabled")).toBe(false);
 
       await act(async () => {
@@ -1207,5 +1220,314 @@ describe("Workflow UI components and routes", () => {
     } finally {
       await view.cleanup();
     }
+  });
+
+  test("Issue #9: enforces Trigger draft isolation until Save, binds Manual Run launch, supports two-tap wiring, removes Factory Max Fix Loops input, and highlights concurrent active/pending Stages", async () => {
+    const defV3: AnimusWorkflowDefinition = {
+      version: 3,
+      id: "par-flow",
+      name: "Parallel Flow",
+      description: "Parallel stages",
+      when_to_use: "Testing",
+      start_stage: "step_a",
+      limits: { max_stage_executions: 15 },
+      stages: [
+        {
+          id: "step_a",
+          name: "Step A",
+          kind: "agent",
+          agent: "fullstack",
+          instructions: "Do A.",
+          inputs: [{ source: "run_input" }],
+          required_evidence: [],
+          outcomes: { done: { description: "Done" } },
+          next: [{ type: "stage", stage: "step_b" }],
+        },
+        {
+          id: "step_b",
+          name: "Step B",
+          kind: "action",
+          action: "publish_or_sync_pr",
+          inputs: { mode: "draft" },
+          outcomes: { published: { description: "Published" } },
+          next: [{ type: "terminal", status: "completed", summary: "Done" }],
+        },
+      ],
+    };
+
+    const existingTriggers = [
+      {
+        id: "other-cron",
+        type: "cron" as const,
+        enabled: true,
+        schedule: "0 1 * * *",
+        action: "run" as const,
+        prompt: "Other",
+        workflow: "other-wf",
+      },
+      {
+        id: "par-manual",
+        type: "manual" as const,
+        enabled: true,
+        label: "Launch Parallel",
+        default_prompt: "Start par-flow now",
+        workflow: "par-flow",
+      },
+    ];
+
+    const validateSpy = spyOn(animusClient, "validateWorkflow").mockResolvedValue({
+      valid: true,
+      errors: [],
+      warnings: [],
+    });
+    const saveWfSpy = spyOn(animusClient, "saveWorkflow").mockResolvedValue({
+      config: {} as AnimusFactoryConfigPayload["config"],
+      workflow: {
+        ...defV3,
+        sourceFile: ".animus/workflows/par-flow.yaml",
+        yaml: stringifyWorkflowYamlClient(defV3),
+      },
+    });
+    const updateSettingsSpy = spyOn(animusClient, "updateFactorySettings").mockResolvedValue({
+      config: {} as AnimusFactoryConfigPayload["config"],
+    });
+    const startRunSpy = spyOn(animusClient, "startRun").mockResolvedValue(
+      makeRun({ id: "run_bound_1", workflowId: "par-flow" }),
+    );
+
+    const view = await renderWithQuery(
+      <WorkflowEditor
+        factoryId="fac_1"
+        initialDefinition={defV3}
+        isNew={false}
+        agents={sampleAgents()}
+        actions={sampleActions()}
+        triggers={existingTriggers}
+        onSaved={() => {}}
+        onDuplicate={() => {}}
+      />,
+    );
+
+    try {
+      // 1. Clicking Run on Manual Trigger card launches directly with bindWorkflow: true
+      const runTrigBtn = view.host.querySelector(
+        '[data-testid="manual-trigger-run-button"]',
+      ) as HTMLButtonElement;
+      expect(runTrigBtn).toBeTruthy();
+      await act(async () => {
+        runTrigBtn.click();
+      });
+      expect(startRunSpy).toHaveBeenCalledWith({
+        factory: "fac_1",
+        prompt: "Start par-flow now",
+        workflow: "par-flow",
+        bindWorkflow: true,
+        triggerType: "manual",
+        triggerId: "par-manual",
+      });
+      startRunSpy.mockClear();
+
+      // Inline Trigger type selector is present on saved Trigger cards
+      expect(view.host.querySelector('[data-testid="trigger-type-select"]')).toBeTruthy();
+
+      // 2. Adding a Schedule trigger from the 6-item Add menu keeps it in draft until Save
+      const addTriggerBtn = view.host.querySelector(
+        '[data-testid="workflow-add-node-trigger"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        addTriggerBtn.click();
+      });
+      await act(async () => {
+        (document.querySelector('[data-testid="add-menu-trigger"]') as HTMLButtonElement).click();
+      });
+      await act(async () => {
+        (document.querySelector('[data-testid="add-trigger-cron"]') as HTMLButtonElement).click();
+      });
+      expect(updateSettingsSpy).not.toHaveBeenCalled();
+
+      // Unsaved draft changes guard Manual Trigger Run so partial edits don't execute live
+      await act(async () => {
+        (
+          view.host.querySelector('[data-testid="manual-trigger-run-button"]') as HTMLButtonElement
+        ).click();
+      });
+      expect(startRunSpy).not.toHaveBeenCalled();
+
+      // 3. Two-tap port wiring & Escape cancellation
+      const sourceHandle = view.host.querySelector(
+        '[data-port-source="stage:step_a::next"]',
+      ) as HTMLElement;
+      expect(sourceHandle).toBeTruthy();
+      await act(async () => {
+        sourceHandle.click();
+      });
+      expect(view.host.querySelector('[data-testid="canvas-connecting-banner"]')).toBeTruthy();
+      expect(
+        view.host
+          .querySelector('[data-testid="rf-node-stage:step_b"]')
+          ?.getAttribute("data-connect-target"),
+      ).toBe("true");
+      await act(async () => {
+        const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+        view.host.querySelector('[data-testid="workflow-canvas-container"]')!.dispatchEvent(esc);
+      });
+      expect(view.host.querySelector('[data-testid="canvas-connecting-banner"]')).toBeNull();
+
+      // Wait for validation settle, then Save -> reconciles only par-flow triggers while preserving other-cron
+      await act(async () => {
+        await Bun.sleep(250);
+      });
+      const saveBtn = [...view.host.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("Save Workflow"),
+      ) as HTMLButtonElement;
+      await act(async () => {
+        saveBtn.click();
+      });
+      expect(saveWfSpy).toHaveBeenCalled();
+      expect(updateSettingsSpy).toHaveBeenCalledTimes(1);
+      const savedTriggers = updateSettingsSpy.mock.calls[0]?.[1]?.triggers as Array<{
+        id: string;
+        workflow?: string;
+      }>;
+      expect(savedTriggers.some((t) => t.id === "other-cron" && t.workflow === "other-wf")).toBe(
+        true,
+      );
+      expect(savedTriggers.filter((t) => t.workflow === "par-flow")).toHaveLength(2);
+    } finally {
+      validateSpy.mockRestore();
+      saveWfSpy.mockRestore();
+      updateSettingsSpy.mockRestore();
+      startRunSpy.mockRestore();
+      await view.cleanup();
+    }
+
+    // 4. Factory Settings UI omits "Max Fix Loops / Run" while keeping max_fix_loops in YAML payload
+    const settingsPayload: AnimusFactoryConfigPayload = {
+      factory: {
+        id: "fac_1",
+        name: "Demo",
+        repoPath: "/tmp/demo",
+        registeredAt: now,
+        lastSyncedAt: now,
+      },
+      config: {
+        repoPath: "/tmp/demo",
+        configDir: "/tmp/demo/.animus",
+        factory: {
+          version: 1,
+          name: "Demo",
+          default_branch: "main",
+          concurrency: 2,
+          orchestrator_agent: "orchestrator",
+          guardrails: {
+            max_delegations: 10,
+            max_fix_loops: 3,
+            max_budget_usd: 10,
+            require_human_merge: true,
+            completion_rules: [],
+          },
+          workspace: {
+            hooks: {},
+            retention: { worktree_grace_days: 7, binary_artifact_days: 7, max_binary_mb: 25 },
+          },
+          mcps: {},
+          triggers: [],
+          retrospective: {
+            agent: "orchestrator",
+            on_anomaly: {
+              min_fix_loops: 2,
+              on_failure: true,
+              on_escalation: true,
+              on_permission_denial: true,
+              on_pr_rejection: false,
+            },
+          },
+        },
+        agents: {},
+        workflows: {},
+        legacyPlaybooks: [],
+        warnings: [],
+      },
+      availableSkills: [],
+      contextDocsDetected: [],
+      gitRemoteSlug: "acme/demo",
+      githubAuthenticated: true,
+      activeLearnings: [],
+      kpis: {
+        totalRuns: 0,
+        activeRuns: 0,
+        firstPassRate: 1,
+        hotlMergedCount: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+        pendingInboxCount: 0,
+        pendingProposalsCount: 0,
+      },
+    };
+    const settingsView = await renderWithQuery(
+      <FactorySettingsForm factoryId="fac_1" payload={settingsPayload} />,
+    );
+    try {
+      expect(settingsView.host.textContent).not.toContain("Max Fix Loops / Run");
+    } finally {
+      await settingsView.cleanup();
+    }
+
+    // 5. RunWorkflowTab highlights concurrent activeStageIds and pendingStageIds cleanly
+    const baseRun = makeWorkflowInspection({ mode: "choice" });
+    const parInspection: AnimusRunInspection = {
+      ...baseRun,
+      workflow: {
+        ...baseRun.workflow,
+        definition: defV3,
+        activeStageIds: ["step_a"],
+        pendingStageIds: ["step_b"],
+        stageRuns: [],
+      },
+    };
+    const runTabView = await renderWithQuery(<RunWorkflowTab inspection={parInspection} />);
+    try {
+      expect(runTabView.host.querySelector('[data-stage-id="step_b"]')?.textContent).toContain(
+        "queued",
+      );
+    } finally {
+      await runTabView.cleanup();
+    }
+
+    // 6. Client TRIGGER_FIELD_CATALOG_CLIENT matches core trigger fields & types across all sources
+    const fieldsFor = (source: "manual" | "cron" | "webhook" | "github_poll") =>
+      TRIGGER_FIELD_CATALOG_CLIENT.filter((f) => f.triggerTypes.includes(source))
+        .map((f) => `${f.field}:${f.type}`)
+        .sort();
+    expect(fieldsFor("manual")).toEqual(["prompt:text", "trigger_id:text", "trigger_type:text"]);
+    expect(fieldsFor("cron")).toEqual([
+      "prompt:text",
+      "schedule:text",
+      "trigger_id:text",
+      "trigger_type:text",
+    ]);
+    expect(fieldsFor("webhook")).toEqual([
+      "event:text",
+      "external_ref:text",
+      "prompt:text",
+      "severity:text",
+      "source:text",
+      "title:text",
+      "trigger_id:text",
+      "trigger_type:text",
+      "url:text",
+    ]);
+    expect(fieldsFor("github_poll")).toEqual([
+      "external_ref:text",
+      "issue_body:text",
+      "issue_number:number",
+      "issue_title:text",
+      "issue_url:text",
+      "labels:text",
+      "prompt:text",
+      "repo:text",
+      "trigger_id:text",
+      "trigger_type:text",
+    ]);
   });
 });

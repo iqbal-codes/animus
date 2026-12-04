@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildWorkflowTemplates,
+  convertWorkflowToV3,
   deleteWorkflowConfig,
   FactoryConfigError,
   initFactoryScaffold,
@@ -113,14 +114,14 @@ stages:
     }
   });
 
-  test("simulates happy path, bounded fix loop, Escalation pause/resume, and Factory hard cap", () => {
+  test("simulates happy path, bounded fix loop, Escalation pause/resume, and Workflow-owned retry policy", () => {
     const dir = mkdtempSync(join(tmpdir(), "animus-wf-sim-"));
     try {
       initFactoryScaffold({ repoPath: dir, preset: "full-sdlc", name: "demo" });
       const cfg = loadFactoryConfig(dir);
       const bugfix = cfg.workflows["bugfix"]!;
 
-      // 1. Happy path
+      // 1. Happy path (parallel qa_verify + code_review)
       const happy = simulateWorkflow(
         bugfix,
         {
@@ -145,14 +146,19 @@ stages:
       expect(happy.escalations).toHaveLength(0);
       expect(happy.steps.map((s) => s.stageId)).toEqual([
         "implement",
+        "route_implement",
         "publish_pr",
         "wait_ci",
+        "check_ci",
         "qa_verify",
         "code_review",
+        "route_qa",
+        "route_code_review",
         "submit_review",
+        "route_review",
       ]);
 
-      // 2. Bounded fix loop hits Escalation after 3 failed CI attempts, then hits hard Factory cap (max_fix_loops: 3)
+      // 2. Bounded retry loop hits Escalation after 3 failed CI attempts
       const pausedAtLimit = simulateWorkflow(
         bugfix,
         {
@@ -172,35 +178,15 @@ stages:
       expect(pausedAtLimit.completed).toBe(false);
       expect(pausedAtLimit.escalations).toHaveLength(1);
       expect(pausedAtLimit.escalations[0]?.mode).toBe("choice");
-      expect(pausedAtLimit.fixLoopCount).toBe(3);
+      expect(pausedAtLimit.finalLoopCounts["ci_fix"]).toBe(3);
 
-      // Operator chooses to authorize an extra fix attempt, but Factory hard cap max_fix_loops=3 blocks 4th fix loop
-      const capped = simulateWorkflow(
-        bugfix,
-        {
-          agents: cfg.agents,
-          guardrails: { ...cfg.factory.guardrails, max_fix_loops: 3 },
-        },
-        {
-          stageOutcomes: {
-            implement: "ready",
-            publish_pr: "published",
-            wait_ci: ["failed", "failed", "failed", "failed"],
-            comment_ci_failure: "posted",
-          },
-          escalationChoices: {
-            comment_ci_failure: "authorize_extra_attempt",
-          },
-        },
-      );
-      expect(capped.blockedByGuardrail).toBe(true);
-
-      // When Factory hard cap allows 4 fix loops, operator choice authorizes 4th attempt and passes
+      // 3. Workflow owns retry policy (ADR 0015): even when guardrails.max_fix_loops=1,
+      // Workflow max_attempts=3 and Escalation extra_attempts=1 run cleanly without Factory cap override!
       const approvedAndPassed = simulateWorkflow(
         bugfix,
         {
           agents: cfg.agents,
-          guardrails: { ...cfg.factory.guardrails, max_fix_loops: 4 },
+          guardrails: { ...cfg.factory.guardrails, max_fix_loops: 1 },
         },
         {
           stageOutcomes: {
@@ -221,7 +207,27 @@ stages:
       expect(approvedAndPassed.completed).toBe(true);
       expect(approvedAndPassed.terminalStatus).toBe("completed");
       expect(approvedAndPassed.escalations).toHaveLength(1);
-      expect(approvedAndPassed.fixLoopCount).toBe(4);
+      expect(approvedAndPassed.finalLoopCounts["ci_fix"]).toBe(4);
+
+      // 4. Workflow limits.max_stage_executions bounds overall steps
+      const boundedByStageExecutions = simulateWorkflow(
+        { ...bugfix, limits: { max_stage_executions: 5 } },
+        {
+          agents: cfg.agents,
+          guardrails: cfg.factory.guardrails,
+        },
+        {
+          stageOutcomes: {
+            implement: "ready",
+            publish_pr: "published",
+            wait_ci: ["failed", "failed", "failed", "failed"],
+            comment_ci_failure: "posted",
+          },
+        },
+      );
+      expect(boundedByStageExecutions.completed).toBe(false);
+      expect(boundedByStageExecutions.terminalStatus).toBe("failed");
+      expect(boundedByStageExecutions.terminalSummary).toContain("max_stage_executions (5)");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -290,7 +296,7 @@ stages:
       // 2. Unsupported version errors cleanly
       expect(() =>
         parseWorkflowYaml(`
-version: 3
+version: 99
 id: future-wf
 name: Future Workflow
 start_stage: implement
@@ -661,9 +667,257 @@ stages:
 
       const reloaded = loadFactoryConfig(dir);
       expect(Object.keys(reloaded.workflows).sort()).toEqual(["bugfix", "feature", "release"]);
-      expect(reloaded.factory.triggers[0]?.workflow).toBe("bugfix");
-      expect(reloaded.factory.triggers[0]?.playbook).toBeUndefined();
+      const firstTrigger = reloaded.factory.triggers[0]!;
+      expect(firstTrigger.workflow).toBe("bugfix");
+      expect("playbook" in firstTrigger ? firstTrigger.playbook : undefined).toBeUndefined();
       expect(reloaded.legacyPlaybooks).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("converts v1/v2 Workflows to v3 Conditions, detects sibling reconvergence & unreachable bindings, and validates boundary inputs in simulation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "animus-wf-v3-"));
+    try {
+      initFactoryScaffold({ repoPath: dir, preset: "full-sdlc", name: "demo" });
+      const cfg = loadFactoryConfig(dir);
+
+      // 1. Legacy v1/v2 conversion preserves evidence, on_error, loop_key, max_attempts, on_limit, and Escalations
+      const legacyV2 = parseWorkflowYaml(`
+version: 2
+id: legacy-conv
+name: Legacy Convertible
+start_stage: check
+stages:
+  - id: check
+    name: Check Code
+    kind: agent
+    agent: qa
+    instructions: Check it
+    required_evidence:
+      - kind: qa_report
+        min_count: 1
+    outcomes:
+      passed:
+        required_evidence:
+          - kind: qa_report
+            metadata_equals: { passed: true }
+            min_count: 1
+        transition:
+          type: terminal
+          status: completed
+          summary: All good
+      failed:
+        transition:
+          type: stage
+          stage: check
+          max_attempts: 2
+          on_limit:
+            type: escalation
+            mode: choice
+            reason: Max retries reached
+            options:
+              - id: stop
+                label: Stop
+                transition:
+                  type: terminal
+                  status: failed
+    on_error:
+      transition:
+        type: terminal
+        status: failed
+        summary: Errored
+`);
+      const { definition: converted, converted: didConvert } = convertWorkflowToV3(legacyV2);
+      expect(didConvert).toBe(true);
+      expect(converted.version).toBe(3);
+      const checkStage = converted.stages.find((s) => s.id === "check")!;
+      expect(checkStage.kind).toBe("agent");
+      if (checkStage.kind === "agent") {
+        expect(checkStage.next).toEqual([{ type: "stage", stage: "check_route" }]);
+        expect(checkStage.outcomes["passed"]?.required_evidence).toHaveLength(1);
+        expect(checkStage.outcomes["passed"]?.transition).toBeUndefined();
+        expect(checkStage.on_error?.transition.type).toBe("terminal");
+      }
+      const routeStage = converted.stages.find((s) => s.id === "check_route")!;
+      expect(routeStage.kind).toBe("condition");
+      if (routeStage.kind === "condition") {
+        expect(routeStage.branches.find((b) => b.id === "failed")?.transition).toMatchObject({
+          type: "stage",
+          stage: "check",
+          loop_key: "check->check",
+          max_attempts: 2,
+        });
+      }
+      const convVal = validateWorkflow(converted, {
+        agents: cfg.agents,
+        artifactKinds: cfg.factory.artifacts,
+      });
+      expect(convVal.valid).toBe(true);
+
+      // 2. Rejects sibling-path reconvergence & unreachable sibling input bindings
+      const reconvergent = parseWorkflowYaml(`
+version: 3
+id: reconv
+name: Reconvergent Parallel
+start_stage: fork_agent
+stages:
+  - id: fork_agent
+    name: Fork Agent
+    kind: agent
+    agent: fullstack
+    instructions: Start
+    outputs:
+      - name: token
+        type: text
+        required: true
+    outcomes:
+      done: {}
+    next:
+      - type: stage
+        stage: branch_a
+      - type: stage
+        stage: branch_b
+  - id: branch_a
+    name: Branch A
+    kind: agent
+    agent: qa
+    instructions: A
+    outputs:
+      - name: a_val
+        type: text
+        required: true
+    outcomes:
+      done: {}
+    next:
+      - type: stage
+        stage: shared_end
+  - id: branch_b
+    name: Branch B
+    kind: agent
+    agent: reviewer
+    instructions: B
+    inputs:
+      - source: stage_output
+        stage: branch_a
+        field: a_val
+        type: text
+    outcomes:
+      done: {}
+    next:
+      - type: stage
+        stage: shared_end
+  - id: shared_end
+    name: Shared End
+    kind: action
+    action: publish_or_sync_pr
+    inputs:
+      mode: draft
+    next:
+      - type: terminal
+        status: completed
+`);
+      const reconvVal = validateWorkflow(reconvergent, { agents: cfg.agents });
+      expect(reconvVal.valid).toBe(false);
+      expect(reconvVal.errors.some((e) => e.code === "parallel_reconvergence")).toBe(true);
+      expect(reconvVal.errors.some((e) => e.code === "unreachable_binding_source")).toBe(true);
+
+      // 3. Rejects skippable Trigger field when bound to both Manual and GitHub triggers
+      const triggerSensitive = parseWorkflowYaml(`
+version: 3
+id: trig-bound
+name: Trigger Bound
+start_stage: step_one
+stages:
+  - id: step_one
+    name: Step One
+    kind: agent
+    agent: fullstack
+    instructions: Read issue number
+    inputs:
+      - source: trigger
+        field: issue_number
+        type: number
+    outcomes:
+      done: {}
+    next:
+      - type: terminal
+        status: completed
+`);
+      const trigVal = validateWorkflow(triggerSensitive, {
+        agents: cfg.agents,
+        triggers: [
+          {
+            id: "gh-1",
+            type: "github_poll",
+            enabled: true,
+            interval_seconds: 60,
+            repo: "acme/app",
+            query: "is:issue",
+            events: ["issue_opened"],
+            merge_comment_patterns: [],
+            workflow: "trig-bound",
+            comment_on_escalation: true,
+          },
+          {
+            id: "manual-1",
+            type: "manual",
+            enabled: true,
+            workflow: "trig-bound",
+          },
+        ],
+      });
+      expect(trigVal.valid).toBe(false);
+      expect(trigVal.errors.some((e) => e.code === "skippable_trigger_field")).toBe(true);
+
+      // 4. Simulation validates inputs at Stage boundaries before Stage executes
+      const runtimeCheckWf = parseWorkflowYaml(`
+version: 3
+id: runtime-check
+name: Runtime Check
+start_stage: producer
+stages:
+  - id: producer
+    name: Producer
+    kind: agent
+    agent: fullstack
+    instructions: Produce PR number
+    outputs:
+      - name: pr_ref
+        type: number
+        required: true
+    outcomes:
+      done: {}
+    next:
+      - type: stage
+        stage: comment
+  - id: comment
+    name: Comment
+    kind: action
+    action: post_pr_comment
+    inputs:
+      template: "Check"
+      pr_number:
+        kind: ref
+        source: stage_output
+        stage: producer
+        field: pr_ref
+    next:
+      - type: terminal
+        status: completed
+`);
+      const badSim = simulateWorkflow(
+        runtimeCheckWf,
+        { agents: cfg.agents },
+        {
+          stageOutputs: {
+            producer: { pr_ref: -5 },
+          },
+        },
+      );
+      expect(badSim.completed).toBe(true);
+      expect(badSim.terminalStatus).toBe("failed");
+      expect(badSim.steps.at(-1)?.fieldErrors?.[0]?.field).toBe("pr_number");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

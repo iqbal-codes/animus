@@ -26,6 +26,8 @@ export interface PendingWorkflowEscalation {
   stageId: string;
   stageName: string;
   attempt: number;
+  branchId?: string;
+  upstreamAttempts?: Record<string, string>;
   reason: string;
   mode: "choice" | "clarification";
   category?: EscalationCategory;
@@ -34,6 +36,14 @@ export interface PendingWorkflowEscalation {
   options?: EscalationOption[];
   artifactIds: string[];
   approvalId?: string | null;
+}
+
+export interface CompletedWorkflowPath {
+  stageRunId: string;
+  stageId: string;
+  branchId: string;
+  summary: string;
+  outputs?: Record<string, unknown>;
 }
 
 export interface WorkflowRuntimeState {
@@ -54,6 +64,8 @@ export interface WorkflowRuntimeState {
     approvalId: string;
   } | null;
   pendingEscalation?: PendingWorkflowEscalation | null;
+  queuedEscalations?: PendingWorkflowEscalation[];
+  completedPaths?: CompletedWorkflowPath[];
   triggerData?: Record<string, unknown>;
   terminalStatus?: "completed" | "failed" | null;
   terminalSummary?: string | null;
@@ -69,6 +81,8 @@ export function createInitialWorkflowState(
     stageOutputs: {},
     pendingClarification: null,
     pendingEscalation: null,
+    queuedEscalations: [],
+    completedPaths: [],
     ...(triggerData ? { triggerData } : {}),
     terminalStatus: null,
     terminalSummary: null,
@@ -87,6 +101,8 @@ export function parseWorkflowState(json: string | null | undefined): WorkflowRun
       stageOutputs: parsed.stageOutputs ?? {},
       pendingClarification: parsed.pendingClarification ?? null,
       pendingEscalation: parsed.pendingEscalation ?? null,
+      queuedEscalations: parsed.queuedEscalations ?? [],
+      completedPaths: parsed.completedPaths ?? [],
       ...(parsed.triggerData ? { triggerData: parsed.triggerData } : {}),
       terminalStatus: parsed.terminalStatus ?? null,
       terminalSummary: parsed.terminalSummary ?? null,
@@ -97,15 +113,44 @@ export function parseWorkflowState(json: string | null | undefined): WorkflowRun
   }
 }
 
+function safeParseRecordJson(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 export function buildWorkflowValueContext(
   run: RunRow,
   state: WorkflowRuntimeState,
   artifacts: ArtifactRow[],
   stageIdForClarification?: string,
+  upstreamAttempts?: Record<string, string>,
+  stageRunsById?: Map<string, WorkflowStageRunRow>,
 ): WorkflowValueContext {
   const stageOutputs: WorkflowValueContext["stageOutputs"] = {};
   for (const [id, entry] of Object.entries(state.stageOutputs)) {
-    stageOutputs[id] = { outcome: entry.outcome, output: entry.output };
+    stageOutputs[id] = {
+      outcome: entry.outcome,
+      output: { ...entry.output, outcome: entry.output["outcome"] ?? entry.outcome },
+    };
+  }
+  if (upstreamAttempts && stageRunsById) {
+    for (const [stageId, stageRunId] of Object.entries(upstreamAttempts)) {
+      const row = stageRunsById.get(stageRunId);
+      if (row && row.outcome) {
+        const parsedOutput = safeParseRecordJson(row.outputJson);
+        stageOutputs[stageId] = {
+          outcome: row.outcome,
+          output: { ...parsedOutput, outcome: parsedOutput["outcome"] ?? row.outcome },
+        };
+      }
+    }
   }
   const clarification =
     stageIdForClarification && state.pendingClarification?.stageId === stageIdForClarification
@@ -155,11 +200,26 @@ export function renderWorkflowTemplate(
     state: WorkflowRuntimeState;
     artifacts: ArtifactRow[];
     readArtifactText: (artifact: ArtifactRow) => string;
+    upstreamAttempts?: Record<string, string>;
+    stageRunsById?: Map<string, WorkflowStageRunRow>;
   },
 ): string {
   const stagesRecord: Record<string, unknown> = {};
   for (const [id, entry] of Object.entries(ctx.state.stageOutputs)) {
     stagesRecord[id] = entry;
+  }
+  if (ctx.upstreamAttempts && ctx.stageRunsById) {
+    for (const [stageId, stageRunId] of Object.entries(ctx.upstreamAttempts)) {
+      const row = ctx.stageRunsById.get(stageRunId);
+      if (row && row.outcome) {
+        stagesRecord[stageId] = {
+          outcome: row.outcome,
+          output: safeParseRecordJson(row.outputJson),
+          evidence: safeParseRecordJson(row.evidenceJson),
+          attempt: row.attempt,
+        };
+      }
+    }
   }
   const artifactsRecord: Record<string, unknown> = {};
   for (const artifact of ctx.artifacts) {
@@ -203,6 +263,8 @@ export function resolveAgentStagePrompt(
   state: WorkflowRuntimeState,
   artifacts: ArtifactRow[],
   readArtifactText: (artifact: ArtifactRow) => string,
+  upstreamAttempts?: Record<string, string>,
+  stageRunsById?: Map<string, WorkflowStageRunRow>,
 ): { prompt: string; artifactIds: string[]; resolvedInputs: Record<string, unknown> } {
   const sections: string[] = [
     `# Workflow Stage: ${stage.name} (${stage.id})`,
@@ -213,7 +275,14 @@ export function resolveAgentStagePrompt(
   ];
   const artifactIds: string[] = [];
   const resolvedInputs: Record<string, unknown> = {};
-  const valueCtx = buildWorkflowValueContext(run, state, artifacts, stage.id);
+  const valueCtx = buildWorkflowValueContext(
+    run,
+    state,
+    artifacts,
+    stage.id,
+    upstreamAttempts,
+    stageRunsById,
+  );
 
   for (const binding of stage.inputs) {
     if (binding.source === "run_input") {
@@ -259,8 +328,14 @@ export function resolveAgentStagePrompt(
       resolvedInputs[label] = binding.value;
       sections.push(`## Input: ${label}\n${String(binding.value)}`);
     } else if (binding.source === "stage_output") {
-      const prior = state.stageOutputs[binding.stage];
-      let value = prior ? (binding.field ? prior.output[binding.field] : prior) : undefined;
+      const prior = valueCtx.stageOutputs[binding.stage];
+      let value = prior
+        ? binding.field
+          ? binding.field === "outcome"
+            ? prior.outcome
+            : prior.output[binding.field]
+          : prior
+        : undefined;
       if (value === undefined && binding.fallback !== undefined) {
         value = binding.fallback;
       }
@@ -361,8 +436,17 @@ export function resolveActionStageInputs(
   state: WorkflowRuntimeState,
   artifacts: ArtifactStore,
   runArtifacts: ArtifactRow[],
+  upstreamAttempts?: Record<string, string>,
+  stageRunsById?: Map<string, WorkflowStageRunRow>,
 ): Record<string, unknown> {
-  const valueCtx = buildWorkflowValueContext(run, state, runArtifacts);
+  const valueCtx = buildWorkflowValueContext(
+    run,
+    state,
+    runArtifacts,
+    undefined,
+    upstreamAttempts,
+    stageRunsById,
+  );
   const resolved: Record<string, unknown> = {};
   for (const [key, rawVal] of Object.entries(stage.inputs)) {
     if (isWorkflowValueRef(rawVal)) {
@@ -376,6 +460,8 @@ export function resolveActionStageInputs(
         state,
         artifacts: runArtifacts,
         readArtifactText: (a) => artifacts.readTextContent(a),
+        upstreamAttempts,
+        stageRunsById,
       });
     } else {
       resolved[key] = rawVal;
@@ -437,6 +523,8 @@ export async function executeBuiltinAction(params: {
   artifacts: ArtifactStore;
   delivery: GitHubDeliveryService;
   resolvedInputs?: Record<string, unknown>;
+  upstreamAttempts?: Record<string, string>;
+  stageRunsById?: Map<string, WorkflowStageRunRow>;
   ciPollIntervalMs?: number;
   abortSignal?: AbortSignal;
 }): Promise<ActionExecutionResult> {
@@ -448,13 +536,24 @@ export async function executeBuiltinAction(params: {
     state,
     artifacts,
     delivery,
+    upstreamAttempts,
+    stageRunsById,
     ciPollIntervalMs,
     abortSignal,
   } = params;
   const run = context.run;
   const runArtifacts = artifacts.listForRun(run.id);
   const resolvedInputs =
-    params.resolvedInputs ?? resolveActionStageInputs(stage, run, state, artifacts, runArtifacts);
+    params.resolvedInputs ??
+    resolveActionStageInputs(
+      stage,
+      run,
+      state,
+      artifacts,
+      runArtifacts,
+      upstreamAttempts,
+      stageRunsById,
+    );
   const renderStr = (val: unknown): string | undefined =>
     typeof val === "string"
       ? renderWorkflowTemplate(val, {
@@ -462,6 +561,8 @@ export async function executeBuiltinAction(params: {
           state,
           artifacts: runArtifacts,
           readArtifactText: (a) => artifacts.readTextContent(a),
+          upstreamAttempts,
+          stageRunsById,
         })
       : val !== undefined && val !== null
         ? String(val)
@@ -820,13 +921,27 @@ export function evaluateWorkflowTransition(params: {
   guardrails: GuardrailsConfig;
   artifactIds: string[];
   artifacts?: ArtifactRow[];
+  upstreamAttempts?: Record<string, string>;
+  stageRunsById?: Map<string, WorkflowStageRunRow>;
 }): TransitionEvaluation {
-  const { stage, stageRun, transition, run, guardrails, artifactIds, artifacts = [] } = params;
+  const {
+    stage,
+    stageRun,
+    transition,
+    run,
+    guardrails,
+    artifactIds,
+    artifacts = [],
+    upstreamAttempts,
+    stageRunsById,
+  } = params;
   const nextState: WorkflowRuntimeState = {
     ...params.state,
     loopCounts: { ...params.state.loopCounts },
     authorizedExtraAttempts: { ...params.state.authorizedExtraAttempts },
     stageOutputs: { ...params.state.stageOutputs },
+    completedPaths: [...(params.state.completedPaths ?? [])],
+    queuedEscalations: [...(params.state.queuedEscalations ?? [])],
   };
 
   if (transition.type === "terminal") {
@@ -835,7 +950,14 @@ export function evaluateWorkflowTransition(params: {
       `Workflow ${transition.status === "completed" ? "completed" : "failed"} at Stage "${stage.name}".`;
     const terminalOutputs = resolveTerminalOutputs(
       transition.outputs,
-      buildWorkflowValueContext(run, nextState, artifacts),
+      buildWorkflowValueContext(
+        run,
+        nextState,
+        artifacts,
+        undefined,
+        upstreamAttempts,
+        stageRunsById,
+      ),
     );
     nextState.terminalStatus = transition.status;
     nextState.terminalSummary = summary;
@@ -860,6 +982,8 @@ export function evaluateWorkflowTransition(params: {
       stageId: stage.id,
       stageName: stage.name,
       attempt: stageRun.attempt,
+      branchId: stageRun.branchId,
+      upstreamAttempts,
       reason: transition.reason,
       mode: transition.mode,
       category: transition.category,
@@ -881,7 +1005,7 @@ export function evaluateWorkflowTransition(params: {
     };
   }
 
-  // Stage transition (with optional bounded loop + hard fix cap)
+  // Stage transition (Workflow-owned retry policy per ADR 0015)
   const edge: StageTransition = transition;
   const loopKey = edge.loop_key ?? `${stage.id}->${edge.stage}`;
   if (typeof edge.max_attempts === "number") {
@@ -902,45 +1026,11 @@ export function evaluateWorkflowTransition(params: {
         guardrails,
         artifactIds,
         artifacts,
+        upstreamAttempts,
+        stageRunsById,
       });
     }
     nextState.loopCounts[loopKey] = used + 1;
-  }
-
-  if (edge.count_as_fix_attempt && run.fixLoopCount >= guardrails.max_fix_loops) {
-    const escalation: PendingWorkflowEscalation = {
-      stageRunId: stageRun.id,
-      stageId: stage.id,
-      stageName: stage.name,
-      attempt: stageRun.attempt,
-      reason: `Factory hard fix-loop limit (${guardrails.max_fix_loops}) reached.`,
-      mode: "choice",
-      category: "guardrail_cap",
-      recommended: "fail_run",
-      options: [
-        {
-          id: "fail_run",
-          label: "Stop Run at Guardrail limit",
-          transition: {
-            type: "terminal",
-            status: "failed",
-            summary: `Stopped at guardrails.max_fix_loops (${guardrails.max_fix_loops}).`,
-          },
-        },
-      ],
-      artifactIds,
-    };
-    nextState.pendingEscalation = escalation;
-    return {
-      kind: "escalate",
-      escalation,
-      state: nextState,
-      selectedTransition: {
-        type: "escalation",
-        reason: escalation.reason,
-        guardrailCap: guardrails.max_fix_loops,
-      },
-    };
   }
 
   return {
@@ -954,6 +1044,32 @@ export function evaluateWorkflowTransition(params: {
       loopKey,
     },
   };
+}
+
+export function evaluateWorkflowTransitions(params: {
+  stage: WorkflowStage;
+  stageRun: WorkflowStageRunRow;
+  transitions: WorkflowTransitionTarget[];
+  state: WorkflowRuntimeState;
+  run: RunRow;
+  guardrails: GuardrailsConfig;
+  artifactIds: string[];
+  artifacts?: ArtifactRow[];
+  upstreamAttempts?: Record<string, string>;
+  stageRunsById?: Map<string, WorkflowStageRunRow>;
+}): { directives: TransitionEvaluation[]; state: WorkflowRuntimeState } {
+  let cursorState = params.state;
+  const directives: TransitionEvaluation[] = [];
+  for (const transition of params.transitions) {
+    const res = evaluateWorkflowTransition({
+      ...params,
+      transition,
+      state: cursorState,
+    });
+    directives.push(res);
+    cursorState = res.state;
+  }
+  return { directives, state: cursorState };
 }
 
 export interface WorkspaceSnapshot {
@@ -1029,7 +1145,11 @@ export async function reconcileInterruptedStage(params: {
   }
 
   if (stage.kind === "action") {
-    const actionContext = withOptionalPrNumber(context, stage.inputs, (v) =>
+    const resolvedInputs = {
+      ...stage.inputs,
+      ...safeParseRecordJson(stageRun.inputsJson),
+    };
+    const actionContext = withOptionalPrNumber(context, resolvedInputs, (v) =>
       typeof v === "string" ? v : undefined,
     );
     if (stage.action === "wait_for_ci") {
@@ -1062,7 +1182,7 @@ export async function reconcileInterruptedStage(params: {
       }
     }
     if (stage.action === "submit_pr_review") {
-      const { artifact: reviewArtifact } = resolveReviewArtifact(artifacts, stage.inputs, (id) =>
+      const { artifact: reviewArtifact } = resolveReviewArtifact(artifacts, resolvedInputs, (id) =>
         artifacts.find((a) => a.id === id),
       );
       if (reviewArtifact && reviewArtifact.runId === context.run.id) {
@@ -1133,7 +1253,9 @@ export async function reconcileInterruptedStage(params: {
 
   // Interrupted Agent Stage
   const agent: LoadedAgentConfig | undefined = config.agents[(stage as AgentStage).agent];
-  const createdSinceStart = artifacts.filter((a) => a.createdAt >= stageRun.startedAt);
+  const createdSinceStart = artifacts.filter((a) =>
+    stageRun.sessionId ? a.sessionId === stageRun.sessionId : a.createdAt >= stageRun.startedAt,
+  );
   const headChanged = Boolean(
     preSnapshot && preSnapshot.headCommit && currentSnapshot.headCommit !== preSnapshot.headCommit,
   );

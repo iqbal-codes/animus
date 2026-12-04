@@ -44,7 +44,7 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 
   return (
     target.closest(
-      "input, textarea, select, [contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only'], [role='textbox']",
+      "input, textarea, select, [contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only'], [role='textbox'], [role='combobox'], [role='listbox'], [role='option'], [data-slot='select-content']",
     ) !== null
   );
 }

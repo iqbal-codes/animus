@@ -319,8 +319,11 @@ export const workflowStageRunsTable = sqliteTable(
     kind: text("kind", { enum: ["agent", "action", "condition"] }).notNull(),
     executorRef: text("executor_ref").notNull(),
     attempt: integer("attempt").notNull().default(1),
+    parentStageRunId: text("parent_stage_run_id"),
+    branchId: text("branch_id").notNull().default("root"),
+    upstreamAttemptsJson: text("upstream_attempts_json").notNull().default("{}"),
     status: text("status", {
-      enum: ["running", "completed", "failed", "interrupted"],
+      enum: ["pending", "running", "completed", "failed", "interrupted", "cancelled"],
     }).notNull(),
     inputsJson: text("inputs_json").notNull().default("{}"),
     outcome: text("outcome"),

@@ -30,7 +30,7 @@ interface PositionedNode {
   title: string;
   subtitle?: string;
   stage?: AnimusWorkflowStage;
-  status?: "completed" | "failed" | "running" | "interrupted";
+  status?: "pending" | "completed" | "failed" | "running" | "interrupted" | "cancelled";
   attempts?: number;
   hasError?: boolean;
   hasWarning?: boolean;

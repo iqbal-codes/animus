@@ -265,6 +265,9 @@ function FactoryWorkflowsPage() {
           }}
           renderToolbar={(toolbar) => <FactoryTopbarActions>{toolbar}</FactoryTopbarActions>}
           onLaunchManualRun={() => setLaunchOpen(true)}
+          onBoundRunStarted={(runId) => {
+            void navigate({ to: "/runs/$runId", params: { runId } });
+          }}
           onSaved={(savedId, workflow) => {
             setSavedEditor({ factoryId, key: editorKey, workflow });
             void setParams({ workflow: savedId, draft: null }).then(() => setNewUnsaved(null));

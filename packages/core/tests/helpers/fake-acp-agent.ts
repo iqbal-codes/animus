@@ -388,6 +388,25 @@ stages:
       }
 
       if (agentId !== "orchestrator" && promptText.includes("# Workflow Stage:")) {
+        const stageIdMatch = /# Workflow Stage: [^\n]*\(([^)]+)\)/.exec(promptText);
+        const stageId = stageIdMatch?.[1] ?? "";
+        const startedAtMs = Date.now();
+        const stageDelayMatch = stageId
+          ? new RegExp(
+              `SCENARIO:WF_STAGE_DELAY:${stageId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:(\\d+)`,
+            ).exec(promptText)
+          : null;
+        const genericDelayMatch = /SCENARIO:WF_DELAY:(\d+)/.exec(promptText);
+        const delayMs = Number(stageDelayMatch?.[1] ?? genericDelayMatch?.[1] ?? 0);
+        if (delayMs > 0) {
+          await Bun.sleep(delayMs);
+        }
+
+        if (stageId && promptText.includes(`SCENARIO:WF_FAIL_STAGE:${stageId}`)) {
+          await emitText(`Simulated unhandled failure on stage ${stageId}.`);
+          return { stopReason: "end_turn" };
+        }
+
         if (promptText.includes("SCENARIO:WF_NO_OUTCOME")) {
           await emitText("Ending turn without calling report_stage_outcome.");
           return { stopReason: "end_turn" };
@@ -447,10 +466,17 @@ stages:
             title: "Refined Ticket",
             content: "Acceptance criteria: add workflow support.",
           });
+          const outcome = promptText.includes("- `done`") ? "done" : "ready";
           await callMcpTool(mcp, "report_stage_outcome", {
-            outcome: "ready",
+            outcome,
             summary: "Published ticket artifact.",
             artifact_ids: [String(art["id"])],
+            data: {
+              startedAtMs,
+              finishedAtMs: Date.now(),
+              unique_token: `pm-${startedAtMs}-${Math.random().toString(36).slice(2, 7)}`,
+              ...extraData,
+            },
           });
           return { stopReason: "end_turn" };
         }
@@ -481,7 +507,13 @@ stages:
           await callMcpTool(mcp, "report_stage_outcome", {
             outcome: readyOutcome,
             summary: clarMatch ? `Applied clarification: ${clarMatch[1]}` : "Implemented changes.",
-            data: { clarificationReceived: clarMatch?.[1] ?? null, ...extraData },
+            data: {
+              clarificationReceived: clarMatch?.[1] ?? null,
+              startedAtMs,
+              finishedAtMs: Date.now(),
+              unique_token: `dev-${startedAtMs}-${Math.random().toString(36).slice(2, 7)}`,
+              ...extraData,
+            },
           });
           return { stopReason: "end_turn" };
         }
@@ -497,6 +529,7 @@ stages:
               outcome: "planned",
               summary: "Published test plan.",
               artifact_ids: [String(tp["id"])],
+              data: { startedAtMs, finishedAtMs: Date.now(), ...extraData },
             });
             return { stopReason: "end_turn" };
           }
@@ -506,10 +539,17 @@ stages:
             content: "All checks passed.",
             metadata: { passed: true, confidence: 0.96 },
           });
+          const outcome = promptText.includes("- `done`") ? "done" : "passed";
           await callMcpTool(mcp, "report_stage_outcome", {
-            outcome: "passed",
+            outcome,
             summary: "QA verification passed.",
             artifact_ids: [String(qaArt["id"])],
+            data: {
+              startedAtMs,
+              finishedAtMs: Date.now(),
+              unique_token: `qa-${startedAtMs}-${Math.random().toString(36).slice(2, 7)}`,
+              ...extraData,
+            },
           });
           return { stopReason: "end_turn" };
         }
@@ -527,10 +567,17 @@ stages:
               reviewed_commit: headSha,
             },
           });
+          const outcome = promptText.includes("- `done`") ? "done" : "approved";
           await callMcpTool(mcp, "report_stage_outcome", {
-            outcome: "approved",
+            outcome,
             summary: "Code review approved.",
             artifact_ids: [String(revArt["id"])],
+            data: {
+              startedAtMs,
+              finishedAtMs: Date.now(),
+              unique_token: `rev-${startedAtMs}-${Math.random().toString(36).slice(2, 7)}`,
+              ...extraData,
+            },
           });
           return { stopReason: "end_turn" };
         }

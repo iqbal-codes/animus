@@ -56,7 +56,6 @@ const factorySettingsSchema = z.object({
   defaultBranch: z.string().trim().min(1, "Default branch is required."),
   concurrency: z.union([z.number().min(1).max(16), z.undefined()]),
   maxDelegations: z.union([z.number().min(1), z.undefined()]),
-  maxFixLoops: z.union([z.number().min(0), z.undefined()]),
   maxTokens: z.union([z.number().min(1000), z.undefined()]),
   maxBudgetUsd: z.union([z.number().min(0.1), z.undefined()]),
   mergeMode: z.enum(["human_only", "auto_when_verified", "always_auto"]),
@@ -75,7 +74,7 @@ const factorySettingsSchema = z.object({
   binaryDays: z.union([z.number().min(0), z.undefined()]),
 });
 
-function FactorySettingsForm({
+export function FactorySettingsForm({
   factoryId,
   payload,
 }: {
@@ -97,7 +96,6 @@ function FactorySettingsForm({
       defaultBranch: f.default_branch,
       concurrency: f.concurrency as number | undefined,
       maxDelegations: f.guardrails.max_delegations as number | undefined,
-      maxFixLoops: f.guardrails.max_fix_loops as number | undefined,
       maxTokens: f.guardrails.max_tokens as number | undefined,
       maxBudgetUsd: f.guardrails.max_budget_usd as number | undefined,
       mergeMode: (mp?.mode ??
@@ -127,7 +125,6 @@ function FactorySettingsForm({
           guardrails: {
             ...f.guardrails,
             max_delegations: Math.max(1, Math.round(value.maxDelegations ?? 16)),
-            max_fix_loops: Math.max(0, Math.round(value.maxFixLoops ?? 3)),
             max_tokens: value.maxTokens ? Math.max(1000, Math.round(value.maxTokens)) : undefined,
             max_budget_usd: Math.max(0.1, value.maxBudgetUsd ?? 15),
             require_human_merge: value.mergeMode === "human_only",
@@ -248,9 +245,6 @@ function FactorySettingsForm({
           </form.AppField>
           <form.AppField name="maxDelegations">
             {(field) => <field.NumberField label="Max Delegations / Run" min={1} />}
-          </form.AppField>
-          <form.AppField name="maxFixLoops">
-            {(field) => <field.NumberField label="Max Fix Loops / Run" min={0} />}
           </form.AppField>
           <form.AppField name="maxTokens">
             {(field) => (

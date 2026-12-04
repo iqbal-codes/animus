@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
@@ -37,27 +37,24 @@ import {
 } from "@animus/ui/components/dropdown-menu";
 import { Label } from "@animus/ui/components/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@animus/ui/components/popover";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@animus/ui/components/sheet";
 import { Textarea } from "@animus/ui/components/textarea";
 import {
   animusClient,
   type AnimusAgentConfig,
   type AnimusBuiltinActionDescriptor,
+  type AnimusEscalationTransition,
   type AnimusLoadedWorkflow,
+  type AnimusTerminalTransition,
   type AnimusTriggerConfig,
   type AnimusWorkflowDefinition,
   type AnimusWorkflowDraft,
   type AnimusWorkflowStage,
   type AnimusWorkflowTemplateEntry,
+  type AnimusWorkflowTransitionTarget,
   type AnimusWorkflowValidationResult,
 } from "@/lib/animus-client";
 import { buildWorkflowCanvasPrefsKey, useWorkflowCanvasStore } from "@/lib/workflow-canvas-store";
+import { WorkflowSettingsDialog } from "./cards/workflow-settings-dialog";
 import {
   WorkflowCanvas,
   type CanvasFocusRequest,
@@ -73,6 +70,8 @@ import {
 } from "./workflow-canvas-edits";
 import {
   applyCanvasConnect,
+  buildTriggerForType,
+  convertWorkflowToV3Client,
   createDefaultStage,
   EMPTY_CANVAS_DRAFT_STATE,
   parseWorkflowYamlClient,
@@ -81,10 +80,9 @@ import {
   stringifyWorkflowYamlClient,
   type CanvasDraftState,
   type CanvasPoint,
-  type ProjectedCanvasEdge,
+  type ProjectedCanvasNode,
   type UnattachedCanvasNode,
 } from "./workflow-model";
-import { WorkflowSelectionInspector } from "./workflow-selection-inspector";
 import { WorkflowSimulatorPanel } from "./workflow-simulator-panel";
 
 export interface WorkflowSwitcherProps {
@@ -120,12 +118,14 @@ export interface WorkflowEditorProps {
   onDuplicate: (definition: AnimusWorkflowDefinition, yamlText: string) => void;
   onDeleted?: (workflowId: string) => void;
   onLaunchManualRun?: () => void;
+  onBoundRunStarted?: (runId: string) => void;
 }
 
 interface WorkflowEdit {
   definition: AnimusWorkflowDefinition;
   draftState: CanvasDraftState;
   positions: Record<string, CanvasPoint>;
+  triggerDrafts: AnimusTriggerConfig[];
   yamlText: string;
 }
 
@@ -139,7 +139,6 @@ const HISTORY_LIMIT = 100;
 
 export function WorkflowEditor({
   factoryId,
-  factoryName,
   userKey,
   initialDefinition,
   initialYaml,
@@ -149,7 +148,6 @@ export function WorkflowEditor({
   actions,
   triggers = [],
   gitRemoteSlug,
-  githubAuthenticated,
   draftBanner,
   legacyBanner,
   switcher,
@@ -158,6 +156,7 @@ export function WorkflowEditor({
   onDuplicate,
   onDeleted,
   onLaunchManualRun,
+  onBoundRunStarted,
 }: WorkflowEditorProps) {
   const prefsKey = buildWorkflowCanvasPrefsKey({
     userKey,
@@ -166,18 +165,39 @@ export function WorkflowEditor({
       ? `draft:${draftBanner.draftId}`
       : initialDefinition.id || "new",
   });
-  const [history, setHistory] = useState<WorkflowHistory>(() => ({
-    past: [],
-    future: [],
-    current: {
-      definition: initialDefinition,
-      yamlText: initialYaml ?? stringifyWorkflowYamlClient(initialDefinition),
-      draftState: EMPTY_CANVAS_DRAFT_STATE,
-      positions: useWorkflowCanvasStore.getState().entries[prefsKey]?.positions ?? {},
-    },
-  }));
+  const [initialConversion] = useState(() => convertWorkflowToV3Client(initialDefinition));
+  const initialTriggersForWorkflow = useMemo(
+    () =>
+      triggers.filter(
+        (t) => t.workflow === initialDefinition.id || t.workflow === initialConversion.workflow.id,
+      ),
+    [triggers, initialDefinition.id, initialConversion.workflow.id],
+  );
+  const [history, setHistory] = useState<WorkflowHistory>(() => {
+    const startDef = initialConversion.workflow;
+    const startYaml = initialConversion.converted
+      ? stringifyWorkflowYamlClient(startDef)
+      : (initialYaml ?? stringifyWorkflowYamlClient(startDef));
+    return {
+      past: [],
+      future: [],
+      current: {
+        definition: startDef,
+        yamlText: startYaml,
+        draftState: EMPTY_CANVAS_DRAFT_STATE,
+        positions: useWorkflowCanvasStore.getState().entries[prefsKey]?.positions ?? {},
+        triggerDrafts: initialTriggersForWorkflow,
+      },
+    };
+  });
   const { current } = history;
-  const [savedYaml, setSavedYaml] = useState<string | null>(draftBanner ? null : current.yamlText);
+  const [savedYaml, setSavedYaml] = useState<string | null>(
+    draftBanner ? null : (initialYaml ?? stringifyWorkflowYamlClient(initialDefinition)),
+  );
+  const [savedTriggersJson, setSavedTriggersJson] = useState<string>(() =>
+    JSON.stringify(initialTriggersForWorkflow),
+  );
+  const [convertedBannerDismissed, setConvertedBannerDismissed] = useState(false);
   const [yamlDraft, setYamlDraft] = useState<string | null>(null);
   const parsedYaml = useMemo(
     () => (yamlDraft === null ? null : parseWorkflowYamlClient(yamlDraft)),
@@ -186,17 +206,9 @@ export function WorkflowEditor({
   const yamlText = yamlDraft ?? current.yamlText;
   const yamlError = parsedYaml?.error ?? null;
   const definition = parsedYaml?.definition ?? current.definition;
-  const { draftState, positions } = current;
+  const { draftState, positions, triggerDrafts } = current;
   const [selection, setSelection] = useState<CanvasSelection>(EMPTY_CANVAS_SELECTION);
-  const selectedNodeId =
-    selection.nodeIds.length + selection.edgeIds.length === 1
-      ? (selection.nodeIds[0] ?? null)
-      : null;
-  const selectedEdgeId =
-    selection.nodeIds.length + selection.edgeIds.length === 1
-      ? (selection.edgeIds[0] ?? null)
-      : null;
-  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [yamlModalOpen, setYamlModalOpen] = useState(false);
   const [simulateModalOpen, setSimulateModalOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -207,14 +219,15 @@ export function WorkflowEditor({
   const [validating, setValidating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const triggersDirty = JSON.stringify(triggerDrafts) !== savedTriggersJson;
   const dirty =
     yamlText !== savedYaml ||
+    triggersDirty ||
     draftState.disconnectedHandles.length > 0 ||
     draftState.unattachedNodes.length > 0;
   const [simHighlightedIds, setSimHighlightedIds] = useState<string[]>([]);
   const [simActiveId, setSimActiveId] = useState<string | null>(null);
 
-  const sheetScrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const store = useWorkflowCanvasStore.getState();
     if (store.entries[prefsKey]?.positions !== positions) {
@@ -226,8 +239,8 @@ export function WorkflowEditor({
   const defaultAgentId = workerAgents[0]?.id ?? agents[0]?.id ?? "developer";
 
   const projected = useMemo(
-    () => projectWorkflowToCanvas(definition, draftState),
-    [definition, draftState],
+    () => projectWorkflowToCanvas(definition, draftState, triggerDrafts),
+    [definition, draftState, triggerDrafts],
   );
   const hasIncompleteConnections = projected.incompleteConnections.length > 0;
   const incompleteReason = projected.incompleteConnections[0]?.message ?? null;
@@ -244,8 +257,14 @@ export function WorkflowEditor({
     let cancelled = false;
     const timer = setTimeout(() => {
       setValidating(true);
+      const mergedTriggers = [
+        ...triggers.filter(
+          (t) => t.workflow !== initialDefinition.id && t.workflow !== definition.id,
+        ),
+        ...triggerDrafts,
+      ];
       void animusClient
-        .validateWorkflow(factoryId, { yaml: yamlText })
+        .validateWorkflow(factoryId, { yaml: yamlText, triggers: mergedTriggers })
         .then((res) => {
           if (!cancelled) setValidation(res);
         })
@@ -273,7 +292,15 @@ export function WorkflowEditor({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [factoryId, yamlText, yamlError]);
+  }, [
+    factoryId,
+    yamlText,
+    yamlError,
+    triggerDrafts,
+    triggers,
+    initialDefinition.id,
+    definition.id,
+  ]);
 
   function commitEdit(changes: Partial<WorkflowEdit>) {
     setHistory((history) => {
@@ -284,7 +311,8 @@ export function WorkflowEditor({
       if (
         next.yamlText === history.current.yamlText &&
         next.draftState === history.current.draftState &&
-        next.positions === history.current.positions
+        next.positions === history.current.positions &&
+        next.triggerDrafts === history.current.triggerDrafts
       )
         return history;
       return {
@@ -314,7 +342,6 @@ export function WorkflowEditor({
         : { current, past, future };
     });
     setSelection(EMPTY_CANVAS_SELECTION);
-    setInspectorOpen(false);
   }
 
   function handleYamlOpenChange(open: boolean) {
@@ -336,9 +363,6 @@ export function WorkflowEditor({
     nextStages[idx] = nextStage;
     const nextStart =
       oldId && definition.start_stage === oldId ? nextStage.id : definition.start_stage;
-    if (oldId && selectedNodeId === `stage:${oldId}`) {
-      selectNode(`stage:${nextStage.id}`);
-    }
     commitDefinition({
       ...definition,
       start_stage: nextStart,
@@ -355,16 +379,6 @@ export function WorkflowEditor({
     setSelection({ nodeIds: [id], edgeIds: [] });
   }
 
-  function inspectNode(id: string) {
-    selectNode(id);
-    setInspectorOpen(true);
-  }
-
-  function inspectEdge(id: string) {
-    setSelection({ nodeIds: [], edgeIds: [id] });
-    setInspectorOpen(true);
-  }
-
   function deleteSelection(target: CanvasSelection = selection) {
     if (yamlError) return;
     const result = deleteCanvasSelection(current, projected, target);
@@ -375,7 +389,6 @@ export function WorkflowEditor({
     if (result === current) return;
     commitEdit(result);
     setSelection(EMPTY_CANVAS_SELECTION);
-    setInspectorOpen(false);
   }
 
   function movePositions(next: Record<string, CanvasPoint>) {
@@ -392,13 +405,42 @@ export function WorkflowEditor({
     const { nodeIds, ...edit } = pasteCanvasSelection(current, clipboard, offset);
     commitEdit(edit);
     setSelection({ nodeIds, edgeIds: [] });
-    setInspectorOpen(false);
   }
 
   function handleCanvasAddNode(req: CanvasPaletteAddRequest) {
     if (yamlError) return;
     if (req.kind === "trigger") {
-      inspectNode("trigger");
+      const tType = req.triggerType ?? "manual";
+      const usedIds = new Set([...triggers.map((t) => t.id), ...triggerDrafts.map((t) => t.id)]);
+      const basePrefix =
+        tType === "cron"
+          ? "schedule"
+          : tType === "webhook"
+            ? "webhook"
+            : tType === "github_poll"
+              ? "github"
+              : "manual";
+      let n = triggerDrafts.length + 1;
+      let id = `${basePrefix}_${n}`;
+      while (usedIds.has(id)) {
+        n += 1;
+        id = `${basePrefix}_${n}`;
+      }
+      const nextTrig = buildTriggerForType(tType, {
+        id,
+        workflow: definition.id,
+        enabled: true,
+        defaultRepo: gitRemoteSlug ?? undefined,
+      });
+      const nodeId = `trigger:${id}`;
+      commitEdit({
+        triggerDrafts: [...triggerDrafts, nextTrig],
+        positions: {
+          ...positions,
+          [nodeId]: { x: 48, y: 84 + triggerDrafts.length * 240 },
+        },
+      });
+      selectNode(nodeId);
       return;
     }
     if (req.kind === "agent" || req.kind === "action" || req.kind === "condition") {
@@ -411,7 +453,7 @@ export function WorkflowEditor({
         definition: { ...definition, stages: [...definition.stages, stage] },
         positions: req.position ? { ...positions, [id]: req.position } : positions,
       });
-      inspectNode(id);
+      selectNode(id);
       return;
     }
     const id = `draft:${req.kind === "approval" ? "esc" : "out"}_${crypto.getRandomValues(new Uint32Array(1))[0]!.toString(36)}`;
@@ -451,7 +493,169 @@ export function WorkflowEditor({
       draftState: { ...draftState, unattachedNodes: [...draftState.unattachedNodes, node] },
       positions: req.position ? { ...positions, [id]: req.position } : positions,
     });
-    inspectNode(id);
+    selectNode(id);
+  }
+
+  function updateTriggerDraft(nodeId: string, nextTrigger: AnimusTriggerConfig) {
+    if (nodeId === "trigger") {
+      // Promote virtual Manual card into a concrete Trigger draft linked to this Workflow
+      const id = nextTrigger.id || "manual";
+      commitEdit({
+        triggerDrafts: [{ ...nextTrigger, id, workflow: definition.id }],
+        positions: positions.trigger
+          ? { ...positions, [`trigger:${id}`]: positions.trigger }
+          : positions,
+      });
+      return;
+    }
+    const trigId = nodeId.startsWith("trigger:") ? nodeId.slice("trigger:".length) : nodeId;
+    commitEdit({
+      triggerDrafts: triggerDrafts.map((t) =>
+        t.id === trigId ? { ...nextTrigger, workflow: definition.id } : t,
+      ),
+    });
+  }
+
+  function removeTriggerDraft(nodeId: string) {
+    const trigId = nodeId.startsWith("trigger:") ? nodeId.slice("trigger:".length) : nodeId;
+    const next = triggerDrafts.filter((t) => t.id !== trigId);
+    const { [nodeId]: _removedPos, ...restPositions } = positions;
+    commitEdit({
+      triggerDrafts: next,
+      positions: restPositions,
+    });
+  }
+
+  async function handleLaunchManualTrigger(trig: AnimusTriggerConfig) {
+    if (isNew || dirty) {
+      toast.error("Save this Workflow before running from a Manual Trigger.");
+      return;
+    }
+    if (!trig.enabled) {
+      toast.error("Enable this Manual Trigger and Save before running.");
+      return;
+    }
+    const prompt =
+      trig.default_prompt?.trim() ||
+      `Run workflow ${definition.name || definition.id} (${definition.id})`;
+    try {
+      const run = await animusClient.startRun({
+        factory: factoryId,
+        prompt,
+        workflow: definition.id,
+        bindWorkflow: true,
+        triggerType: "manual",
+        triggerId: trig.id,
+      });
+      toast.success(`Started bound Run for "${definition.name || definition.id}".`);
+      onBoundRunStarted?.(run.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to start Workflow Run.");
+    }
+  }
+
+  function toggleStageOnError(stageId: string, enabled: boolean) {
+    const stage = definition.stages.find((s) => s.id === stageId);
+    if (!stage) return;
+    if (enabled && !stage.on_error) {
+      updateStageById(stageId, {
+        ...stage,
+        on_error: {
+          transition: {
+            type: "terminal",
+            status: "failed",
+            summary: `Stage "${stage.name || stage.id}" failed.`,
+          },
+        },
+      });
+    } else if (!enabled && stage.on_error) {
+      const { on_error: _removed, ...rest } = stage;
+      updateStageById(stageId, rest as AnimusWorkflowStage);
+    }
+  }
+
+  function updateTransitionOwner(
+    node: ProjectedCanvasNode,
+    nextTransition: AnimusWorkflowTransitionTarget,
+  ) {
+    if (node.isUnattached) {
+      commitEdit({
+        draftState: {
+          ...draftState,
+          unattachedNodes: draftState.unattachedNodes.map((u) => {
+            if (u.id !== node.id) return u;
+            if (u.kind === "approval" && nextTransition.type === "escalation") {
+              return { ...u, escalation: nextTransition as AnimusEscalationTransition };
+            }
+            if (u.kind === "output" && nextTransition.type === "terminal") {
+              return { ...u, terminal: nextTransition as AnimusTerminalTransition };
+            }
+            return u;
+          }),
+        },
+      });
+      return;
+    }
+
+    if (!node.ownerStageId) return;
+    const owner = definition.stages.find((s) => s.id === node.ownerStageId);
+    if (!owner) return;
+
+    if (node.ownerHandleId === "on_error") {
+      updateStageById(owner.id, { ...owner, on_error: { transition: nextTransition } });
+      return;
+    }
+
+    if (node.ownerHandleId === "next" && owner.kind !== "condition") {
+      const curNext = owner.next ?? [];
+      const nextList =
+        curNext.length <= 1
+          ? [nextTransition]
+          : curNext.map((t) =>
+              (t.type === "escalation" && node.kind === "approval") ||
+              (t.type === "terminal" && node.kind === "output")
+                ? nextTransition
+                : t,
+            );
+      updateStageById(owner.id, { ...owner, next: nextList });
+      return;
+    }
+
+    if (owner.kind === "condition") {
+      if (node.ownerHandleId === "otherwise") {
+        const { next: _n, ...rest } = owner.otherwise;
+        updateStageById(owner.id, {
+          ...owner,
+          otherwise: { ...rest, transition: nextTransition },
+        });
+        return;
+      }
+      if (node.ownerHandleId?.startsWith("branch:")) {
+        const bId = node.ownerHandleId.slice("branch:".length);
+        updateStageById(owner.id, {
+          ...owner,
+          branches: owner.branches.map((b) => {
+            if (b.id !== bId) return b;
+            const { next: _n, ...rest } = b;
+            return { ...rest, transition: nextTransition };
+          }),
+        });
+        return;
+      }
+    }
+
+    if (node.ownerHandleId?.startsWith("outcome:") && owner.kind !== "condition") {
+      const key = node.ownerHandleId.slice("outcome:".length);
+      const spec = owner.outcomes[key];
+      if (!spec) return;
+      updateStageById(owner.id, {
+        ...owner,
+        outcomes: {
+          ...owner.outcomes,
+          [key]: { ...spec, transition: nextTransition },
+        },
+      } as AnimusWorkflowStage);
+    }
   }
 
   function handleCanvasConnect(conn: {
@@ -467,7 +671,11 @@ export function WorkflowEditor({
     let nextPositions = positions;
     const draftPosition = positions[conn.targetNodeId];
     if (conn.targetNodeId.startsWith("draft:") && draftPosition) {
-      const edge = projectWorkflowToCanvas(res.definition, res.draftState).edges.find(
+      const edge = projectWorkflowToCanvas(
+        res.definition,
+        res.draftState,
+        triggerDrafts,
+      ).edges.find(
         ({ fromId, sourceHandle }) =>
           fromId === conn.sourceNodeId && sourceHandle === conn.sourceHandle,
       );
@@ -481,10 +689,6 @@ export function WorkflowEditor({
       draftState: res.draftState,
       positions: nextPositions,
     });
-  }
-
-  function handleCanvasDisconnect(edge: ProjectedCanvasEdge) {
-    deleteSelection({ nodeIds: [], edgeIds: [edge.id] });
   }
 
   async function handleSave() {
@@ -501,14 +705,30 @@ export function WorkflowEditor({
     }
     setSaving(true);
     try {
-      const check = await animusClient.validateWorkflow(factoryId, { yaml: yamlText });
+      const mergedTriggers = [
+        ...triggers.filter((t) => t.workflow !== initialDefinition.id && t.workflow !== targetId),
+        ...triggerDrafts.map((t) => ({ ...t, workflow: targetId })),
+      ];
+      const check = await animusClient.validateWorkflow(factoryId, {
+        yaml: yamlText,
+        triggers: mergedTriggers,
+      });
       setValidation(check);
       if (!check.valid) {
         toast.error(check.errors[0]?.message ?? "Fix validation errors before saving.");
         return;
       }
       const res = await animusClient.saveWorkflow(factoryId, targetId, { yaml: yamlText });
+      if (triggersDirty) {
+        await animusClient.updateFactorySettings(factoryId, {
+          triggers: mergedTriggers,
+        });
+      }
       setSavedYaml(yamlText);
+      setSavedTriggersJson(
+        JSON.stringify(triggerDrafts.map((t) => ({ ...t, workflow: targetId }))),
+      );
+      setConvertedBannerDismissed(true);
       const store = useWorkflowCanvasStore.getState();
       const savedKey = buildWorkflowCanvasPrefsKey({
         userKey,
@@ -544,57 +764,11 @@ export function WorkflowEditor({
   }
 
   function openWorkflowSettings() {
-    setSelection(EMPTY_CANVAS_SELECTION);
-    setInspectorOpen(true);
-  }
-
-  function openOutputsInspector(nodeId: string) {
-    inspectNode(nodeId);
-    window.requestAnimationFrame(() => {
-      const target = sheetScrollRef.current?.querySelector('[data-section="outputs"]');
-      if (target && "scrollIntoView" in target) {
-        (target as HTMLElement).scrollIntoView({ block: "start", behavior: "smooth" });
-      }
-    });
+    setSettingsModalOpen(true);
   }
 
   const allIssues = [...(validation?.errors ?? []), ...(validation?.warnings ?? [])];
   const totalIssueCount = projected.incompleteConnections.length + allIssues.length;
-
-  const selectedNode = selectedNodeId
-    ? projected.nodes.find((n) => n.id === selectedNodeId)
-    : undefined;
-  const selectedEdge = selectedEdgeId
-    ? projected.edges.find((e) => e.id === selectedEdgeId)
-    : undefined;
-
-  const sheetHeading = (() => {
-    if (selectedNode?.kind === "trigger") {
-      return { title: "Trigger Configuration", desc: "Entry stage and linked event sources." };
-    }
-    if (selectedNode?.stage) {
-      return {
-        title: selectedNode.stage.name || selectedNode.stage.id,
-        desc: `${selectedNode.stage.kind} stage · ${selectedNode.stage.id}`,
-      };
-    }
-    if (selectedNode?.kind === "approval") {
-      return { title: "Approval Gate", desc: "Operator decision or clarification checkpoint." };
-    }
-    if (selectedNode?.kind === "output") {
-      return { title: "Terminal Output", desc: "Final status, summary, and output bindings." };
-    }
-    if (selectedEdge) {
-      return {
-        title: `Connection: ${selectedEdge.label}`,
-        desc: `${selectedEdge.fromId} -> ${selectedEdge.toId}`,
-      };
-    }
-    return {
-      title: "Workflow Settings",
-      desc: "Identifier, display name, intake criteria, and execution limits.",
-    };
-  })();
 
   const statusBadge = hasIncompleteConnections ? (
     <Badge variant="destructive" className="h-6">
@@ -628,6 +802,17 @@ export function WorkflowEditor({
         </Badge>
       ) : null}
       {statusBadge}
+
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        data-testid="workflow-settings-button"
+        onClick={openWorkflowSettings}
+      >
+        <Settings2Icon className="mr-1.5 size-3.5" />
+        Settings
+      </Button>
 
       <Button type="button" variant="outline" size="sm" onClick={() => setSimulateModalOpen(true)}>
         <PlayIcon className="mr-1.5 size-3.5" />
@@ -932,7 +1117,7 @@ export function WorkflowEditor({
                           size="xs"
                           onClick={() => {
                             setIssuesOpen(false);
-                            setInspectorOpen(true);
+                            selectNode(item.nodeId);
                             setFocusRequest({ nodeId: item.nodeId, nonce: Date.now() });
                           }}
                         >
@@ -971,7 +1156,6 @@ export function WorkflowEditor({
                                         e.sourceHandle === issue.outcome),
                                   )
                                 : undefined;
-                              setInspectorOpen(true);
                               setFocusRequest({
                                 nodeId: matchingEdge ? undefined : `stage:${issue.stageId}`,
                                 edgeId: matchingEdge?.id,
@@ -994,13 +1178,34 @@ export function WorkflowEditor({
     </div>
   );
 
+  const showConversionNotice = initialConversion.converted && !convertedBannerDismissed;
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-testid="workflow-editor">
       {renderToolbar ? renderToolbar(toolbarControls) : null}
 
-      {legacyBanner || draftBanner ? (
+      {legacyBanner || draftBanner || showConversionNotice ? (
         <div className="flex flex-col gap-1.5 border-b bg-muted/30 px-3 py-2">
           {legacyBanner}
+          {showConversionNotice ? (
+            <Alert className="py-2" data-testid="workflow-v3-conversion-banner">
+              <AlertTitle className="flex items-center justify-between gap-2 text-xs font-semibold">
+                <span>Converted legacy outcome routing into inline v3 Condition stages</span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setConvertedBannerDismissed(true)}
+                >
+                  Dismiss
+                </Button>
+              </AlertTitle>
+              <AlertDescription className="text-xs">
+                Stages now expose one continuation port and explicit Condition cards. Save Workflow
+                to persist v3 YAML cleanly.
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {draftBanner ? (
             <Alert className="py-2">
               <AlertTitle className="text-xs font-semibold">
@@ -1022,11 +1227,9 @@ export function WorkflowEditor({
         draftState={draftState}
         agents={agents}
         actions={actions}
-        triggers={triggers}
+        triggers={triggerDrafts}
         selection={selection}
         onSelectionChange={setSelection}
-        onInspectNode={inspectNode}
-        onInspectEdge={inspectEdge}
         positions={positions}
         onMoveNodes={movePositions}
         onResetPositions={() => {
@@ -1041,9 +1244,16 @@ export function WorkflowEditor({
           copyCanvasSelection(projected, selection.nodeIds, visiblePositions)
         }
         onPaste={handlePaste}
-        onOpenOutputs={openOutputsInspector}
         onConnectEdge={handleCanvasConnect}
         onAddNode={handleCanvasAddNode}
+        onUpdateStage={updateStageById}
+        onUpdateTrigger={updateTriggerDraft}
+        onRemoveTrigger={removeTriggerDraft}
+        onLaunchManualTrigger={(t) => void handleLaunchManualTrigger(t)}
+        onUpdateTransitionOwner={updateTransitionOwner}
+        onToggleOnError={toggleStageOnError}
+        onSetStartStage={(stageId) => commitDefinition({ ...definition, start_stage: stageId })}
+        onDeleteNode={(nodeId) => deleteSelection({ nodeIds: [nodeId], edgeIds: [] })}
         validationIssues={allIssues}
         simulatedStageIds={simHighlightedIds}
         activeSimulatedStageId={simActiveId}
@@ -1055,48 +1265,14 @@ export function WorkflowEditor({
         topRightOverlay={topRightOverlay}
       />
 
-      {/* On-Demand Right Slide-Over Inspector */}
-      <Sheet open={inspectorOpen} onOpenChange={setInspectorOpen}>
-        <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-xl">
-          <SheetHeader className="border-b px-5 py-4">
-            <SheetTitle className="text-sm">{sheetHeading.title}</SheetTitle>
-            <SheetDescription className="text-xs">{sheetHeading.desc}</SheetDescription>
-          </SheetHeader>
-          <div
-            ref={sheetScrollRef}
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5"
-          >
-            <WorkflowSelectionInspector
-              embedded
-              factoryId={factoryId}
-              factoryName={factoryName}
-              definition={definition}
-              draftState={draftState}
-              projectedNodes={projected.nodes}
-              projectedEdges={projected.edges}
-              selectedNodeId={selectedNodeId}
-              selectedEdgeId={selectedEdgeId}
-              isNew={isNew}
-              hasDraftBanner={Boolean(draftBanner)}
-              agents={agents}
-              orchestratorId={orchestratorId}
-              actions={actions}
-              triggers={triggers}
-              gitRemoteSlug={gitRemoteSlug}
-              githubAuthenticated={githubAuthenticated}
-              onChangeDefinition={commitDefinition}
-              onChangeDraftState={(draftState) => commitEdit({ draftState })}
-              onUpdateStage={updateStageById}
-              onDeleteStage={(stageId) =>
-                deleteSelection({ nodeIds: [`stage:${stageId}`], edgeIds: [] })
-              }
-              onConnectEdge={handleCanvasConnect}
-              onDisconnectEdge={handleCanvasDisconnect}
-              onLaunchManualRun={onLaunchManualRun}
-            />
-          </div>
-        </SheetContent>
-      </Sheet>
+      {/* Workflow Settings Dialog */}
+      <WorkflowSettingsDialog
+        open={settingsModalOpen}
+        onOpenChange={setSettingsModalOpen}
+        definition={definition}
+        isNew={isNew}
+        onApply={commitDefinition}
+      />
 
       {/* YAML Editor Modal */}
       <Dialog open={yamlModalOpen} onOpenChange={handleYamlOpenChange}>

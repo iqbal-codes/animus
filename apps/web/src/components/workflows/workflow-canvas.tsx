@@ -48,7 +48,6 @@ import {
   SearchIcon,
   ShieldAlertIcon,
   Undo2Icon,
-  XCircleIcon,
   ZapIcon,
 } from "lucide-react";
 
@@ -63,7 +62,9 @@ import type {
   AnimusBuiltinActionDescriptor,
   AnimusTriggerConfig,
   AnimusWorkflowDefinition,
+  AnimusWorkflowStage,
   AnimusWorkflowStageRun,
+  AnimusWorkflowTransitionTarget,
   AnimusWorkflowValidationIssue,
 } from "@/lib/animus-client";
 import {
@@ -77,12 +78,17 @@ import {
   type CanvasClipboard,
   type CanvasSelection,
 } from "./workflow-canvas-edits";
+import {
+  WorkflowCanvasEditProvider,
+  type PortActivationInfo,
+} from "./cards/workflow-canvas-context";
 import { WORKFLOW_NODE_TYPES, type WorkflowFlowNode } from "./workflow-canvas-nodes";
 import {
   computeDefaultCanvasPositions,
   projectWorkflowToCanvas,
   type CanvasDraftState,
   type CanvasPoint,
+  type ProjectedCanvasNode,
 } from "./workflow-model";
 
 const EMPTY_LIST: [] = [];
@@ -106,7 +112,7 @@ const CANVAS_SHORTCUTS: ShortcutGroup[] = [
     id: "workflow-editing",
     label: "Edit workflow",
     items: [
-      { id: "inspect", label: "Open inspector", keys: [["Enter"]] },
+      { id: "inspect", label: "Activate port or inspect Run node", keys: [["Enter"]] },
       { id: "clear", label: "Cancel gesture or clear selection", keys: [["Escape"]] },
       { id: "delete", label: "Delete selection", keys: [["Delete"], ["Backspace"]] },
       { id: "undo", label: "Undo", keys: [["mod", "Z"]] },
@@ -149,6 +155,7 @@ function applySelectionChanges(
 
 export interface CanvasPaletteAddRequest {
   kind: "trigger" | "agent" | "action" | "condition" | "approval" | "output";
+  triggerType?: "manual" | "cron" | "webhook" | "github_poll";
   actionDescriptor?: AnimusBuiltinActionDescriptor;
   approvalMode?: "choice" | "clarification";
   terminalStatus?: "completed" | "failed";
@@ -189,9 +196,22 @@ export interface WorkflowCanvasProps {
     targetNodeId: string;
   }) => void;
   onAddNode?: (req: CanvasPaletteAddRequest) => void;
+  onUpdateStage?: (stageId: string, nextStage: AnimusWorkflowStage) => void;
+  onUpdateTrigger?: (triggerId: string, nextTrigger: AnimusTriggerConfig) => void;
+  onRemoveTrigger?: (triggerId: string) => void;
+  onLaunchManualTrigger?: (trigger: AnimusTriggerConfig) => void;
+  onUpdateTransitionOwner?: (
+    node: ProjectedCanvasNode,
+    nextTransition: AnimusWorkflowTransitionTarget,
+  ) => void;
+  onToggleOnError?: (stageId: string, enabled: boolean) => void;
+  onSetStartStage?: (stageId: string) => void;
+  onDeleteNode?: (nodeId: string) => void;
   validationIssues?: AnimusWorkflowValidationIssue[];
   stageRuns?: AnimusWorkflowStageRun[];
   currentStageId?: string | null;
+  activeStageIds?: string[];
+  pendingStageIds?: string[];
   approvals?: AnimusApproval[];
   terminalOutputs?: Record<string, unknown> | null;
   simulatedStageIds?: string[];
@@ -231,9 +251,19 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
     onOpenOutputs,
     onConnectEdge,
     onAddNode,
+    onUpdateStage,
+    onUpdateTrigger,
+    onRemoveTrigger,
+    onLaunchManualTrigger,
+    onUpdateTransitionOwner,
+    onToggleOnError,
+    onSetStartStage,
+    onDeleteNode,
     validationIssues = EMPTY_LIST,
     stageRuns = EMPTY_LIST,
     currentStageId,
+    activeStageIds = EMPTY_LIST,
+    pendingStageIds = EMPTY_LIST,
     approvals = EMPTY_LIST,
     terminalOutputs,
     simulatedStageIds = EMPTY_LIST,
@@ -269,10 +299,21 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
   const setInteractionMode = useWorkflowCanvasStore((s) => s.setInteractionMode);
 
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [triggerTypeMenuOpen, setTriggerTypeMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [spacePanning, setSpacePanning] = useState(false);
+  const [pendingConnection, setPendingConnection] = useState<{
+    sourceNodeId: string;
+    sourceHandle: string;
+    label?: string;
+  } | null>(null);
+  const [portAnnouncement, setPortAnnouncement] = useState("");
+
+  useEffect(() => {
+    if (!addMenuOpen) setTriggerTypeMenuOpen(false);
+  }, [addMenuOpen]);
 
   useEffect(() => {
     if (!spacePanning) return;
@@ -289,8 +330,8 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
   }, [spacePanning]);
 
   const projected = useMemo(
-    () => projectWorkflowToCanvas(definition, draftState),
-    [definition, draftState],
+    () => projectWorkflowToCanvas(definition, draftState, triggers),
+    [definition, draftState, triggers],
   );
 
   const defaultPositions = useMemo(
@@ -300,6 +341,136 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
 
   const pausedForYaml = Boolean(yamlError);
   const interactive = !readOnly && !pausedForYaml;
+
+  const validTargetNodeIds = useMemo(() => {
+    const valid = new Set<string>();
+    if (!pendingConnection) return valid;
+    const isTriggerSource =
+      pendingConnection.sourceNodeId === "trigger" ||
+      pendingConnection.sourceNodeId.startsWith("trigger:");
+    const isLimitSource = pendingConnection.sourceHandle.startsWith("limit:");
+    const isApprovalSource = pendingConnection.sourceNodeId.startsWith("approval:");
+    for (const node of projected.nodes) {
+      if (node.kind === "trigger") continue;
+      if (isTriggerSource) {
+        if (node.kind === "agent" || node.kind === "action" || node.kind === "condition") {
+          valid.add(node.id);
+        }
+        continue;
+      }
+      if (isLimitSource) {
+        if (node.isUnattached && (node.kind === "approval" || node.kind === "output")) {
+          valid.add(node.id);
+        }
+        continue;
+      }
+      if (isApprovalSource) {
+        if (
+          node.kind === "agent" ||
+          node.kind === "action" ||
+          node.kind === "condition" ||
+          (node.isUnattached && node.kind === "output")
+        ) {
+          valid.add(node.id);
+        }
+        continue;
+      }
+      if (
+        (node.kind === "agent" || node.kind === "action" || node.kind === "condition") &&
+        node.id !== pendingConnection.sourceNodeId
+      ) {
+        valid.add(node.id);
+      } else if (node.isUnattached && (node.kind === "approval" || node.kind === "output")) {
+        valid.add(node.id);
+      }
+    }
+    return valid;
+  }, [pendingConnection, projected.nodes]);
+
+  const onPortActivate = useCallback(
+    (info: PortActivationInfo) => {
+      if (!interactive) return;
+      if (info.kind === "source") {
+        setPendingConnection((prev) => {
+          if (prev?.sourceNodeId === info.nodeId && prev.sourceHandle === info.handleId) {
+            setPortAnnouncement("Cancelled port connection.");
+            return null;
+          }
+          setPortAnnouncement(
+            `Wiring from ${info.label ?? info.handleId}. Activate a target node or port, or press Escape to cancel.`,
+          );
+          return {
+            sourceNodeId: info.nodeId,
+            sourceHandle: info.handleId,
+            label: info.label,
+          };
+        });
+        return;
+      }
+      if (pendingConnection && validTargetNodeIds.has(info.nodeId)) {
+        onConnectEdge?.({
+          sourceNodeId: pendingConnection.sourceNodeId,
+          sourceHandle: pendingConnection.sourceHandle,
+          targetNodeId: info.nodeId,
+        });
+        setPortAnnouncement(
+          `Connected ${pendingConnection.label ?? pendingConnection.sourceHandle} to ${info.label ?? info.nodeId}.`,
+        );
+        setPendingConnection(null);
+      }
+    },
+    [interactive, pendingConnection, validTargetNodeIds, onConnectEdge],
+  );
+
+  const editContextValue = useMemo(
+    () => ({
+      readOnly: !interactive,
+      definition,
+      triggers,
+      agents,
+      actions,
+      validationIssues,
+      activeStageIds,
+      pendingStageIds,
+      pendingConnection,
+      validTargetNodeIds,
+      onPortActivate,
+      onSelectNode: (nodeId: string) => onSelectionChange?.({ nodeIds: [nodeId], edgeIds: [] }),
+      onDeleteNode,
+      onUpdateStage,
+      onUpdateTrigger,
+      onRemoveTrigger,
+      onLaunchManualTrigger,
+      onUpdateTransitionOwner,
+      onToggleOnError,
+      onSetStartStage,
+    }),
+    [
+      interactive,
+      definition,
+      triggers,
+      agents,
+      actions,
+      validationIssues,
+      activeStageIds,
+      pendingStageIds,
+      pendingConnection,
+      validTargetNodeIds,
+      onPortActivate,
+      onSelectionChange,
+      onDeleteNode,
+      onUpdateStage,
+      onUpdateTrigger,
+      onRemoveTrigger,
+      onLaunchManualTrigger,
+      onUpdateTransitionOwner,
+      onToggleOnError,
+      onSetStartStage,
+    ],
+  );
+
+  const activeStageSet = useMemo(() => new Set(activeStageIds), [activeStageIds]);
+  const pendingStageSet = useMemo(() => new Set(pendingStageIds), [pendingStageIds]);
 
   const errorsByStage = useMemo(() => {
     const set = new Set<string>();
@@ -328,7 +499,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
   }, [stageRuns]);
 
   const linkedTriggers = useMemo(
-    () => triggers.filter((t) => t.workflow === definition.id),
+    () => triggers.filter((t) => !t.workflow || t.workflow === definition.id),
     [triggers, definition.id],
   );
 
@@ -338,7 +509,13 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
     return projected.nodes.map((node) => {
       const stageId = node.stage?.id;
       const latestRun = stageId ? runsByStage.get(stageId)?.at(-1) : undefined;
-      const derivedStatus = stageId && currentStageId === stageId ? "running" : latestRun?.status;
+      const derivedStatus = stageId
+        ? activeStageSet.has(stageId) || currentStageId === stageId
+          ? "running"
+          : pendingStageSet.has(stageId)
+            ? "pending"
+            : latestRun?.status
+        : undefined;
 
       const stageApproval =
         node.kind === "approval" && node.ownerStageId
@@ -385,6 +562,8 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
   }, [
     projected.nodes,
     runsByStage,
+    activeStageSet,
+    pendingStageSet,
     currentStageId,
     approvals,
     savedPositions,
@@ -438,7 +617,11 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
         target: edge.toId,
         label: labelText,
         selected: isSelected,
-        animated: Boolean(currentStageId && edge.toId === `stage:${currentStageId}`),
+        animated: Boolean(
+          edge.toId.startsWith("stage:") &&
+          (activeStageSet.has(edge.toId.slice("stage:".length)) ||
+            currentStageId === edge.toId.slice("stage:".length)),
+        ),
         markerEnd: {
           type: MarkerType.ArrowClosed,
           width: 14,
@@ -467,7 +650,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
         data: { projectedEdge: edge },
       };
     });
-  }, [projected.edges, selection.edgeIds, currentStageId]);
+  }, [projected.edges, selection.edgeIds, currentStageId, activeStageSet]);
 
   const focusCanvas = useEffectEvent((request: CanvasFocusRequest) => {
     if (request.nodeId) {
@@ -609,10 +792,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
   function addFromPalette(req: CanvasPaletteAddRequest) {
     if (!interactive || !onAddNode) return;
     setAddMenuOpen(false);
-    if (req.kind === "trigger") {
-      onInspectNode?.("trigger");
-      return;
-    }
+    setTriggerTypeMenuOpen(false);
     const rect = canvasWrapRef.current?.getBoundingClientRect();
     const centerPos = rect
       ? reactFlow.screenToFlowPosition({
@@ -620,7 +800,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
           y: rect.top + rect.height * 0.45,
         })
       : { x: 360, y: 180 };
-    onAddNode({ ...req, position: centerPos });
+    onAddNode({ ...req, position: req.position ?? centerPos });
   }
 
   function makeDragProps(payload: Record<string, unknown>) {
@@ -670,6 +850,11 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
   }
 
   function cancelOrClear() {
+    if (pendingConnection) {
+      setPendingConnection(null);
+      setPortAnnouncement("Cancelled port connection.");
+      return;
+    }
     const { connection, connectionClickStartHandle } = connectionStore.getState();
     if (connection.inProgress || connectionClickStartHandle) {
       connectionCancelled.current = connection.inProgress && !connectionClickStartHandle;
@@ -735,7 +920,9 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
     ) {
       return;
     } else if (event.code === "Space" && !event.ctrlKey && !event.metaKey) {
-      if (!target.closest("button, a, [role=button]")) run(() => setSpacePanning(true));
+      if (!target.closest("button, a, [role=button], .react-flow__handle")) {
+        run(() => setSpacePanning(true));
+      }
     } else if (isPlatformCommandModifier(event)) {
       if (!interactive) return;
       if (key === "z") {
@@ -746,7 +933,10 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
           if (data) onPaste?.(data, { x: 36, y: 36 });
         });
       }
-    } else if (key === "enter" && !target.closest("button, a, [role=button]")) {
+    } else if (
+      key === "enter" &&
+      !target.closest("button, a, [role=button], .react-flow__handle")
+    ) {
       const nodeId = target.closest(".react-flow__node")?.getAttribute("data-id");
       const edgeId = target.closest(".react-flow__edge")?.getAttribute("data-id");
       const single = selection.nodeIds.length + selection.edgeIds.length === 1;
@@ -771,7 +961,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
     } else if (interactive && key === "n" && !event.shiftKey) {
       run(() => setAddMenuOpen(true));
     } else if (interactive && ARROW_DIRECTIONS.has(event.key)) {
-      if (target.closest("button, a, [role=button]")) return;
+      if (target.closest("button, a, [role=button], .react-flow__handle")) return;
       const direction = ARROW_DIRECTIONS.get(event.key)!;
       const distance = event.shiftKey ? 20 : 5;
       const moved = Object.fromEntries(
@@ -860,82 +1050,126 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
       }}
       onDrop={handleDrop}
     >
-      <ReactFlow
-        nodes={flowNodes}
-        edges={flowEdges}
-        nodeTypes={WORKFLOW_NODE_TYPES}
-        proOptions={PRO_OPTIONS}
-        minZoom={0.15}
-        maxZoom={1.8}
-        defaultViewport={initialViewport}
-        fitView={!initialViewport}
-        fitViewOptions={FIT_VIEW_OPTIONS}
-        nodesDraggable={interactive && interactionMode === "select"}
-        nodesConnectable={interactive}
-        elementsSelectable={!pausedForYaml}
-        panOnDrag={spacePanning || interactionMode === "pan" ? true : PAN_DRAG_BUTTONS}
-        panActivationKeyCode={null}
-        panOnScroll
-        panOnScrollMode={PanOnScrollMode.Free}
-        zoomOnScroll={false}
-        zoomOnPinch
-        selectionOnDrag={interactive && !spacePanning && interactionMode === "select"}
-        selectionMode={SelectionMode.Partial}
-        selectionKeyCode={null}
-        multiSelectionKeyCode="Shift"
-        connectOnClick={interactive}
-        deleteKeyCode={null}
-        onNodesChange={handleNodesChange}
-        onEdgesChange={handleEdgesChange}
-        onMoveEnd={handleMoveEnd}
-        onConnect={handleConnect}
-        onConnectStart={() => {
-          connectionCancelled.current = false;
-        }}
-        onConnectEnd={() => {
-          connectionCancelled.current = false;
-        }}
-        onSelectionStart={() => {
-          selectionBeforeBox.current = selection;
-          boxCancelled.current = false;
-          canvasWrapRef.current?.focus({ preventScroll: true });
-        }}
-        onSelectionEnd={() => {
-          selectionBeforeBox.current = null;
-          boxCancelled.current = false;
-          canvasWrapRef.current?.focus({ preventScroll: true });
-        }}
-        onNodeClick={(event, node) => {
-          if (readOnly) onInspectNode?.(node.id);
-          if (!event.shiftKey) onSelectionChange?.({ nodeIds: [node.id], edgeIds: [] });
-          canvasWrapRef.current?.focus({ preventScroll: true });
-        }}
-        onEdgeClick={(event, edge) => {
-          if (!event.shiftKey) onSelectionChange?.({ nodeIds: [], edgeIds: [edge.id] });
-          canvasWrapRef.current?.focus({ preventScroll: true });
-        }}
-        onNodeDoubleClick={(_e, node) => onInspectNode?.(node.id)}
-        onEdgeDoubleClick={(_e, edge) => onInspectEdge?.(edge.id)}
-        onPaneClick={() => {
-          onSelectionChange?.(EMPTY_CANVAS_SELECTION);
-          canvasWrapRef.current?.focus({ preventScroll: true });
-        }}
-      >
-        <Background
-          variant={BackgroundVariant.Dots}
-          gap={20}
-          size={1}
-          color="var(--muted-foreground)"
-          className="opacity-35"
-        />
-        {showMiniMap ? (
-          <MiniMap
-            pannable
-            zoomable
-            className="!right-3 !bottom-16 !m-0 !border !bg-card/95 !shadow-md"
+      <WorkflowCanvasEditProvider value={editContextValue}>
+        <div role="status" aria-live="polite" className="sr-only" data-testid="canvas-port-status">
+          {portAnnouncement}
+        </div>
+        <ReactFlow
+          nodes={flowNodes}
+          edges={flowEdges}
+          nodeTypes={WORKFLOW_NODE_TYPES}
+          proOptions={PRO_OPTIONS}
+          minZoom={0.15}
+          maxZoom={1.8}
+          defaultViewport={initialViewport}
+          fitView={!initialViewport}
+          fitViewOptions={FIT_VIEW_OPTIONS}
+          nodesDraggable={interactive && interactionMode === "select"}
+          nodesConnectable={interactive}
+          elementsSelectable={!pausedForYaml}
+          panOnDrag={spacePanning || interactionMode === "pan" ? true : PAN_DRAG_BUTTONS}
+          panActivationKeyCode={null}
+          panOnScroll
+          panOnScrollMode={PanOnScrollMode.Free}
+          zoomOnScroll={false}
+          zoomOnPinch
+          selectionOnDrag={interactive && !spacePanning && interactionMode === "select"}
+          selectionMode={SelectionMode.Partial}
+          selectionKeyCode={null}
+          multiSelectionKeyCode="Shift"
+          connectOnClick={false}
+          deleteKeyCode={null}
+          onNodesChange={handleNodesChange}
+          onEdgesChange={handleEdgesChange}
+          onMoveEnd={handleMoveEnd}
+          onConnect={handleConnect}
+          onConnectStart={() => {
+            connectionCancelled.current = false;
+          }}
+          onConnectEnd={() => {
+            connectionCancelled.current = false;
+          }}
+          onSelectionStart={() => {
+            selectionBeforeBox.current = selection;
+            boxCancelled.current = false;
+            canvasWrapRef.current?.focus({ preventScroll: true });
+          }}
+          onSelectionEnd={() => {
+            selectionBeforeBox.current = null;
+            boxCancelled.current = false;
+            canvasWrapRef.current?.focus({ preventScroll: true });
+          }}
+          onNodeClick={(event, node) => {
+            if (pendingConnection && validTargetNodeIds.has(node.id)) {
+              onPortActivate({
+                nodeId: node.id,
+                handleId: "target",
+                kind: "target",
+                label: node.data.projected.title,
+              });
+              return;
+            }
+            if (readOnly) onInspectNode?.(node.id);
+            if (!event.shiftKey) onSelectionChange?.({ nodeIds: [node.id], edgeIds: [] });
+            canvasWrapRef.current?.focus({ preventScroll: true });
+          }}
+          onEdgeClick={(event, edge) => {
+            if (!event.shiftKey) onSelectionChange?.({ nodeIds: [], edgeIds: [edge.id] });
+            canvasWrapRef.current?.focus({ preventScroll: true });
+          }}
+          onNodeDoubleClick={(_e, node) => onInspectNode?.(node.id)}
+          onEdgeDoubleClick={(_e, edge) => onInspectEdge?.(edge.id)}
+          onPaneClick={() => {
+            if (pendingConnection) {
+              setPendingConnection(null);
+              setPortAnnouncement("Cancelled port connection.");
+            }
+            onSelectionChange?.(EMPTY_CANVAS_SELECTION);
+            canvasWrapRef.current?.focus({ preventScroll: true });
+          }}
+        >
+          <Background
+            variant={BackgroundVariant.Dots}
+            gap={20}
+            size={1}
+            color="var(--muted-foreground)"
+            className="opacity-35"
           />
-        ) : null}
-      </ReactFlow>
+          {showMiniMap ? (
+            <MiniMap
+              pannable
+              zoomable
+              className="!right-3 !bottom-16 !m-0 !border !bg-card/95 !shadow-md"
+            />
+          ) : null}
+        </ReactFlow>
+      </WorkflowCanvasEditProvider>
+
+      {pendingConnection ? (
+        <div
+          data-testid="canvas-connecting-banner"
+          className="bg-popover/95 absolute bottom-14 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-md border border-primary/50 px-3 py-1.5 text-xs shadow-md backdrop-blur-sm"
+        >
+          <span>
+            Connecting from{" "}
+            <strong className="font-mono">
+              {pendingConnection.label ?? pendingConnection.sourceHandle}
+            </strong>
+            {" — click a target handle/node or press Escape"}
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              setPendingConnection(null);
+              setPortAnnouncement("Cancelled port connection.");
+            }}
+          >
+            Cancel
+          </Button>
+        </div>
+      ) : null}
 
       {/* Top Floating Overlays */}
       {(topLeftOverlay || topRightOverlay) && (
@@ -1201,136 +1435,110 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
               align="center"
               sideOffset={8}
               data-testid="workflow-node-palette"
-              className="w-64 gap-2.5 p-2.5 text-xs"
+              className="w-56 p-1.5 text-xs"
             >
-              <div className="max-h-80 space-y-2.5 overflow-y-auto overscroll-contain">
-                <div>
-                  <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    Entry &amp; Execution
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="w-full justify-start gap-2"
-                      disabled={!interactive}
-                      onClick={() => addFromPalette({ kind: "trigger" })}
-                    >
-                      <PlayIcon className="size-3.5 text-primary" />
-                      Trigger
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="w-full justify-start gap-2"
-                      disabled={!interactive}
-                      {...makeDragProps({ kind: "agent" })}
-                      onClick={() => addFromPalette({ kind: "agent" })}
-                    >
-                      <BotIcon className="size-3.5 text-primary" />
-                      Agent Stage
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="w-full justify-start gap-2"
-                      disabled={!interactive}
-                      {...makeDragProps({ kind: "condition" })}
-                      onClick={() => addFromPalette({ kind: "condition" })}
-                    >
-                      <GitBranchIcon className="size-3.5 text-primary" />
-                      Condition
-                    </Button>
-                  </div>
-                </div>
-
-                {actions.length > 0 ? (
-                  <div>
-                    <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                      Built-in Actions
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      {actions.map((act) => (
-                        <Button
-                          key={act.id}
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          className="h-auto w-full justify-start gap-2 py-1 text-left"
-                          disabled={!interactive}
-                          {...makeDragProps({ kind: "action", actionId: act.id })}
-                          onClick={() => addFromPalette({ kind: "action", actionDescriptor: act })}
-                        >
-                          <ZapIcon className="size-3.5 shrink-0 text-info" />
-                          <span className="truncate">{act.name}</span>
-                        </Button>
-                      ))}
-                    </div>
+              <div className="flex flex-col gap-0.5" role="menu" aria-label="Add workflow node">
+                <Button
+                  type="button"
+                  variant={triggerTypeMenuOpen ? "secondary" : "ghost"}
+                  size="xs"
+                  className="w-full justify-start gap-2"
+                  disabled={!interactive}
+                  data-testid="add-menu-trigger"
+                  onClick={() => setTriggerTypeMenuOpen((v) => !v)}
+                >
+                  <PlayIcon className="size-3.5 text-primary" />
+                  Trigger
+                </Button>
+                {triggerTypeMenuOpen ? (
+                  <div className="ml-4 flex flex-col gap-0.5 border-l pl-2 py-0.5">
+                    {(
+                      [
+                        { type: "manual", label: "Manual" },
+                        { type: "cron", label: "Schedule" },
+                        { type: "webhook", label: "Webhook" },
+                        { type: "github_poll", label: "GitHub" },
+                      ] as const
+                    ).map((opt) => (
+                      <Button
+                        key={opt.type}
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="h-6 w-full justify-start text-[11px]"
+                        data-testid={`add-trigger-${opt.type}`}
+                        onClick={() => addFromPalette({ kind: "trigger", triggerType: opt.type })}
+                      >
+                        {opt.label}
+                      </Button>
+                    ))}
                   </div>
                 ) : null}
-
-                <div>
-                  <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    Human &amp; Terminal
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="w-full justify-start gap-2"
-                      disabled={!interactive}
-                      {...makeDragProps({ kind: "approval", approvalMode: "choice" })}
-                      onClick={() => addFromPalette({ kind: "approval", approvalMode: "choice" })}
-                    >
-                      <ShieldAlertIcon className="size-3.5 text-warning" />
-                      Approval (Choice)
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="w-full justify-start gap-2"
-                      disabled={!interactive}
-                      {...makeDragProps({ kind: "approval", approvalMode: "clarification" })}
-                      onClick={() =>
-                        addFromPalette({ kind: "approval", approvalMode: "clarification" })
-                      }
-                    >
-                      <ShieldAlertIcon className="size-3.5 text-warning" />
-                      Approval (Clarify)
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="w-full justify-start gap-2"
-                      disabled={!interactive}
-                      {...makeDragProps({ kind: "output", terminalStatus: "completed" })}
-                      onClick={() =>
-                        addFromPalette({ kind: "output", terminalStatus: "completed" })
-                      }
-                    >
-                      <CheckCircle2Icon className="size-3.5 text-success" />
-                      Output (Completed)
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="w-full justify-start gap-2"
-                      disabled={!interactive}
-                      {...makeDragProps({ kind: "output", terminalStatus: "failed" })}
-                      onClick={() => addFromPalette({ kind: "output", terminalStatus: "failed" })}
-                    >
-                      <XCircleIcon className="size-3.5 text-destructive" />
-                      Output (Failed)
-                    </Button>
-                  </div>
-                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="w-full justify-start gap-2"
+                  disabled={!interactive}
+                  data-testid="add-menu-agent"
+                  {...makeDragProps({ kind: "agent" })}
+                  onClick={() => addFromPalette({ kind: "agent" })}
+                >
+                  <BotIcon className="size-3.5 text-primary" />
+                  Agent
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="w-full justify-start gap-2"
+                  disabled={!interactive}
+                  data-testid="add-menu-action"
+                  {...makeDragProps({ kind: "action", actionId: actions[0]?.id })}
+                  onClick={() => addFromPalette({ kind: "action", actionDescriptor: actions[0] })}
+                >
+                  <ZapIcon className="size-3.5 text-info" />
+                  Action
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="w-full justify-start gap-2"
+                  disabled={!interactive}
+                  data-testid="add-menu-condition"
+                  {...makeDragProps({ kind: "condition" })}
+                  onClick={() => addFromPalette({ kind: "condition" })}
+                >
+                  <GitBranchIcon className="size-3.5 text-primary" />
+                  Condition
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="w-full justify-start gap-2"
+                  disabled={!interactive}
+                  data-testid="add-menu-approval"
+                  {...makeDragProps({ kind: "approval", approvalMode: "choice" })}
+                  onClick={() => addFromPalette({ kind: "approval", approvalMode: "choice" })}
+                >
+                  <ShieldAlertIcon className="size-3.5 text-warning" />
+                  Approval
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="w-full justify-start gap-2"
+                  disabled={!interactive}
+                  data-testid="add-menu-output"
+                  {...makeDragProps({ kind: "output", terminalStatus: "completed" })}
+                  onClick={() => addFromPalette({ kind: "output", terminalStatus: "completed" })}
+                >
+                  <CheckCircle2Icon className="size-3.5 text-success" />
+                  Output
+                </Button>
               </div>
             </PopoverContent>
           </Popover>

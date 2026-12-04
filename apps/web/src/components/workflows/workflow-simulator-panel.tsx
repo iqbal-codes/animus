@@ -103,18 +103,20 @@ export function WorkflowSimulatorPanel({
     const byStage = new Map<string, { key: string; label: string; options: string[] }>();
     for (const stage of definition.stages) {
       for (const spec of getStageOutcomeSpecs(stage)) {
-        const esc =
-          spec.transition.type === "escalation"
-            ? spec.transition
-            : spec.transition.type === "stage" && spec.transition.on_limit?.type === "escalation"
-              ? spec.transition.on_limit
-              : null;
-        if (esc && !byStage.has(stage.id)) {
-          byStage.set(stage.id, {
-            key: stage.id,
-            label: `${stage.name} (${stage.id})`,
-            options: (esc.options ?? []).map((o) => o.id),
-          });
+        for (const target of spec.targets) {
+          const esc =
+            target.type === "escalation"
+              ? target
+              : target.type === "stage" && target.on_limit?.type === "escalation"
+                ? target.on_limit
+                : null;
+          if (esc && !byStage.has(stage.id)) {
+            byStage.set(stage.id, {
+              key: stage.id,
+              label: `${stage.name} (${stage.id})`,
+              options: (esc.options ?? []).map((o) => o.id),
+            });
+          }
         }
       }
     }

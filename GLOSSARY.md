@@ -47,7 +47,7 @@ A runtime-enforced constraint on a **Run**, such as delegation limits, spend cap
 _Avoid_: policy rule, prompt constraint, soft limit
 
 **Trigger**:
-A configured event source—manual operator invocation, inbound HTTP event webhook (e.g. Sentry or CI), external polling, or a recurring schedule—that initiates a **Run** inside a **Factory**.
+A source of **Runs** in a **Factory**, such as a manual launch, webhook, external poll, or recurring schedule. A **Trigger** can be associated with one **Workflow**, and a **Workflow** can have several **Triggers**.
 _Avoid_: automation hook, cron job
 
 **Run**:

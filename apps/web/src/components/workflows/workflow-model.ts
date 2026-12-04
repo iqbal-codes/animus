@@ -9,12 +9,14 @@ import type {
   AnimusStageTransition,
   AnimusTerminalOutputBinding,
   AnimusTerminalTransition,
+  AnimusTriggerConfig,
   AnimusWorkflowConditionStage,
   AnimusWorkflowDefinition,
   AnimusWorkflowInputBinding,
   AnimusWorkflowStage,
   AnimusWorkflowTransitionTarget,
   AnimusWorkflowValueRef,
+  AnimusWorkflowValueType,
 } from "@/lib/animus-client";
 
 export type CanvasNodeKind = "trigger" | "agent" | "action" | "condition" | "approval" | "output";
@@ -68,6 +70,23 @@ export function isWorkflowValueRefClient(value: unknown): value is AnimusWorkflo
   return rec["kind"] === "literal" || rec["kind"] === "ref";
 }
 
+export function getTransitionTargetsClient(
+  source:
+    | { transition?: AnimusWorkflowTransitionTarget; next?: AnimusWorkflowTransitionTarget[] }
+    | undefined,
+): AnimusWorkflowTransitionTarget[] {
+  if (!source) return [];
+  if (source.next && source.next.length > 0) return source.next;
+  return source.transition ? [source.transition] : [];
+}
+
+export function getStageContinuationTargetsClient(
+  stage: AnimusWorkflowStage,
+): AnimusWorkflowTransitionTarget[] | undefined {
+  if (stage.kind === "condition") return undefined;
+  return stage.next !== undefined ? stage.next : undefined;
+}
+
 function transitionUsesV2(transition: AnimusWorkflowTransitionTarget): boolean {
   if (transition.type === "terminal") {
     return Boolean(transition.outputs && transition.outputs.length > 0);
@@ -76,6 +95,21 @@ function transitionUsesV2(transition: AnimusWorkflowTransitionTarget): boolean {
     return transition.on_limit ? transitionUsesV2(transition.on_limit) : false;
   }
   return (transition.options ?? []).some((opt) => transitionUsesV2(opt.transition));
+}
+
+export function usesWorkflowV3FeaturesClient(def: AnimusWorkflowDefinition): boolean {
+  if (def.version === 3) return true;
+  for (const stage of def.stages) {
+    if (stage.kind === "condition") {
+      for (const branch of stage.branches) {
+        if (branch.next && branch.next.length > 0) return true;
+      }
+      if (stage.otherwise.next && stage.otherwise.next.length > 0) return true;
+    } else if (stage.next !== undefined) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function usesWorkflowV2FeaturesClient(def: AnimusWorkflowDefinition): boolean {
@@ -95,14 +129,20 @@ export function usesWorkflowV2FeaturesClient(def: AnimusWorkflowDefinition): boo
         }
       }
       for (const outcome of Object.values(stage.outcomes ?? {})) {
-        if (transitionUsesV2(outcome.transition)) return true;
+        if (outcome.transition && transitionUsesV2(outcome.transition)) return true;
+      }
+      for (const target of stage.next ?? []) {
+        if (transitionUsesV2(target)) return true;
       }
     } else {
       for (const val of Object.values(stage.inputs ?? {})) {
         if (isWorkflowValueRefClient(val)) return true;
       }
       for (const outcome of Object.values(stage.outcomes ?? {})) {
-        if (transitionUsesV2(outcome.transition)) return true;
+        if (outcome.transition && transitionUsesV2(outcome.transition)) return true;
+      }
+      for (const target of stage.next ?? []) {
+        if (transitionUsesV2(target)) return true;
       }
     }
     if (stage.on_error && transitionUsesV2(stage.on_error.transition)) {
@@ -115,8 +155,134 @@ export function usesWorkflowV2FeaturesClient(def: AnimusWorkflowDefinition): boo
 export function normalizeWorkflowVersionClient(
   def: AnimusWorkflowDefinition,
 ): AnimusWorkflowDefinition {
-  const nextVersion: 1 | 2 = def.version === 2 || usesWorkflowV2FeaturesClient(def) ? 2 : 1;
+  const nextVersion: 1 | 2 | 3 = usesWorkflowV3FeaturesClient(def)
+    ? 3
+    : def.version === 2 || usesWorkflowV2FeaturesClient(def)
+      ? 2
+      : 1;
   return nextVersion === def.version ? def : { ...def, version: nextVersion };
+}
+
+function uniqueStageIdClient(base: string, taken: Set<string>): string {
+  const cleaned = slugifyWorkflowId(base);
+  if (!taken.has(cleaned)) {
+    taken.add(cleaned);
+    return cleaned;
+  }
+  let idx = 2;
+  while (taken.has(`${cleaned}_${idx}`)) idx += 1;
+  const res = `${cleaned}_${idx}`;
+  taken.add(res);
+  return res;
+}
+
+export function convertWorkflowToV3Client(def: AnimusWorkflowDefinition): {
+  workflow: AnimusWorkflowDefinition;
+  converted: boolean;
+} {
+  let changed = def.version !== 3;
+  const takenIds = new Set(def.stages.map((s) => s.id));
+  const nextStages: AnimusWorkflowStage[] = [];
+
+  for (const stage of def.stages) {
+    if (stage.kind === "condition") {
+      nextStages.push(stage);
+      continue;
+    }
+    if (stage.next !== undefined) {
+      const cleanedOutcomes = Object.fromEntries(
+        Object.entries(stage.outcomes).map(([k, spec]) => {
+          const { transition: _t, ...rest } = spec;
+          return [k, rest];
+        }),
+      );
+      nextStages.push({ ...stage, outcomes: cleanedOutcomes } as AnimusWorkflowStage);
+      continue;
+    }
+
+    const entries = Object.entries(stage.outcomes);
+    const cleanedOutcomes = Object.fromEntries(
+      entries.map(([k, spec]) => {
+        const { transition: _t, ...rest } = spec;
+        return [k, rest];
+      }),
+    );
+
+    if (entries.length === 0) {
+      changed = true;
+      nextStages.push({ ...stage, outcomes: cleanedOutcomes, next: [] } as AnimusWorkflowStage);
+      continue;
+    }
+
+    if (entries.length === 1) {
+      changed = true;
+      const singleTransition = entries[0]![1].transition;
+      nextStages.push({
+        ...stage,
+        outcomes: cleanedOutcomes,
+        next: singleTransition ? [singleTransition] : [],
+      } as AnimusWorkflowStage);
+      continue;
+    }
+
+    const firstJson = JSON.stringify(entries[0]![1].transition ?? null);
+    const allIdentical = entries.every(
+      ([, s]) => JSON.stringify(s.transition ?? null) === firstJson,
+    );
+    if (allIdentical && entries[0]![1].transition) {
+      changed = true;
+      nextStages.push({
+        ...stage,
+        outcomes: cleanedOutcomes,
+        next: [entries[0]![1].transition],
+      } as AnimusWorkflowStage);
+      continue;
+    }
+
+    changed = true;
+    const routerId = uniqueStageIdClient(`route_${stage.id}`, takenIds);
+    const lastEntry = entries[entries.length - 1]!;
+    const branchEntries = entries.slice(0, -1);
+
+    const conditionStage: AnimusWorkflowConditionStage = {
+      id: routerId,
+      name: `Route ${stage.name}`,
+      kind: "condition",
+      inputs: {
+        outcome: {
+          type: "enum",
+          options: entries.map(([k]) => k),
+          required: true,
+          value: { kind: "ref", source: "stage_output", stage: stage.id, field: "outcome" },
+        },
+      },
+      branches: branchEntries.map(([outcomeKey, spec]) => ({
+        id: slugifyWorkflowId(outcomeKey),
+        label: outcomeKey,
+        match: "all",
+        rules: [{ input: "outcome", operator: "eq", value: outcomeKey }],
+        transition: spec.transition ?? { type: "terminal", status: "completed" },
+      })),
+      otherwise: {
+        label: lastEntry[0],
+        transition: lastEntry[1].transition ?? { type: "terminal", status: "completed" },
+      },
+    };
+
+    nextStages.push({
+      ...stage,
+      outcomes: cleanedOutcomes,
+      next: [{ type: "stage", stage: routerId }],
+    } as AnimusWorkflowStage);
+    nextStages.push(conditionStage);
+  }
+
+  const normalized: AnimusWorkflowDefinition = {
+    ...def,
+    version: 3,
+    stages: nextStages,
+  };
+  return { workflow: normalized, converted: changed };
 }
 
 export function createBlankWorkflow(
@@ -125,7 +291,7 @@ export function createBlankWorkflow(
 ): AnimusWorkflowDefinition {
   const safeId = slugifyWorkflowId(id);
   return {
-    version: 1,
+    version: 3,
     id: safeId,
     name: "Custom Workflow",
     description: "Starter deterministic Workflow.",
@@ -144,9 +310,9 @@ export function createBlankWorkflow(
         outcomes: {
           done: {
             description: "Implementation finished cleanly",
-            transition: { type: "terminal", status: "completed", summary: "Workflow completed." },
           },
         },
+        next: [{ type: "terminal", status: "completed", summary: "Workflow completed." }],
       },
     ],
   };
@@ -186,9 +352,9 @@ export function createDefaultStage(
       outcomes: {
         done: {
           description: "Stage finished cleanly",
-          transition: { type: "terminal", status: "completed" },
         },
       },
+      next: [{ type: "terminal", status: "completed" }],
     };
   }
 
@@ -232,20 +398,15 @@ export function createDefaultStage(
       inputs[field.name] = field.defaultValue;
     }
   }
-  const outcomes: Record<
-    string,
-    { description?: string; transition: AnimusWorkflowTransitionTarget }
-  > = {};
+  const outcomes: Record<string, { description?: string }> = {};
   const firstOutcome = descriptor?.outcomes[0]?.name ?? "published";
   outcomes[firstOutcome] = {
     description: descriptor?.outcomes[0]?.description,
-    transition: { type: "terminal", status: "completed" },
   };
   for (const o of descriptor?.outcomes.slice(1) ?? []) {
     if (o.required) {
       outcomes[o.name] = {
         description: o.description,
-        transition: { type: "terminal", status: "failed" },
       };
     }
   }
@@ -257,6 +418,7 @@ export function createDefaultStage(
     action: actionId,
     inputs,
     outcomes,
+    next: [{ type: "terminal", status: "completed" }],
   };
 }
 
@@ -271,12 +433,12 @@ export function parseWorkflowYamlClient(yamlText: string): {
     }
     const rec = parsed as Record<string, unknown>;
     const rawVersion = rec["version"];
-    let version: 1 | 2 = 1;
+    let version: 1 | 2 | 3 = 1;
     if (rawVersion !== undefined) {
-      if (rawVersion !== 1 && rawVersion !== 2) {
+      if (rawVersion !== 1 && rawVersion !== 2 && rawVersion !== 3) {
         return {
           definition: null,
-          error: `Unsupported Workflow version "${String(rawVersion)}". Supported versions are 1 and 2.`,
+          error: `Unsupported Workflow version "${String(rawVersion)}". Supported versions are 1, 2, and 3.`,
         };
       }
       version = rawVersion;
@@ -291,9 +453,12 @@ export function parseWorkflowYamlClient(yamlText: string): {
         s["outcomes"] && typeof s["outcomes"] === "object" && !Array.isArray(s["outcomes"])
           ? (s["outcomes"] as Record<
               string,
-              { description?: string; transition: AnimusWorkflowTransitionTarget }
+              { description?: string; transition?: AnimusWorkflowTransitionTarget }
             >)
           : {};
+      const next = Array.isArray(s["next"])
+        ? (s["next"] as AnimusWorkflowTransitionTarget[])
+        : undefined;
       const onError =
         s["on_error"] && typeof s["on_error"] === "object"
           ? (s["on_error"] as { transition: AnimusWorkflowTransitionTarget })
@@ -331,6 +496,7 @@ export function parseWorkflowYamlClient(yamlText: string): {
               ? (s["inputs"] as Record<string, unknown>)
               : {},
           outcomes,
+          ...(next !== undefined ? { next } : {}),
           ...(onError ? { on_error: onError } : {}),
         };
       }
@@ -356,6 +522,7 @@ export function parseWorkflowYamlClient(yamlText: string): {
             }>)
           : [],
         outcomes,
+        ...(next !== undefined ? { next } : {}),
         ...(onError ? { on_error: onError } : {}),
       };
     });
@@ -412,34 +579,59 @@ export function getStageOutcomeSpecs(stage: AnimusWorkflowStage): Array<{
   key: string;
   handleId: string;
   label: string;
-  transition: AnimusWorkflowTransitionTarget;
+  targets: AnimusWorkflowTransitionTarget[];
+  transition?: AnimusWorkflowTransitionTarget;
 }> {
   if (stage.kind === "condition") {
     const list: Array<{
       key: string;
       handleId: string;
       label: string;
-      transition: AnimusWorkflowTransitionTarget;
-    }> = stage.branches.map((b) => ({
-      key: b.id,
-      handleId: `branch:${b.id}`,
-      label: b.label || b.id,
-      transition: b.transition,
-    }));
+      targets: AnimusWorkflowTransitionTarget[];
+      transition?: AnimusWorkflowTransitionTarget;
+    }> = stage.branches.map((b) => {
+      const targets = getTransitionTargetsClient(b);
+      return {
+        key: b.id,
+        handleId: `branch:${b.id}`,
+        label: b.label || b.id,
+        targets,
+        transition: targets[0],
+      };
+    });
+    const otherwiseTargets = getTransitionTargetsClient(stage.otherwise);
     list.push({
       key: "otherwise",
       handleId: "otherwise",
       label: stage.otherwise.label || "Otherwise",
-      transition: stage.otherwise.transition,
+      targets: otherwiseTargets,
+      transition: otherwiseTargets[0],
     });
     return list;
   }
-  return Object.entries(stage.outcomes ?? {}).map(([key, spec]) => ({
-    key,
-    handleId: `outcome:${key}`,
-    label: key,
-    transition: spec.transition,
-  }));
+  if (stage.next !== undefined) {
+    return [
+      {
+        key: "next",
+        handleId: "next",
+        label: "Next",
+        targets: stage.next,
+        transition: stage.next[0],
+      },
+    ];
+  }
+  return Object.entries(stage.outcomes ?? {}).flatMap(([key, spec]) => {
+    const targets = getTransitionTargetsClient(spec);
+    return [
+      {
+        key,
+        handleId: `outcome:${key}`,
+        label: key,
+        targets,
+        transition: targets[0],
+      },
+    ];
+  });
 }
 
 export interface ProjectedConnectionMeta {
@@ -448,6 +640,7 @@ export interface ProjectedConnectionMeta {
   sourceHandle: string;
   connKind:
     | "start"
+    | "next"
     | "outcome"
     | "branch"
     | "otherwise"
@@ -457,6 +650,7 @@ export interface ProjectedConnectionMeta {
     | "approval_option";
   outcomeKey?: string;
   optionId?: string;
+  targetIndex?: number;
   bounded?: string;
   isErrorEdge?: boolean;
   label: string;
@@ -467,6 +661,7 @@ export interface ProjectedCanvasNode {
   kind: CanvasNodeKind;
   title: string;
   subtitle?: string;
+  trigger?: AnimusTriggerConfig;
   stage?: AnimusWorkflowStage;
   escalation?: AnimusEscalationTransition;
   terminal?: AnimusTerminalTransition;
@@ -499,6 +694,7 @@ export interface IncompleteConnectionItem {
 export function projectWorkflowToCanvas(
   def: AnimusWorkflowDefinition,
   draftState: CanvasDraftState = EMPTY_CANVAS_DRAFT_STATE,
+  triggers?: AnimusTriggerConfig[],
 ): {
   nodes: ProjectedCanvasNode[];
   edges: ProjectedCanvasEdge[];
@@ -510,37 +706,75 @@ export function projectWorkflowToCanvas(
   const incompleteConnections: IncompleteConnectionItem[] = [];
   const stageIds = new Set(def.stages.map((s) => s.id));
 
-  // 1. Trigger node
-  nodes.push({
-    id: "trigger",
-    kind: "trigger",
-    title: "Trigger",
-    subtitle: def.start_stage ? `Start -> ${def.start_stage}` : "Select start stage",
-    handles: [{ id: "start", label: "Start", kind: "source" }],
-  });
+  // 1. Trigger cards: one per configured Trigger source on this Workflow, or a default Manual card
+  const triggerList: Array<{
+    nodeId: string;
+    title: string;
+    subtitle: string;
+    trigger: AnimusTriggerConfig;
+  }> =
+    triggers && triggers.length > 0
+      ? triggers.map((trig) => ({
+          nodeId: `trigger:${trig.id}`,
+          title:
+            trig.type === "manual"
+              ? trig.label || "Manual"
+              : trig.type === "cron"
+                ? `Schedule · ${trig.id}`
+                : trig.type === "webhook"
+                  ? `Webhook · ${trig.id}`
+                  : `GitHub · ${trig.id}`,
+          subtitle: def.start_stage ? `Start -> ${def.start_stage}` : "Select start stage",
+          trigger: trig,
+        }))
+      : [
+          {
+            nodeId: "trigger",
+            title: "Trigger",
+            subtitle: def.start_stage ? `Start -> ${def.start_stage}` : "Select start stage",
+            trigger: {
+              id: "manual",
+              type: "manual",
+              enabled: true,
+              label: "Manual Launch",
+              workflow: def.id,
+            },
+          },
+        ];
 
-  const startHandleKey = makeHandleKey("trigger", "start");
-  if (!disconnectedSet.has(startHandleKey) && def.start_stage && stageIds.has(def.start_stage)) {
-    edges.push({
-      id: `edge:trigger:start`,
-      fromId: "trigger",
-      sourceHandle: "start",
-      toId: `stage:${def.start_stage}`,
-      label: "start",
-      meta: {
-        ownerNodeId: "trigger",
+  for (const tEntry of triggerList) {
+    nodes.push({
+      id: tEntry.nodeId,
+      kind: "trigger",
+      title: tEntry.title,
+      subtitle: tEntry.subtitle,
+      trigger: tEntry.trigger,
+      handles: [{ id: "start", label: "Start", kind: "source" }],
+    });
+
+    const startHandleKey = makeHandleKey(tEntry.nodeId, "start");
+    if (!disconnectedSet.has(startHandleKey) && def.start_stage && stageIds.has(def.start_stage)) {
+      edges.push({
+        id: `edge:${tEntry.nodeId}:start`,
+        fromId: tEntry.nodeId,
         sourceHandle: "start",
-        connKind: "start",
+        toId: `stage:${def.start_stage}`,
         label: "start",
-      },
-    });
-  } else {
-    incompleteConnections.push({
-      key: startHandleKey,
-      nodeId: "trigger",
-      handleId: "start",
-      message: "Trigger is not connected to a start Stage.",
-    });
+        meta: {
+          ownerNodeId: tEntry.nodeId,
+          sourceHandle: "start",
+          connKind: "start",
+          label: "start",
+        },
+      });
+    } else {
+      incompleteConnections.push({
+        key: startHandleKey,
+        nodeId: tEntry.nodeId,
+        handleId: "start",
+        message: `Trigger "${tEntry.title}" is not connected to a start Stage.`,
+      });
+    }
   }
 
   const pushTerminalNode = (
@@ -749,6 +983,8 @@ export function projectWorkflowToCanvas(
       connKind: ProjectedConnectionMeta["connKind"],
       outcomeKey?: string,
       isErrorEdge = false,
+      targetIndex = 0,
+      multiTarget = false,
     ) => {
       const hKey = makeHandleKey(stageNodeId, handleId);
       if (disconnectedSet.has(hKey)) {
@@ -761,12 +997,16 @@ export function projectWorkflowToCanvas(
         return;
       }
 
+      const uniqueConnKey = multiTarget ? `${connKey}:${targetIndex}` : connKey;
+
       if (transition.type === "stage") {
         const stTrans = transition as AnimusStageTransition;
         const bounded = stTrans.max_attempts ? `max ${stTrans.max_attempts}` : undefined;
         if (stageIds.has(stTrans.stage)) {
           edges.push({
-            id: `edge:${stageNodeId}:${handleId}`,
+            id: multiTarget
+              ? `edge:${stageNodeId}:${handleId}:${targetIndex}->stage:${stTrans.stage}`
+              : `edge:${stageNodeId}:${handleId}`,
             fromId: stageNodeId,
             sourceHandle: handleId,
             toId: `stage:${stTrans.stage}`,
@@ -779,6 +1019,7 @@ export function projectWorkflowToCanvas(
               sourceHandle: handleId,
               connKind,
               outcomeKey,
+              targetIndex,
               bounded,
               isErrorEdge,
               label,
@@ -795,12 +1036,14 @@ export function projectWorkflowToCanvas(
 
         if (stTrans.on_limit) {
           const limitHandleId = `limit:${outcomeKey ?? connKey}`;
-          stageHandles.push({
-            id: limitHandleId,
-            label: `${label} limit`,
-            kind: "source",
-            isError: true,
-          });
+          if (!stageHandles.some((h) => h.id === limitHandleId)) {
+            stageHandles.push({
+              id: limitHandleId,
+              label: `${label} limit`,
+              kind: "source",
+              isError: true,
+            });
+          }
           const limitKey = makeHandleKey(stageNodeId, limitHandleId);
           if (disconnectedSet.has(limitKey)) {
             incompleteConnections.push({
@@ -812,7 +1055,7 @@ export function projectWorkflowToCanvas(
           } else if (stTrans.on_limit.type === "escalation") {
             pushEscalationNode(
               stage.id,
-              `${connKey}:on_limit`,
+              `${uniqueConnKey}:on_limit`,
               limitHandleId,
               `${label} limit`,
               stTrans.on_limit,
@@ -824,7 +1067,7 @@ export function projectWorkflowToCanvas(
             pushTerminalNode(
               stageNodeId,
               stage.id,
-              `${connKey}:on_limit`,
+              `${uniqueConnKey}:on_limit`,
               limitHandleId,
               `${label} limit`,
               stTrans.on_limit,
@@ -841,7 +1084,7 @@ export function projectWorkflowToCanvas(
       if (transition.type === "escalation") {
         pushEscalationNode(
           stage.id,
-          connKey,
+          uniqueConnKey,
           handleId,
           label,
           transition,
@@ -855,7 +1098,7 @@ export function projectWorkflowToCanvas(
       pushTerminalNode(
         stageNodeId,
         stage.id,
-        connKey,
+        uniqueConnKey,
         handleId,
         label,
         transition,
@@ -873,16 +1116,33 @@ export function projectWorkflowToCanvas(
           ? spec.key === "otherwise"
             ? "otherwise"
             : "branch"
-          : "outcome";
-      connectStageTransition(
-        spec.handleId,
-        spec.key,
-        spec.label,
-        spec.transition,
-        connKind,
-        spec.key,
-        false,
-      );
+          : spec.handleId === "next"
+            ? "next"
+            : "outcome";
+      if (spec.targets.length === 0) {
+        const hKey = makeHandleKey(stageNodeId, spec.handleId);
+        incompleteConnections.push({
+          key: hKey,
+          nodeId: stageNodeId,
+          handleId: spec.handleId,
+          message: `Stage "${stage.name || stage.id}" (${spec.label}) has no outgoing connection.`,
+        });
+      } else {
+        const multi = spec.targets.length > 1;
+        spec.targets.forEach((target, targetIdx) => {
+          connectStageTransition(
+            spec.handleId,
+            spec.key,
+            spec.label,
+            target,
+            connKind,
+            spec.key,
+            false,
+            targetIdx,
+            multi,
+          );
+        });
+      }
     }
 
     if (stage.on_error?.transition) {
@@ -1017,14 +1277,20 @@ export function computeDefaultCanvasPositions(
     colGroups.set(col, list);
   }
 
-  const colSpacing = 390;
-  const rowSpacing = 340;
+  const colSpacing = 410;
+  const rowSpacing = 360;
   const padX = 48;
   const padY = 84;
 
-  const positions: Record<string, CanvasPoint> = {
-    trigger: { x: padX, y: padY },
-  };
+  const positions: Record<string, CanvasPoint> = {};
+  const triggerNodes = nodes.filter((n) => n.kind === "trigger");
+  if (triggerNodes.length === 0) {
+    positions.trigger = { x: padX, y: padY };
+  } else {
+    triggerNodes.forEach((tn, idx) => {
+      positions[tn.id] = { x: padX, y: padY + idx * 240 };
+    });
+  }
 
   const colNextRow = new Map<number, number>();
   const reserveSlot = (col: number): number => {
@@ -1075,10 +1341,27 @@ export function computeDefaultCanvasPositions(
   return positions;
 }
 
+function appendTargetToArray(
+  current: AnimusWorkflowTransitionTarget[],
+  target: AnimusWorkflowTransitionTarget,
+  replaceTerminalOrEmpty: boolean,
+): AnimusWorkflowTransitionTarget[] {
+  if (replaceTerminalOrEmpty) return [target];
+  if (
+    target.type === "stage" &&
+    current.some((t) => t.type === "stage" && t.stage === target.stage)
+  ) {
+    return current;
+  }
+  const filtered = current.filter((t) => t.type === "stage" || t.type === "escalation");
+  return [...filtered, target];
+}
+
 function updateStageTransitionAtHandle(
   stage: AnimusWorkflowStage,
   handleId: string,
   updater: (prev: AnimusWorkflowTransitionTarget) => AnimusWorkflowTransitionTarget,
+  options: { appendFanOut?: boolean } = {},
 ): AnimusWorkflowStage {
   if (handleId === "on_error") {
     const current = stage.on_error?.transition ?? { type: "terminal", status: "failed" };
@@ -1088,47 +1371,92 @@ function updateStageTransitionAtHandle(
     };
   }
 
+  if (handleId === "next" && stage.kind !== "condition") {
+    const currentList = stage.next ?? [];
+    const basePrev = currentList[0] ?? { type: "terminal", status: "completed" };
+    const nextTarget = updater(basePrev);
+    const nextList = options.appendFanOut
+      ? appendTargetToArray(currentList, nextTarget, nextTarget.type === "terminal")
+      : [nextTarget];
+    return {
+      ...stage,
+      next: nextList,
+    };
+  }
+
   if (handleId.startsWith("limit:")) {
     const key = handleId.slice("limit:".length);
     if (stage.kind === "condition") {
-      if (key === "otherwise" && stage.otherwise.transition.type === "stage") {
-        const currentLimit = stage.otherwise.transition.on_limit ?? {
+      if (key === "otherwise") {
+        const currentTargets = getTransitionTargetsClient(stage.otherwise);
+        const firstStage = currentTargets.find(
+          (t): t is AnimusStageTransition => t.type === "stage",
+        );
+        if (!firstStage) return stage;
+        const currentLimit = firstStage.on_limit ?? {
           type: "terminal",
           status: "failed",
         };
         const updatedLimit = updater(currentLimit);
         if (updatedLimit.type === "stage") return stage;
+        const updatedStage: AnimusStageTransition = { ...firstStage, on_limit: updatedLimit };
         return {
           ...stage,
           otherwise: {
             ...stage.otherwise,
-            transition: { ...stage.otherwise.transition, on_limit: updatedLimit },
+            ...(stage.otherwise.next
+              ? {
+                  next: stage.otherwise.next.map((t) => (t === firstStage ? updatedStage : t)),
+                }
+              : { transition: updatedStage }),
           },
         };
       }
       return {
         ...stage,
         branches: stage.branches.map((b) => {
-          if (b.id !== key || b.transition.type !== "stage") return b;
-          const currentLimit = b.transition.on_limit ?? { type: "terminal", status: "failed" };
+          if (b.id !== key) return b;
+          const currentTargets = getTransitionTargetsClient(b);
+          const firstStage = currentTargets.find(
+            (t): t is AnimusStageTransition => t.type === "stage",
+          );
+          if (!firstStage) return b;
+          const currentLimit = firstStage.on_limit ?? { type: "terminal", status: "failed" };
           const updatedLimit = updater(currentLimit);
           if (updatedLimit.type === "stage") return b;
-          return { ...b, transition: { ...b.transition, on_limit: updatedLimit } };
+          const updatedStage: AnimusStageTransition = { ...firstStage, on_limit: updatedLimit };
+          return {
+            ...b,
+            ...(b.next
+              ? { next: b.next.map((t) => (t === firstStage ? updatedStage : t)) }
+              : { transition: updatedStage }),
+          };
         }),
       };
     }
     const existing = stage.outcomes[key];
-    if (!existing || existing.transition.type !== "stage") return stage;
-    const currentLimit = existing.transition.on_limit ?? { type: "terminal", status: "failed" };
+    const currentTargets =
+      stage.next !== undefined ? stage.next : getTransitionTargetsClient(existing);
+    const firstStage = currentTargets.find((t): t is AnimusStageTransition => t.type === "stage");
+    if (!firstStage) return stage;
+    const currentLimit = firstStage.on_limit ?? { type: "terminal", status: "failed" };
     const updatedLimit = updater(currentLimit);
     if (updatedLimit.type === "stage") return stage;
+    const updatedStage: AnimusStageTransition = { ...firstStage, on_limit: updatedLimit };
+    if (stage.next !== undefined) {
+      return {
+        ...stage,
+        next: stage.next.map((t) => (t === firstStage ? updatedStage : t)),
+      };
+    }
+    if (!existing) return stage;
     return {
       ...stage,
       outcomes: {
         ...stage.outcomes,
         [key]: {
           ...existing,
-          transition: { ...existing.transition, on_limit: updatedLimit },
+          transition: updatedStage,
         },
       },
     } as AnimusWorkflowStage;
@@ -1136,33 +1464,62 @@ function updateStageTransitionAtHandle(
 
   if (stage.kind === "condition") {
     if (handleId === "otherwise") {
-      return {
-        ...stage,
-        otherwise: {
-          ...stage.otherwise,
-          transition: updater(stage.otherwise.transition),
-        },
-      };
+      const currentList = getTransitionTargetsClient(stage.otherwise);
+      const basePrev = currentList[0] ?? { type: "terminal", status: "failed" };
+      const nextTarget = updater(basePrev);
+      if (options.appendFanOut) {
+        const nextList = appendTargetToArray(currentList, nextTarget, false);
+        if (nextList.length > 1) {
+          const { transition: _t, ...restOtherwise } = stage.otherwise;
+          return { ...stage, otherwise: { ...restOtherwise, next: nextList } };
+        }
+        return {
+          ...stage,
+          otherwise: {
+            ...stage.otherwise,
+            ...(stage.otherwise.next ? { next: nextList } : { transition: nextList[0]! }),
+          },
+        };
+      }
+      const { next: _n, ...restOtherwise } = stage.otherwise;
+      return { ...stage, otherwise: { ...restOtherwise, transition: nextTarget } };
     }
     const branchId = handleId.startsWith("branch:") ? handleId.slice("branch:".length) : handleId;
     return {
       ...stage,
-      branches: stage.branches.map((b) =>
-        b.id === branchId ? { ...b, transition: updater(b.transition) } : b,
-      ),
+      branches: stage.branches.map((b) => {
+        if (b.id !== branchId) return b;
+        const currentList = getTransitionTargetsClient(b);
+        const basePrev = currentList[0] ?? { type: "terminal", status: "completed" };
+        const nextTarget = updater(basePrev);
+        if (options.appendFanOut) {
+          const nextList = appendTargetToArray(currentList, nextTarget, false);
+          if (nextList.length > 1) {
+            const { transition: _t, ...restBranch } = b;
+            return { ...restBranch, next: nextList };
+          }
+          return {
+            ...b,
+            ...(b.next ? { next: nextList } : { transition: nextList[0]! }),
+          };
+        }
+        const { next: _n, ...restBranch } = b;
+        return { ...restBranch, transition: nextTarget };
+      }),
     };
   }
 
   const outcomeKey = handleId.startsWith("outcome:") ? handleId.slice("outcome:".length) : handleId;
   const existing = stage.outcomes[outcomeKey];
   if (!existing) return stage;
+  const prev = existing.transition ?? { type: "terminal", status: "completed" };
   return {
     ...stage,
     outcomes: {
       ...stage.outcomes,
       [outcomeKey]: {
         ...existing,
-        transition: updater(existing.transition),
+        transition: updater(prev),
       },
     },
   } as AnimusWorkflowStage;
@@ -1181,10 +1538,16 @@ export function applyCanvasConnect(
   if (targetNodeId.startsWith("stage:")) {
     const targetStageId = targetNodeId.slice("stage:".length);
 
-    if (sourceNodeId === "trigger" && sourceHandle === "start") {
+    if (
+      (sourceNodeId === "trigger" || sourceNodeId.startsWith("trigger:")) &&
+      sourceHandle === "start"
+    ) {
       return {
         definition: { ...def, start_stage: targetStageId },
-        draftState: { ...draftState, disconnectedHandles: nextDisconnected },
+        draftState: {
+          ...draftState,
+          disconnectedHandles: draftState.disconnectedHandles.filter((k) => !k.endsWith("::start")),
+        },
       };
     }
 
@@ -1197,16 +1560,25 @@ export function applyCanvasConnect(
           error: "Retry limit (on_limit) must connect to an Approval or Output node.",
         };
       }
+      const isFanOutCapable =
+        sourceHandle === "next" ||
+        sourceHandle === "otherwise" ||
+        sourceHandle.startsWith("branch:");
+      const wasExplicitlyDisconnected = draftState.disconnectedHandles.includes(handleKey);
       return {
         definition: {
           ...def,
           stages: def.stages.map((s) =>
             s.id !== ownerStageId
               ? s
-              : updateStageTransitionAtHandle(s, sourceHandle, (prev) =>
-                  prev.type === "stage"
-                    ? { ...prev, stage: targetStageId }
-                    : { type: "stage", stage: targetStageId },
+              : updateStageTransitionAtHandle(
+                  s,
+                  sourceHandle,
+                  (prev) =>
+                    prev.type === "stage"
+                      ? { ...prev, stage: targetStageId }
+                      : { type: "stage", stage: targetStageId },
+                  { appendFanOut: isFanOutCapable && !wasExplicitlyDisconnected },
                 ),
           ),
         },
@@ -1347,6 +1719,92 @@ export function applyCanvasDisconnect(
   };
 }
 
+/**
+ * Removes a single edge cleanly: for multi-target `next` fan-out arrays, removes only
+ * the targeted transition at `targetIndex`; otherwise disconnects the handle.
+ */
+export function removeCanvasEdge(
+  def: AnimusWorkflowDefinition,
+  draftState: CanvasDraftState,
+  edge: ProjectedCanvasEdge,
+): { definition: AnimusWorkflowDefinition; draftState: CanvasDraftState } {
+  if (
+    edge.fromId.startsWith("stage:") &&
+    edge.meta.targetIndex !== undefined &&
+    (edge.sourceHandle === "next" ||
+      edge.sourceHandle === "otherwise" ||
+      edge.sourceHandle.startsWith("branch:"))
+  ) {
+    const ownerStageId = edge.fromId.slice("stage:".length);
+    const idx = edge.meta.targetIndex;
+    const ownerStage = def.stages.find((s) => s.id === ownerStageId);
+    if (ownerStage) {
+      if (edge.sourceHandle === "next" && ownerStage.kind !== "condition") {
+        const list = ownerStage.next ?? [];
+        if (list.length > 1) {
+          const nextList = list.filter((_, i) => i !== idx);
+          return {
+            definition: {
+              ...def,
+              stages: def.stages.map((s) =>
+                s.id === ownerStageId ? ({ ...s, next: nextList } as AnimusWorkflowStage) : s,
+              ),
+            },
+            draftState,
+          };
+        }
+      } else if (ownerStage.kind === "condition") {
+        if (edge.sourceHandle === "otherwise") {
+          const list = getTransitionTargetsClient(ownerStage.otherwise);
+          if (list.length > 1) {
+            const nextList = list.filter((_, i) => i !== idx);
+            const { transition: _t, ...rest } = ownerStage.otherwise;
+            return {
+              definition: {
+                ...def,
+                stages: def.stages.map((s) =>
+                  s.id === ownerStageId && s.kind === "condition"
+                    ? { ...s, otherwise: { ...rest, next: nextList } }
+                    : s,
+                ),
+              },
+              draftState,
+            };
+          }
+        } else if (edge.sourceHandle.startsWith("branch:")) {
+          const branchId = edge.sourceHandle.slice("branch:".length);
+          const branch = ownerStage.branches.find((b) => b.id === branchId);
+          const list = getTransitionTargetsClient(branch);
+          if (branch && list.length > 1) {
+            const nextList = list.filter((_, i) => i !== idx);
+            const { transition: _t, ...rest } = branch;
+            return {
+              definition: {
+                ...def,
+                stages: def.stages.map((s) =>
+                  s.id === ownerStageId && s.kind === "condition"
+                    ? {
+                        ...s,
+                        branches: s.branches.map((b) =>
+                          b.id === branchId ? { ...rest, next: nextList } : b,
+                        ),
+                      }
+                    : s,
+                ),
+              },
+              draftState,
+            };
+          }
+        }
+      }
+    }
+  }
+  return {
+    definition: def,
+    draftState: applyCanvasDisconnect(draftState, edge.fromId, edge.sourceHandle),
+  };
+}
+
 export function deriveWorkflowGraph(def: AnimusWorkflowDefinition) {
   const projected = projectWorkflowToCanvas(def, EMPTY_CANVAS_DRAFT_STATE);
   return {
@@ -1354,6 +1812,183 @@ export function deriveWorkflowGraph(def: AnimusWorkflowDefinition) {
     escalations: projected.nodes.filter((n) => n.kind === "approval"),
     terminals: projected.nodes.filter((n) => n.kind === "output"),
   };
+}
+
+export interface TriggerFieldDescriptorClient {
+  field: string;
+  label: string;
+  type: AnimusWorkflowValueType;
+  options?: string[];
+  description: string;
+  triggerTypes: Array<AnimusTriggerConfig["type"]>;
+}
+
+export const TRIGGER_FIELD_CATALOG_CLIENT: TriggerFieldDescriptorClient[] = [
+  {
+    field: "prompt",
+    label: "Prompt",
+    type: "text",
+    description: "Rendered Trigger prompt.",
+    triggerTypes: ["manual", "github_poll", "cron", "webhook"],
+  },
+  {
+    field: "trigger_type",
+    label: "Trigger Type",
+    type: "text",
+    description: "Trigger source kind (manual, cron, webhook, github_poll).",
+    triggerTypes: ["manual", "github_poll", "cron", "webhook"],
+  },
+  {
+    field: "trigger_id",
+    label: "Trigger ID",
+    type: "text",
+    description: "Configured Trigger identifier.",
+    triggerTypes: ["manual", "github_poll", "cron", "webhook"],
+  },
+  {
+    field: "schedule",
+    label: "Cron Expression",
+    type: "text",
+    description: "Cron schedule string.",
+    triggerTypes: ["cron"],
+  },
+  {
+    field: "source",
+    label: "Webhook Source",
+    type: "text",
+    description: "Webhook origin (generic, sentry, github).",
+    triggerTypes: ["webhook"],
+  },
+  {
+    field: "external_ref",
+    label: "External Ref",
+    type: "text",
+    description: "External reference identifier.",
+    triggerTypes: ["webhook", "github_poll"],
+  },
+  {
+    field: "event",
+    label: "Event Name",
+    type: "text",
+    description: "Incoming webhook event key.",
+    triggerTypes: ["webhook"],
+  },
+  {
+    field: "title",
+    label: "Event Title",
+    type: "text",
+    description: "Event title or summary.",
+    triggerTypes: ["webhook"],
+  },
+  {
+    field: "url",
+    label: "Event URL",
+    type: "text",
+    description: "Link to the upstream event.",
+    triggerTypes: ["webhook"],
+  },
+  {
+    field: "severity",
+    label: "Severity",
+    type: "text",
+    description: "Optional event severity.",
+    triggerTypes: ["webhook"],
+  },
+  {
+    field: "repo",
+    label: "Repository",
+    type: "text",
+    description: "GitHub owner/repo slug.",
+    triggerTypes: ["github_poll"],
+  },
+  {
+    field: "issue_number",
+    label: "Issue Number",
+    type: "number",
+    description: "GitHub issue number.",
+    triggerTypes: ["github_poll"],
+  },
+  {
+    field: "issue_title",
+    label: "Issue Title",
+    type: "text",
+    description: "GitHub issue title.",
+    triggerTypes: ["github_poll"],
+  },
+  {
+    field: "issue_body",
+    label: "Issue Body",
+    type: "text",
+    description: "GitHub issue markdown body.",
+    triggerTypes: ["github_poll"],
+  },
+  {
+    field: "issue_url",
+    label: "Issue URL",
+    type: "text",
+    description: "GitHub issue HTML URL.",
+    triggerTypes: ["github_poll"],
+  },
+  {
+    field: "labels",
+    label: "Labels",
+    type: "text",
+    description: "Comma-separated issue labels.",
+    triggerTypes: ["github_poll"],
+  },
+];
+
+export function buildTriggerForType(
+  type: "manual" | "cron" | "webhook" | "github_poll",
+  options: {
+    id: string;
+    workflow?: string;
+    enabled?: boolean;
+    defaultRepo?: string;
+  },
+): AnimusTriggerConfig {
+  const enabled = options.enabled ?? true;
+  switch (type) {
+    case "cron":
+      return {
+        id: options.id,
+        type: "cron",
+        enabled,
+        schedule: "0 * * * *",
+        action: "run",
+        prompt: options.workflow ? `Run ${options.workflow}` : "Scheduled Run",
+        workflow: options.workflow,
+      };
+    case "webhook":
+      return {
+        id: options.id,
+        type: "webhook",
+        enabled,
+        source: "generic",
+        workflow: options.workflow,
+      };
+    case "github_poll":
+      return {
+        id: options.id,
+        type: "github_poll",
+        enabled,
+        interval_seconds: 60,
+        repo: options.defaultRepo || "owner/repo",
+        query: "is:issue is:open label:animus:ready",
+        events: ["issue_opened"],
+        merge_comment_patterns: ["^lgtm\\b", "^/merge\\b"],
+        workflow: options.workflow,
+        comment_on_escalation: true,
+      };
+    case "manual":
+      return {
+        id: options.id,
+        type: "manual",
+        enabled,
+        label: "Manual Launch",
+        workflow: options.workflow,
+      };
+  }
 }
 
 export function collectOutputSourcesForStage(
@@ -1394,6 +2029,14 @@ export function collectOutputSourcesForStage(
           artifactKind: out.artifactKind,
         });
       }
+      items.push({
+        stageId: stage.id,
+        stageName: stage.name,
+        field: "outcome",
+        label: `${stage.name}.outcome`,
+        type: "enum",
+        options: (desc?.outcomes ?? []).map((o) => o.name),
+      });
     } else if (stage.kind === "agent") {
       for (const out of stage.outputs ?? []) {
         items.push({
@@ -1415,6 +2058,14 @@ export function collectOutputSourcesForStage(
           type: "text",
         });
       }
+      items.push({
+        stageId: stage.id,
+        stageName: stage.name,
+        field: "outcome",
+        label: `${stage.name}.outcome`,
+        type: "enum",
+        options: Object.keys(stage.outcomes ?? {}),
+      });
     } else {
       items.push({
         stageId: stage.id,

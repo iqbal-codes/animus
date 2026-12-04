@@ -205,14 +205,14 @@ export type WorkflowTransitionTarget = z.infer<typeof workflowTransitionTargetSc
 export const agentOutcomeSchema = z.object({
   description: z.string().optional(),
   required_evidence: z.array(artifactAssertionSchema).optional(),
-  transition: workflowTransitionTargetSchema,
+  transition: workflowTransitionTargetSchema.optional(),
 });
 
 export type AgentOutcome = z.infer<typeof agentOutcomeSchema>;
 
 export const actionOutcomeSchema = z.object({
   description: z.string().optional(),
-  transition: workflowTransitionTargetSchema,
+  transition: workflowTransitionTargetSchema.optional(),
 });
 
 export type ActionOutcome = z.infer<typeof actionOutcomeSchema>;
@@ -228,6 +228,7 @@ export const agentStageSchema = z.object({
   outputs: z.array(agentOutputFieldSchema).optional(),
   required_evidence: z.array(artifactAssertionSchema).default([]),
   outcomes: z.record(workflowSlugSchema, agentOutcomeSchema),
+  next: z.array(workflowTransitionTargetSchema).min(1).optional(),
   on_error: z
     .object({
       transition: workflowTransitionTargetSchema,
@@ -243,7 +244,8 @@ export const actionStageSchema = z.object({
   kind: z.literal("action"),
   action: z.enum(BUILTIN_ACTION_IDS),
   inputs: z.record(z.string(), z.unknown()).default({}),
-  outcomes: z.record(workflowSlugSchema, actionOutcomeSchema),
+  outcomes: z.record(workflowSlugSchema, actionOutcomeSchema).default({}),
+  next: z.array(workflowTransitionTargetSchema).min(1).optional(),
   on_error: z
     .object({
       transition: workflowTransitionTargetSchema,
@@ -271,15 +273,58 @@ export const conditionRuleSchema = z.object({
 
 export type ConditionRule = z.infer<typeof conditionRuleSchema>;
 
-export const conditionBranchSchema = z.object({
-  id: workflowSlugSchema,
-  label: z.string().min(1).optional(),
-  match: z.enum(["all", "any"]).default("all"),
-  rules: z.array(conditionRuleSchema).min(1),
-  transition: workflowTransitionTargetSchema,
-});
+function refineSingleOrFanoutTransition(
+  val: { transition?: WorkflowTransitionTarget; next?: WorkflowTransitionTarget[] },
+  ctx: z.RefinementCtx,
+  missingMessage: string,
+) {
+  if (val.transition && val.next) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["next"],
+      message: "Provide either `transition` or `next`, not both.",
+    });
+  } else if (!val.transition && (!val.next || val.next.length === 0)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["transition"],
+      message: missingMessage,
+    });
+  }
+}
+
+export const conditionBranchSchema = z
+  .object({
+    id: workflowSlugSchema,
+    label: z.string().min(1).optional(),
+    match: z.enum(["all", "any"]).default("all"),
+    rules: z.array(conditionRuleSchema).min(1),
+    transition: workflowTransitionTargetSchema.optional(),
+    next: z.array(workflowTransitionTargetSchema).min(1).optional(),
+  })
+  .superRefine((val, ctx) =>
+    refineSingleOrFanoutTransition(
+      val,
+      ctx,
+      "Condition branch must define `transition` or `next`.",
+    ),
+  );
 
 export type ConditionBranch = z.infer<typeof conditionBranchSchema>;
+
+export const conditionOtherwiseSchema = z
+  .object({
+    label: z.string().min(1).optional(),
+    transition: workflowTransitionTargetSchema.optional(),
+    next: z.array(workflowTransitionTargetSchema).min(1).optional(),
+  })
+  .superRefine((val, ctx) =>
+    refineSingleOrFanoutTransition(
+      val,
+      ctx,
+      "Condition fallback must define `transition` or `next`.",
+    ),
+  );
 
 export const conditionStageSchema = z.object({
   id: workflowSlugSchema,
@@ -287,10 +332,7 @@ export const conditionStageSchema = z.object({
   kind: z.literal("condition"),
   inputs: z.record(z.string(), conditionInputSchema).default({}),
   branches: z.array(conditionBranchSchema).default([]),
-  otherwise: z.object({
-    label: z.string().min(1).optional(),
-    transition: workflowTransitionTargetSchema,
-  }),
+  otherwise: conditionOtherwiseSchema,
   on_error: z
     .object({
       transition: workflowTransitionTargetSchema,
@@ -309,7 +351,7 @@ export const workflowStageSchema = z.discriminatedUnion("kind", [
 export type WorkflowStage = z.infer<typeof workflowStageSchema>;
 
 export const workflowYamlSchema = z.object({
-  version: z.union([z.literal(1), z.literal(2)]).default(1),
+  version: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1),
   id: workflowSlugSchema,
   name: z.string().min(1),
   description: z.string().default(""),
@@ -328,6 +370,21 @@ export type WorkflowYaml = z.infer<typeof workflowYamlSchema>;
 export interface LoadedWorkflow extends WorkflowYaml {
   sourceFile: string;
   yaml: string;
+}
+
+export function getTransitionTargets(spec: {
+  transition?: WorkflowTransitionTarget;
+  next?: WorkflowTransitionTarget[];
+}): WorkflowTransitionTarget[] {
+  if (spec.next && spec.next.length > 0) return spec.next;
+  if (spec.transition) return [spec.transition];
+  return [];
+}
+
+export function getStageContinuationTargets(
+  stage: AgentStage | ActionStage,
+): WorkflowTransitionTarget[] | null {
+  return stage.next && stage.next.length > 0 ? stage.next : null;
 }
 
 function transitionUsesV2Features(transition: WorkflowTransitionTarget): boolean {
@@ -357,14 +414,14 @@ export function usesWorkflowV2Features(definition: WorkflowYaml): boolean {
         }
       }
       for (const outcome of Object.values(stage.outcomes)) {
-        if (transitionUsesV2Features(outcome.transition)) return true;
+        if (outcome.transition && transitionUsesV2Features(outcome.transition)) return true;
       }
     } else {
       for (const val of Object.values(stage.inputs)) {
         if (isWorkflowValueRef(val)) return true;
       }
       for (const outcome of Object.values(stage.outcomes)) {
-        if (transitionUsesV2Features(outcome.transition)) return true;
+        if (outcome.transition && transitionUsesV2Features(outcome.transition)) return true;
       }
     }
     if (stage.on_error && transitionUsesV2Features(stage.on_error.transition)) {
@@ -374,25 +431,265 @@ export function usesWorkflowV2Features(definition: WorkflowYaml): boolean {
   return false;
 }
 
+export function usesWorkflowV3Features(definition: WorkflowYaml): boolean {
+  for (const stage of definition.stages) {
+    if (stage.kind === "condition") {
+      if (stage.branches.some((b) => Boolean(b.next && b.next.length > 0))) return true;
+      if (stage.otherwise.next && stage.otherwise.next.length > 0) return true;
+      continue;
+    }
+    if (stage.next && stage.next.length > 0) return true;
+  }
+  return false;
+}
+
 export function normalizeWorkflowVersion(definition: WorkflowYaml): WorkflowYaml {
-  const nextVersion: 1 | 2 = definition.version === 2 || usesWorkflowV2Features(definition) ? 2 : 1;
+  const nextVersion: 1 | 2 | 3 =
+    definition.version === 3 || usesWorkflowV3Features(definition)
+      ? 3
+      : definition.version === 2 || usesWorkflowV2Features(definition)
+        ? 2
+        : 1;
   return nextVersion === definition.version ? definition : { ...definition, version: nextVersion };
+}
+
+function preserveLoopKeyOnConversion(
+  fromStageId: string,
+  transition: WorkflowTransitionTarget,
+): WorkflowTransitionTarget {
+  if (transition.type === "stage") {
+    return {
+      ...transition,
+      ...(typeof transition.max_attempts === "number" && !transition.loop_key
+        ? { loop_key: `${fromStageId}->${transition.stage}` }
+        : {}),
+      ...(transition.on_limit
+        ? {
+            on_limit: preserveLoopKeyOnConversion(
+              fromStageId,
+              transition.on_limit,
+            ) as typeof transition.on_limit,
+          }
+        : {}),
+    };
+  }
+  if (transition.type === "escalation" && transition.options) {
+    return {
+      ...transition,
+      options: transition.options.map((opt) => ({
+        ...opt,
+        transition:
+          opt.transition.type === "stage"
+            ? {
+                ...opt.transition,
+                ...((typeof opt.transition.extra_attempts === "number" ||
+                  typeof opt.transition.max_attempts === "number") &&
+                !opt.transition.loop_key
+                  ? { loop_key: `${fromStageId}->${opt.transition.stage}` }
+                  : {}),
+              }
+            : opt.transition,
+      })),
+    };
+  }
+  return transition;
+}
+
+/**
+ * Convert a v1/v2 Workflow with outcome-specific routing into v3 single-continuation
+ * Stages and explicit Condition nodes while preserving destinations, evidence requirements,
+ * error recovery, loop limits, and Escalations.
+ */
+export function convertWorkflowToV3(definition: WorkflowYaml): {
+  definition: WorkflowYaml;
+  converted: boolean;
+} {
+  const usedIds = new Set(definition.stages.map((s) => s.id));
+  const pickConditionId = (base: string): string => {
+    const stem = `${base}_route`.replace(/[^a-z0-9-_]/g, "_");
+    let candidate = stem;
+    let n = 2;
+    while (usedIds.has(candidate)) {
+      candidate = `${stem}_${n}`;
+      n += 1;
+    }
+    usedIds.add(candidate);
+    return candidate;
+  };
+
+  let converted = definition.version !== 3;
+  const nextStages: WorkflowStage[] = [];
+
+  for (const stage of definition.stages) {
+    if (stage.kind === "condition") {
+      nextStages.push(stage);
+      continue;
+    }
+    if (stage.next && stage.next.length > 0) {
+      // Already uses v3 continuation; strip any redundant transition fields if present.
+      const cleanedOutcomes: Record<string, AgentOutcome> = {};
+      for (const [k, v] of Object.entries(stage.outcomes)) {
+        const { transition: _t, ...rest } = v;
+        if (
+          rest.description !== undefined ||
+          (rest as AgentOutcome).required_evidence !== undefined
+        ) {
+          cleanedOutcomes[k] = rest;
+        }
+      }
+      nextStages.push(
+        stage.kind === "agent"
+          ? {
+              ...stage,
+              outcomes: Object.keys(cleanedOutcomes).length > 0 ? cleanedOutcomes : stage.outcomes,
+            }
+          : { ...stage, outcomes: {} },
+      );
+      continue;
+    }
+
+    const entries = Object.entries(stage.outcomes).filter(([, spec]) => Boolean(spec.transition));
+    if (entries.length === 0) {
+      nextStages.push(stage);
+      continue;
+    }
+
+    converted = true;
+    const serializedTransitions = entries.map(([, spec]) => JSON.stringify(spec.transition));
+    const allSame = serializedTransitions.every((s) => s === serializedTransitions[0]);
+
+    if (allSame) {
+      const target = preserveLoopKeyOnConversion(stage.id, entries[0]![1].transition!);
+      if (stage.kind === "agent") {
+        const cleanedOutcomes: Record<string, AgentOutcome> = {};
+        for (const [k, v] of Object.entries(stage.outcomes)) {
+          const { transition: _t, ...rest } = v;
+          cleanedOutcomes[k] = rest;
+        }
+        nextStages.push({
+          ...stage,
+          outcomes: cleanedOutcomes,
+          next: [target],
+        });
+      } else {
+        nextStages.push({
+          ...stage,
+          outcomes: {},
+          next: [target],
+        });
+      }
+      continue;
+    }
+
+    // Multiple distinct outcomes -> insert an explicit Condition Stage immediately after.
+    const condId = pickConditionId(stage.id);
+    const outcomeNames = entries.map(([name]) => name);
+    const branches: ConditionBranch[] = entries.map(([outcomeName, spec]) => ({
+      id: outcomeName.replace(/[^a-z0-9-_]/g, "_").replace(/^[^a-z0-9]+/, "") || "branch",
+      label: outcomeName,
+      match: "all",
+      rules: [{ input: "outcome", operator: "eq", value: outcomeName }],
+      transition: preserveLoopKeyOnConversion(stage.id, spec.transition!),
+    }));
+
+    // Ensure unique branch IDs within the Condition Stage.
+    const seenBranchIds = new Set<string>();
+    for (const branch of branches) {
+      let candidate = branch.id === "otherwise" ? "outcome_otherwise" : branch.id;
+      let idx = 2;
+      while (seenBranchIds.has(candidate) || candidate === "otherwise") {
+        candidate = `${branch.id}_${idx}`;
+        idx += 1;
+      }
+      seenBranchIds.add(candidate);
+      branch.id = candidate;
+    }
+
+    const condStage: ConditionStage = {
+      id: condId,
+      name: `${stage.name} Route`,
+      kind: "condition",
+      inputs: {
+        outcome: {
+          type: "enum",
+          options: outcomeNames,
+          required: true,
+          value: {
+            kind: "ref",
+            source: "stage_output",
+            stage: stage.id,
+            field: "outcome",
+          },
+        },
+      },
+      branches,
+      otherwise: {
+        label: "Unhandled outcome",
+        transition: {
+          type: "terminal",
+          status: "failed",
+          summary: `Unhandled outcome from Stage "${stage.name}".`,
+        },
+      },
+    };
+
+    if (stage.kind === "agent") {
+      const cleanedOutcomes: Record<string, AgentOutcome> = {};
+      for (const [k, v] of Object.entries(stage.outcomes)) {
+        const { transition: _t, ...rest } = v;
+        cleanedOutcomes[k] = rest;
+      }
+      nextStages.push({
+        ...stage,
+        outcomes: cleanedOutcomes,
+        next: [{ type: "stage", stage: condId }],
+      });
+    } else {
+      nextStages.push({
+        ...stage,
+        outcomes: {},
+        next: [{ type: "stage", stage: condId }],
+      });
+    }
+    nextStages.push(condStage);
+  }
+
+  return {
+    converted,
+    definition: {
+      ...definition,
+      version: 3,
+      stages: nextStages,
+    },
+  };
 }
 
 export function getStageOutcomes(
   stage: WorkflowStage,
-): Record<string, { description?: string; transition: WorkflowTransitionTarget }> {
+): Record<
+  string,
+  { description?: string; transition?: WorkflowTransitionTarget; next?: WorkflowTransitionTarget[] }
+> {
   if (stage.kind === "condition") {
-    const out: Record<string, { description?: string; transition: WorkflowTransitionTarget }> = {};
+    const out: Record<
+      string,
+      {
+        description?: string;
+        transition?: WorkflowTransitionTarget;
+        next?: WorkflowTransitionTarget[];
+      }
+    > = {};
     for (const branch of stage.branches) {
       out[branch.id] = {
         description: branch.label,
         transition: branch.transition,
+        next: branch.next,
       };
     }
     out["otherwise"] = {
       description: stage.otherwise.label ?? "Default fallback branch",
       transition: stage.otherwise.transition,
+      next: stage.otherwise.next,
     };
     return out;
   }
@@ -403,9 +700,9 @@ export function parseWorkflowYaml(raw: string): WorkflowYaml {
   const data = parseYaml(raw);
   if (data && typeof data === "object" && !Array.isArray(data)) {
     const ver = (data as Record<string, unknown>)["version"];
-    if (ver !== undefined && ver !== 1 && ver !== 2) {
+    if (ver !== undefined && ver !== 1 && ver !== 2 && ver !== 3) {
       throw new Error(
-        `Unsupported Workflow version "${String(ver)}". Supported versions are 1 and 2.`,
+        `Unsupported Workflow version "${String(ver)}". Supported versions are 1, 2, and 3.`,
       );
     }
   }

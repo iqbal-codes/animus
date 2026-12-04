@@ -157,8 +157,15 @@ export function loadFactoryConfig(repoPathInput: string): LoadedFactoryConfig {
       issues.push(`factory.yaml: duplicate trigger id "${trigger.id}"`);
     }
     seenTriggerIds.add(trigger.id);
-    if (trigger.type === "cron" && trigger.action === "run" && !trigger.prompt) {
-      issues.push(`factory.yaml: cron trigger "${trigger.id}" with action "run" requires a prompt`);
+    if (
+      trigger.type === "cron" &&
+      trigger.action === "run" &&
+      !trigger.prompt &&
+      !trigger.workflow
+    ) {
+      issues.push(
+        `factory.yaml: cron trigger "${trigger.id}" with action "run" requires a prompt or linked workflow`,
+      );
     }
   }
 
@@ -194,6 +201,7 @@ export function loadFactoryConfig(repoPathInput: string): LoadedFactoryConfig {
         artifactKinds: factory.artifacts,
         guardrails: factory.guardrails,
         orchestratorAgentId: factory.orchestrator_agent,
+        triggers: factory.triggers,
       });
       for (const err of validation.errors) {
         issues.push(`${rel}: ${err.message}`);
@@ -224,7 +232,7 @@ export function loadFactoryConfig(repoPathInput: string): LoadedFactoryConfig {
   }
 
   for (const trigger of factory.triggers) {
-    if (trigger.playbook) {
+    if ("playbook" in trigger && trigger.playbook) {
       issues.push(
         `factory.yaml: trigger "${trigger.id}" still references legacy playbook "${trigger.playbook}"; migrate to "workflow" via \`animus workflow migrate\`.`,
       );
