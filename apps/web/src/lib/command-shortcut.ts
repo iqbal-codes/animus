@@ -12,6 +12,12 @@ function isApplePlatform(): boolean {
   return /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
 }
 
+export function isPlatformCommandModifier(
+  event: Pick<KeyboardEvent, "metaKey" | "ctrlKey">,
+): boolean {
+  return isApplePlatform() ? event.metaKey : event.ctrlKey || event.metaKey;
+}
+
 /** Canonical Command Center key chords shared between listeners and shortcut help. */
 export const COMMAND_CENTER_SHORTCUT_KEYS = [
   ["mod", "K"],
@@ -52,7 +58,7 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 function isCommandChord(event: KeyboardEvent): boolean {
   if (event.isComposing || event.altKey || event.shiftKey) return false;
 
-  return isApplePlatform() ? event.metaKey : event.ctrlKey || event.metaKey;
+  return isPlatformCommandModifier(event);
 }
 
 /** True for a plain `mod+K` keydown. */

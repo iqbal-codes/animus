@@ -707,8 +707,12 @@ export class ControlChatEngine {
                 name: action.name,
                 description: action.description,
                 inputFields: action.inputFields,
+                outputFields: action.outputFields,
                 outcomes: action.outcomes,
               })),
+              supportedVersions: [1, 2],
+              stageKinds: ["agent", "action", "condition"],
+              valueTypes: ["text", "number", "boolean", "enum", "artifact"],
               workflows: Object.values(config.workflows).map((wf) => ({
                 id: wf.id,
                 name: wf.name,
@@ -855,6 +859,8 @@ export class ControlChatEngine {
             escalation_choices: z
               .record(z.string(), z.union([z.string(), z.array(z.string())]))
               .optional(),
+            stage_outputs: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+            trigger_data: z.record(z.string(), z.unknown()).optional(),
             max_steps: z.number().int().positive().optional(),
           },
         },
@@ -873,6 +879,8 @@ export class ControlChatEngine {
               {
                 stageOutcomes: args.stage_outcomes,
                 escalationChoices: args.escalation_choices,
+                stageOutputs: args.stage_outputs,
+                triggerData: args.trigger_data,
                 maxSteps: args.max_steps,
               },
             );

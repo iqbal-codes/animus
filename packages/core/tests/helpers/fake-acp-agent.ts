@@ -368,11 +368,55 @@ stages:
         return { stopReason: "end_turn" };
       }
 
+      if (agentId === "orchestrator" && promptText.includes("SCENARIO:WF_ORCH_PICK")) {
+        const explicitMatch = /SCENARIO:WF_ORCH_PICK:([a-z0-9-_]+)/.exec(promptText);
+        const preferredMatch = /### ([a-z0-9-_]+) — [^\n]*\(Preferred suggestion\)/i.exec(
+          promptText,
+        );
+        const workflowId = explicitMatch?.[1] ?? preferredMatch?.[1] ?? "bugfix";
+        const started = await callMcpTool(mcp, "start_workflow", {
+          workflow_id: workflowId,
+          reason: `Orchestrator intake selected "${workflowId}" (preferred=${preferredMatch?.[1] ?? "none"}).`,
+        });
+        if (!started["started"]) {
+          throw new Error(`start_workflow failed: ${JSON.stringify(started)}`);
+        }
+        await emitText(
+          `Orchestrator picked ${workflowId} (preferred=${preferredMatch?.[1] ?? "none"}).`,
+        );
+        return { stopReason: "end_turn" };
+      }
+
       if (agentId !== "orchestrator" && promptText.includes("# Workflow Stage:")) {
         if (promptText.includes("SCENARIO:WF_NO_OUTCOME")) {
           await emitText("Ending turn without calling report_stage_outcome.");
           return { stopReason: "end_turn" };
         }
+
+        if (promptText.includes("SCENARIO:WF_INVALID_OUTPUT")) {
+          const outcome = promptText.includes("- `done`") ? "done" : "ready";
+          let rejected = false;
+          try {
+            await callMcpTool(mcp, "report_stage_outcome", {
+              outcome,
+              summary: "Submitting invalid structured output payload.",
+              data: { invalid_wrong_field: "not_valid" },
+            });
+          } catch {
+            rejected = true;
+          }
+          await emitText(
+            rejected
+              ? "Invalid output payload was rejected by report_stage_outcome."
+              : "Submitted invalid output payload.",
+          );
+          return { stopReason: "end_turn" };
+        }
+
+        const wfDataMatch = /SCENARIO:WF_DATA:(\S+)/.exec(promptText);
+        const extraData = wfDataMatch
+          ? (JSON.parse(wfDataMatch[1]!) as Record<string, unknown>)
+          : {};
 
         if (promptText.includes("SCENARIO:WF_MISSING_EVIDENCE")) {
           let rejected = false;
@@ -437,7 +481,7 @@ stages:
           await callMcpTool(mcp, "report_stage_outcome", {
             outcome: readyOutcome,
             summary: clarMatch ? `Applied clarification: ${clarMatch[1]}` : "Implemented changes.",
-            data: { clarificationReceived: clarMatch?.[1] ?? null },
+            data: { clarificationReceived: clarMatch?.[1] ?? null, ...extraData },
           });
           return { stopReason: "end_turn" };
         }

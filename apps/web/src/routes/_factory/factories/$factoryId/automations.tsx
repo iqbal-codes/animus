@@ -1,12 +1,11 @@
 import { useId } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { CheckCircle2Icon, CopyIcon, GitBranchIcon, SaveIcon, WebhookIcon } from "lucide-react";
+import { CheckCircle2Icon, GitBranchIcon, SaveIcon, WebhookIcon } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
 
 import { Badge } from "@animus/ui/components/badge";
-import { Button } from "@animus/ui/components/button";
 import {
   Card,
   CardContent,
@@ -21,6 +20,7 @@ import {
   FactoryTopbarActions,
   useFactoryTopbarTitle,
 } from "@/components/factory-shell/factory-topbar-context";
+import { TriggerSourcesPanel } from "@/components/workflows/trigger-sources-panel";
 
 import {
   animusClient,
@@ -85,7 +85,6 @@ function FactoryAutomationsForm({
   const queryClient = useQueryClient();
   const ghTrigger = payload.config.factory.triggers.find((t) => t.type === "github_poll");
   const hooks = payload.config.factory.workspace.hooks;
-  const webhookTriggers = payload.config.factory.triggers.filter((t) => t.type === "webhook");
 
   const form = useAppForm({
     defaultValues: {
@@ -257,48 +256,32 @@ function FactoryAutomationsForm({
         </CardContent>
       </Card>
 
-      {/* Optional Inbound Webhooks */}
-      {webhookTriggers.length > 0 ? (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <WebhookIcon className="size-4 text-primary" />
-              Inbound Webhooks (Optional Tunnel / Cloud SaaS)
-            </CardTitle>
-            <CardDescription>
-              Local webhook endpoints for Sentry or external alert systems.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            {webhookTriggers.map((t) => {
-              const path = `/webhooks/v1/${payload.factory.name}/${t.id}`;
-              return (
-                <div
-                  key={t.id}
-                  className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
-                >
-                  <div className="flex items-center gap-2">
-                    <Badge variant="outline">{t.source ?? "generic"}</Badge>
-                    <code className="font-mono">POST {path}</code>
-                  </div>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(path);
-                      toast.success("Copied webhook path.");
-                    }}
-                  >
-                    <CopyIcon className="size-3.5" />
-                    Copy
-                  </Button>
-                </div>
-              );
-            })}
-          </CardContent>
-        </Card>
-      ) : null}
+      {/* Schedule, Webhook & Trigger Preferences */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <WebhookIcon className="size-4 text-primary" />
+            Trigger Sources &amp; Schedules
+          </CardTitle>
+          <CardDescription>
+            Manage Schedule (cron), Webhook, and GitHub Triggers with optional Workflow intake
+            preferences.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <TriggerSourcesPanel
+            factoryId={factoryId}
+            factoryName={payload.factory.name}
+            triggers={payload.config.factory.triggers}
+            workflows={Object.values(payload.config.workflows).map((wf) => ({
+              id: wf.id,
+              name: wf.name,
+            }))}
+            gitRemoteSlug={payload.gitRemoteSlug}
+            githubAuthenticated={payload.githubAuthenticated}
+          />
+        </CardContent>
+      </Card>
 
       {/* Workspace Lifecycle Hooks */}
       <Card>

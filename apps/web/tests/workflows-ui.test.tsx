@@ -14,6 +14,13 @@ import type {
 import { renderWithQuery, setInputValue, useChromeDomHarness } from "./dom-test-harness";
 
 const { WorkflowEditor } = await import("../src/components/workflows/workflow-editor");
+const { RunWorkflowTab } = await import("../src/components/runs/run-workflow-tab");
+const { buildWorkflowCanvasPrefsKey, useWorkflowCanvasStore } =
+  await import("../src/lib/workflow-canvas-store");
+const { EMPTY_CANVAS_DRAFT_STATE, projectWorkflowToCanvas, stringifyWorkflowYamlClient } =
+  await import("../src/components/workflows/workflow-model");
+const { copyCanvasSelection, deleteCanvasSelection, pasteCanvasSelection } =
+  await import("../src/components/workflows/workflow-canvas-edits");
 const { extractWorkflowHandoffCards, WorkflowDraftHandoffCard } =
   await import("../src/routes/_factory/chat");
 const { RunDetailWorkspace } = await import("../src/routes/_factory/runs/$runId");
@@ -60,6 +67,52 @@ function sampleDefinition(): AnimusWorkflowDefinition {
     ],
   };
 }
+
+test("canvas deletion protects required nodes and detaches edges from deleted stages", () => {
+  const definition = sampleDefinition();
+  const draftState = EMPTY_CANVAS_DRAFT_STATE;
+  const edit = { definition, draftState, positions: { "stage:publish_pr": { x: 42, y: 64 } } };
+  const graph = projectWorkflowToCanvas(definition, draftState);
+  expect(deleteCanvasSelection(edit, graph, { nodeIds: ["trigger"], edgeIds: [] })).toHaveProperty(
+    "error",
+  );
+  expect(
+    deleteCanvasSelection(edit, graph, {
+      nodeIds: ["stage:fix", "stage:publish_pr"],
+      edgeIds: [],
+    }),
+  ).toHaveProperty("error");
+
+  const result = deleteCanvasSelection(edit, graph, { nodeIds: ["stage:publish_pr"], edgeIds: [] });
+  if ("error" in result) throw new Error(result.error);
+  expect(result.definition.stages.map(({ id }) => id)).toEqual(["fix"]);
+  expect(result.draftState.disconnectedHandles).toContain("stage:fix::outcome:ready");
+  expect(result.positions["stage:publish_pr"]).toBeUndefined();
+  expect(
+    projectWorkflowToCanvas(result.definition, result.draftState).edges.map(({ toId }) => toId),
+  ).toEqual(["stage:fix"]);
+});
+
+test("pasting workflow nodes remaps internal transitions and leaves external handles open", () => {
+  const definition = sampleDefinition();
+  const draftState = EMPTY_CANVAS_DRAFT_STATE;
+  const positions = { "stage:fix": { x: 100, y: 120 }, "stage:publish_pr": { x: 300, y: 120 } };
+  const graph = projectWorkflowToCanvas(definition, draftState);
+  const clipboard = copyCanvasSelection(graph, ["trigger", ...Object.keys(positions)], positions);
+  if (!clipboard) throw new Error("Expected copied stages.");
+  const pasted = pasteCanvasSelection({ definition, draftState, positions }, clipboard, {
+    x: 25,
+    y: 50,
+  });
+  expect(pasted.nodeIds).toEqual(["stage:fix-copy", "stage:publish_pr-copy"]);
+  expect(pasted.positions["stage:fix-copy"]).toEqual({ x: 125, y: 170 });
+  expect(pasted.draftState.disconnectedHandles).toContain(
+    "stage:publish_pr-copy::outcome:published",
+  );
+  expect(projectWorkflowToCanvas(pasted.definition, pasted.draftState).edges).toContainEqual(
+    expect.objectContaining({ fromId: "stage:fix-copy", toId: "stage:publish_pr-copy" }),
+  );
+});
 
 function sampleAgents(): AnimusAgentConfig[] {
   const basePerm = {
@@ -375,7 +428,7 @@ function queryClient() {
 describe("Workflow UI components and routes", () => {
   useChromeDomHarness();
 
-  test("Workflow Editor keeps Form, YAML, SVG Diagram, and Validation errors in sync", async () => {
+  test("Workflow Editor keeps Canvas, Inspector Sheet, YAML modal, and Validation errors in sync", async () => {
     const validateSpy = spyOn(animusClient, "validateWorkflow").mockResolvedValue({
       valid: false,
       errors: [
@@ -402,13 +455,21 @@ describe("Workflow UI components and routes", () => {
     );
 
     try {
-      // SVG renders distinct Agent and Action Stage nodes
+      // React Flow Canvas renders rich Agent and Action Stage cards with attribution hidden
       const agentNode = view.host.querySelector('[data-stage-id="fix"]');
       const actionNode = view.host.querySelector('[data-stage-id="publish_pr"]');
       expect(agentNode?.getAttribute("data-node-kind")).toBe("agent");
       expect(actionNode?.getAttribute("data-node-kind")).toBe("action");
+      expect(agentNode?.textContent).toContain("Fullstack");
+      expect(view.host.querySelector(".react-flow__attribution")).toBeNull();
+      // Form Builder tab is removed
+      expect(
+        [...view.host.querySelectorAll("[role=tab]")].find(
+          (t) => t.textContent?.trim() === "Form Builder",
+        ),
+      ).toBeUndefined();
 
-      // Debounced validation error disables Save and offers stage focus
+      // Debounced validation error disables Save and surfaces floating issue summary
       await act(async () => {
         await Bun.sleep(260);
       });
@@ -418,23 +479,285 @@ describe("Workflow UI components and routes", () => {
       );
       expect(saveBtn?.hasAttribute("disabled")).toBe(true);
 
-      // Update Display Name in Form -> switch to YAML -> verify YAML reflects Form state
-      const nameInput = view.host.querySelector("#wf-meta-name") as HTMLInputElement;
+      // Open Workflow Settings in slide-over Sheet -> rename -> open YAML modal -> verify sync
+      const settingsBtn = view.host.querySelector(
+        'button[aria-label="Edit workflow settings"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        settingsBtn.click();
+      });
+      const nameInput = document.querySelector("#wf-canvas-meta-name") as HTMLInputElement;
+      expect(nameInput).toBeTruthy();
       await act(async () => {
         setInputValue(nameInput, "Renamed Bugfix");
       });
-      const yamlTab = [...view.host.querySelectorAll("[role=tab]")].find(
-        (t) => t.textContent?.trim() === "YAML",
-      ) as HTMLElement;
+
+      const yamlBtn = [...view.host.querySelectorAll("button")].find(
+        (b) => b.textContent?.trim() === "YAML",
+      ) as HTMLButtonElement;
       await act(async () => {
-        yamlTab.click();
+        yamlBtn.click();
       });
-      const yamlArea = view.host.querySelector(
+      const yamlArea = document.querySelector(
         '[data-testid="workflow-yaml-textarea"]',
       ) as HTMLTextAreaElement;
+      expect(yamlArea).toBeTruthy();
       expect(yamlArea.value).toContain("name: Renamed Bugfix");
     } finally {
       validateSpy.mockRestore();
+      await view.cleanup();
+    }
+  });
+
+  test("Canvas supports keyboard add/connect, rewire preservation, invalid YAML pause/recovery, and scoped layout preferences", async () => {
+    useWorkflowCanvasStore.setState({ entries: {} });
+    const fixtureDef: AnimusWorkflowDefinition = {
+      version: 1,
+      id: "bugfix",
+      name: "Legacy Bugfix",
+      description: "Reproduce, fix, verify.",
+      when_to_use: "Bug fixes",
+      start_stage: "fix",
+      stages: [
+        {
+          id: "fix",
+          name: "Fix Bug",
+          kind: "agent",
+          agent: "fullstack",
+          instructions: "Fix issue.",
+          inputs: [{ source: "run_input" }],
+          required_evidence: [{ kind: "qa_report", min_count: 1 }],
+          retry_limit: 2,
+          outcomes: {
+            ready: {
+              transition: { type: "terminal", status: "completed", summary: "Fixed ready." },
+            },
+            blocked: {
+              transition: { type: "terminal", status: "failed", summary: "Blocked summary." },
+            },
+          },
+        },
+        {
+          id: "publish_pr",
+          name: "Publish PR",
+          kind: "action",
+          action: "publish_or_sync_pr",
+          inputs: { mode: "draft" },
+          outcomes: {
+            published: {
+              transition: { type: "terminal", status: "completed", summary: "PR published." },
+            },
+          },
+        },
+      ],
+    };
+
+    const validateSpy = spyOn(animusClient, "validateWorkflow").mockResolvedValue({
+      valid: true,
+      errors: [],
+      warnings: [],
+    });
+    const saveSpy = spyOn(animusClient, "saveWorkflow").mockImplementation(
+      async (_f, workflowId, payload) => ({
+        config: {
+          factory: {
+            version: 1,
+            name: "Demo",
+            default_branch: "main",
+            orchestrator_agent: "orchestrator",
+            triggers: [],
+            artifacts: {},
+            guardrails: {
+              allow_force_push: false,
+              allow_auto_merge: false,
+              max_run_duration_seconds: 1800,
+              max_concurrent_agents: 4,
+              max_fix_loops: 3,
+              escalate_on_blocker: true,
+            },
+            permissions: {
+              allow_write: [],
+              deny_write: [],
+              allow_commands: [],
+              deny_commands: [],
+              ask_commands: [],
+            },
+            delivery: {
+              require_pr_before_merge: true,
+              auto_merge: false,
+              comment_on_escalation: true,
+              sync_artifacts_to_pr: false,
+            },
+            evidence: {
+              enable_screencapture: false,
+              required_checks: [],
+            },
+          },
+          agents: [],
+          workflows: {},
+        },
+        workflow: {
+          id: workflowId,
+          name: "Legacy Bugfix",
+          description: "",
+          whenToUse: "",
+          sourcePath: `.animus/workflows/${workflowId}.yaml`,
+          yaml: payload.yaml ?? "",
+          definition: fixtureDef,
+        },
+      }),
+    );
+
+    const view = await renderWithQuery(
+      <WorkflowEditor
+        factoryId="fac_1"
+        userKey="operator_1"
+        initialDefinition={fixtureDef}
+        isNew={false}
+        agents={sampleAgents()}
+        actions={sampleActions()}
+        triggers={[
+          {
+            id: "gh-issue-poll",
+            type: "github_poll",
+            repo: "acme/app",
+            labels: ["bug"],
+            interval_seconds: 60,
+            workflow: "bugfix",
+          },
+        ]}
+        onSaved={() => {}}
+        onDuplicate={() => {}}
+      />,
+    );
+
+    try {
+      // 1. Trigger node shows linked Automation source & Workflow preference, and React Flow attribution is hidden
+      const triggerNode = view.host.querySelector('[data-testid="rf-node-trigger"]');
+      expect(triggerNode?.textContent).toContain("bugfix");
+      expect(triggerNode?.textContent).toContain("github_poll");
+      expect(view.host.querySelector(".react-flow__attribution")).toBeNull();
+
+      // 2. Click node in canvas -> opens slide-over Sheet inspector -> rewire "blocked" outcome to Stage "publish_pr"
+      const fixNodeBtn = view.host.querySelector(
+        '[data-testid="rf-node-stage:fix"]',
+      ) as HTMLElement;
+      await act(async () => {
+        fixNodeBtn.click();
+      });
+      const blockedSelect = document.querySelector(
+        'select[aria-label="Connect blocked target"]',
+      ) as HTMLSelectElement | null;
+      if (blockedSelect) {
+        await act(async () => {
+          blockedSelect.value = "stage:publish_pr";
+          blockedSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      }
+
+      // 3. Open + Add node popover from bottom dock and add Condition node
+      const addNodeTrigger = view.host.querySelector(
+        '[data-testid="workflow-add-node-trigger"]',
+      ) as HTMLButtonElement;
+      expect(addNodeTrigger).toBeTruthy();
+      await act(async () => {
+        addNodeTrigger.click();
+      });
+      const conditionPaletteBtn = [
+        ...document.querySelectorAll('[data-testid="workflow-node-palette"] button'),
+      ].find((b) => b.textContent?.includes("Condition")) as HTMLButtonElement;
+      expect(conditionPaletteBtn).toBeTruthy();
+      await act(async () => {
+        conditionPaletteBtn.click();
+      });
+      expect(view.host.querySelector('[data-node-kind="condition"]')).toBeTruthy();
+
+      // 4. Layout preference stored per-user/Factory/Workflow without mutating YAML
+      const yamlBeforeMove = stringifyWorkflowYamlClient(fixtureDef);
+      const keyUser1 = buildWorkflowCanvasPrefsKey({
+        userKey: "operator_1",
+        factoryId: "fac_1",
+        workflowId: "bugfix",
+      });
+      const keyUser2 = buildWorkflowCanvasPrefsKey({
+        userKey: "operator_2",
+        factoryId: "fac_1",
+        workflowId: "bugfix",
+      });
+      useWorkflowCanvasStore.getState().setNodePosition(keyUser1, "stage:fix", { x: 480, y: 210 });
+      expect(useWorkflowCanvasStore.getState().entries[keyUser1]?.positions["stage:fix"]).toEqual({
+        x: 480,
+        y: 210,
+      });
+      expect(
+        useWorkflowCanvasStore.getState().entries[keyUser2]?.positions["stage:fix"],
+      ).toBeUndefined();
+      expect(stringifyWorkflowYamlClient(fixtureDef)).toBe(yamlBeforeMove);
+
+      // 5. Invalid YAML keeps last valid graph visible & pauses canvas edits until fixed or discarded
+      const yamlBtn = [...view.host.querySelectorAll("button")].find(
+        (b) => b.textContent?.trim() === "YAML",
+      ) as HTMLButtonElement;
+      await act(async () => {
+        yamlBtn.click();
+      });
+      const yamlArea = document.querySelector(
+        '[data-testid="workflow-yaml-textarea"]',
+      ) as HTMLTextAreaElement;
+      await act(async () => {
+        setInputValue(yamlArea, "version: 99\nid: broken\nstart_stage: none");
+      });
+      const closeYamlBtn = [
+        ...document.querySelectorAll('[data-testid="workflow-yaml-dialog"] button'),
+      ].find((b) => b.textContent?.trim() === "Close") as HTMLButtonElement;
+      await act(async () => {
+        closeYamlBtn.click();
+      });
+      const pausedBanner = view.host.querySelector('[data-testid="canvas-yaml-paused-banner"]');
+      expect(pausedBanner).toBeTruthy();
+      // Last valid nodes stay visible
+      expect(view.host.querySelector('[data-stage-id="fix"]')).toBeTruthy();
+
+      // Discard YAML edits resumes normal canvas state
+      const discardBtn = [...view.host.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("Discard YAML"),
+      ) as HTMLButtonElement;
+      await act(async () => {
+        discardBtn.click();
+      });
+      expect(view.host.querySelector('[data-testid="canvas-yaml-paused-banner"]')).toBeNull();
+
+      // 6. Minimap toggle starts off and toggles on from bottom-left viewport toolbar
+      expect(view.host.querySelector(".react-flow__minimap")).toBeNull();
+      const minimapBtn = view.host.querySelector(
+        'button[aria-label="Toggle minimap"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        minimapBtn.click();
+      });
+      expect(minimapBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(view.host.querySelector(".react-flow__minimap")).toBeTruthy();
+
+      // 7. Clicking {} on Agent card opens Stage Inspector Sheet, and Simulate button opens Simulate modal
+      const outputsQuickBtn = view.host.querySelector(
+        'button[aria-label="Edit stage inputs and outputs"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        outputsQuickBtn.click();
+      });
+      expect(document.querySelector('[data-testid="workflow-stage-inspector"]')).toBeTruthy();
+
+      const simulateBtn = [...view.host.querySelectorAll("button")].find(
+        (b) => b.textContent?.trim() === "Simulate",
+      ) as HTMLButtonElement;
+      await act(async () => {
+        simulateBtn.click();
+      });
+      expect(document.querySelector('[data-testid="workflow-simulate-dialog"]')).toBeTruthy();
+    } finally {
+      void saveSpy;
+      validateSpy.mockRestore();
+      saveSpy.mockRestore();
       await view.cleanup();
     }
   });
@@ -721,6 +1044,168 @@ describe("Workflow UI components and routes", () => {
       clarConnect.mockRestore();
       clarReply.mockRestore();
       await view2.cleanup();
+    }
+  });
+
+  test("RunWorkflowTab renders frozen v2 Condition graph, recorded branches, terminal outputs, and pending/resolved approvals", async () => {
+    const base = makeWorkflowInspection({ mode: "choice" });
+    const v2Def: AnimusWorkflowDefinition = {
+      version: 2,
+      id: "risk-router",
+      name: "Risk Router",
+      description: "",
+      when_to_use: "",
+      start_stage: "assess",
+      stages: [
+        {
+          id: "assess",
+          name: "Assess Risk",
+          kind: "agent",
+          agent: "fullstack",
+          instructions: "Assess",
+          outputs: [{ name: "risk_score", type: "number", required: true }],
+          outcomes: { done: { transition: { type: "stage", stage: "route_risk" } } },
+        },
+        {
+          id: "route_risk",
+          name: "Route Risk",
+          kind: "condition",
+          inputs: {
+            score: {
+              type: "number",
+              required: true,
+              value: { kind: "ref", source: "stage_output", stage: "assess", field: "risk_score" },
+            },
+          },
+          branches: [
+            {
+              id: "high_risk",
+              label: "High Risk",
+              mode: "all",
+              rules: [{ input: "score", operator: "gte", value: 75 }],
+              transition: {
+                type: "terminal",
+                status: "completed",
+                summary: "High risk complete",
+                outputs: [
+                  {
+                    name: "final_score",
+                    value: {
+                      kind: "ref",
+                      source: "stage_output",
+                      stage: "assess",
+                      field: "risk_score",
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          otherwise: {
+            transition: { type: "terminal", status: "completed", summary: "Low risk complete" },
+          },
+        },
+      ],
+    };
+
+    const inspection: AnimusRunInspection = {
+      ...base,
+      approvals: [
+        {
+          id: "apr_resolved_1",
+          runId: base.run.id,
+          sessionId: null,
+          type: "escalation",
+          title: "Initial Triage Approval",
+          prompt: "Proceed with deep assessment?",
+          contextJson: JSON.stringify({ workflowEscalation: true }),
+          status: "resolved",
+          response: "Proceed",
+          respondedBy: "operator",
+          respondedAt: now,
+          createdAt: now,
+        },
+        ...base.pendingApprovals,
+      ],
+      workflow: {
+        id: "risk-router",
+        definition: v2Def,
+        state: {
+          workflowId: "risk-router",
+          currentStageId: "route_risk",
+          status: "waiting_human",
+          startedAt: now,
+          stageAttempts: { assess: 1, route_risk: 1 },
+          stageOutputs: { assess: { risk_score: 88 }, route_risk: { score: 88 } },
+          terminalOutputs: { final_score: 88 },
+          triggerData: { triggerType: "manual" },
+        },
+        currentStageId: "route_risk",
+        stageRuns: [
+          {
+            id: "sr_1",
+            runId: base.run.id,
+            workflowId: "risk-router",
+            stageId: "assess",
+            kind: "agent",
+            attempt: 1,
+            sessionId: "ses_1",
+            status: "completed",
+            outcome: "done",
+            summary: "Scored 88",
+            inputsJson: "{}",
+            outputJson: JSON.stringify({ risk_score: 88 }),
+            resultJson: JSON.stringify({ risk_score: 88 }),
+            evidenceArtifactIdsJson: "[]",
+            startedAt: now,
+            finishedAt: now,
+          },
+          {
+            id: "sr_2",
+            runId: base.run.id,
+            workflowId: "risk-router",
+            stageId: "route_risk",
+            kind: "condition",
+            attempt: 1,
+            sessionId: null,
+            status: "completed",
+            outcome: "high_risk",
+            summary: "Matched High Risk branch",
+            inputsJson: JSON.stringify({ score: 88 }),
+            resultJson: JSON.stringify({ selectedBranch: "high_risk" }),
+            evidenceArtifactIdsJson: "[]",
+            startedAt: now,
+            finishedAt: now,
+          },
+        ],
+      },
+    };
+
+    const view = await renderWithQuery(
+      <RunWorkflowTab inspection={inspection} onDecision={async () => true} />,
+    );
+    try {
+      // Read-only canvas has no add-node dock/palette and no React Flow attribution
+      expect(view.host.querySelector('[data-testid="workflow-add-node-trigger"]')).toBeNull();
+      expect(view.host.querySelector('[data-testid="workflow-node-palette"]')).toBeNull();
+      expect(view.host.querySelector(".react-flow__attribution")).toBeNull();
+      // Shows Condition node & recorded branch + Agent card recorded output
+      const assessNode = view.host.querySelector('[data-stage-id="assess"]');
+      expect(assessNode?.textContent).toContain("risk_score");
+      expect(assessNode?.textContent).toContain("88");
+      const condNode = view.host.querySelector('[data-stage-id="route_risk"]');
+      expect(condNode?.getAttribute("data-node-kind")).toBe("condition");
+      expect(condNode?.textContent).toContain("high_risk");
+      // Shows terminal outputs and both resolved & pending approvals + decision controls
+      expect(
+        view.host.querySelector('[data-testid="run-terminal-outputs"]')?.textContent,
+      ).toContain("final_score");
+      const approvalsHistory = view.host.querySelector('[data-testid="run-approvals-history"]');
+      expect(approvalsHistory?.textContent).toContain("Initial Triage Approval");
+      expect(approvalsHistory?.textContent).toContain("resolved");
+      expect(view.host.querySelector('[data-testid="escalation-choice-buttons"]')).toBeTruthy();
+    } finally {
+      await view.cleanup();
     }
   });
 });

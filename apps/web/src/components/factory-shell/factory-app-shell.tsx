@@ -35,7 +35,8 @@ export function FactoryAppShell({ children }: { children: ReactNode }) {
   const isFullBleedRoute =
     pathname === "/chat" ||
     pathname.startsWith("/chat/") ||
-    (pathname.startsWith("/runs/") && pathname !== "/runs/");
+    (pathname.startsWith("/runs/") && pathname !== "/runs/") ||
+    /^\/factories\/[^/]+\/workflows\/?$/.test(pathname);
 
   return (
     <FactoryTopbarProvider>

@@ -26,7 +26,7 @@ interface PositionedNode {
   y: number;
   width: number;
   height: number;
-  kind: "start" | "agent" | "action" | "escalation" | "terminal";
+  kind: "start" | "agent" | "action" | "condition" | "escalation" | "terminal";
   title: string;
   subtitle?: string;
   stage?: AnimusWorkflowStage;
@@ -154,7 +154,9 @@ export function WorkflowDiagram({
           subtitle:
             stage.kind === "agent"
               ? `Agent · ${stage.agent || "unassigned"}`
-              : `Action · ${stage.action}`,
+              : stage.kind === "action"
+                ? `Action · ${stage.action}`
+                : `Condition · ${stage.branches.length} branch(es)`,
           stage,
           status: derivedStatus,
           attempts: runsByStage.get(stage.id)?.length ?? 0,
@@ -167,6 +169,7 @@ export function WorkflowDiagram({
     const sideColX = padX + 132 + maxCol * colSpacing;
     let sideRow = 0;
     for (const esc of escalations) {
+      if (!esc.escalation) continue;
       nodes.set(esc.id, {
         id: esc.id,
         x: sideColX,
@@ -175,13 +178,14 @@ export function WorkflowDiagram({
         height: 66,
         kind: "escalation",
         title: esc.escalation.mode === "clarification" ? "Clarification" : "Operator Choice",
-        subtitle: `${esc.escalation.options?.length ?? 0} option(s) · ${esc.outcome}`,
+        subtitle: `${esc.escalation.options?.length ?? 0} option(s) · ${esc.ownerConnKey ?? ""}`,
       });
       sideRow += 1;
     }
 
     const termColX = escalations.length > 0 ? sideColX + 220 : sideColX;
     terminals.forEach((term, idx) => {
+      const status = term.terminal?.status ?? "completed";
       nodes.set(term.id, {
         id: term.id,
         x: termColX,
@@ -189,9 +193,9 @@ export function WorkflowDiagram({
         width: 136,
         height: 54,
         kind: "terminal",
-        title: term.label,
-        subtitle: term.status,
-        terminalStatus: term.status,
+        title: term.title,
+        subtitle: status,
+        terminalStatus: status,
       });
     });
 

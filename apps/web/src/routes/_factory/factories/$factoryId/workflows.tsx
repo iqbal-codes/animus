@@ -1,13 +1,18 @@
 import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
-import { GitForkIcon, PlusIcon, SparklesIcon, Wand2Icon } from "lucide-react";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { PlusIcon, Wand2Icon } from "lucide-react";
 import { parseAsString, useQueryStates } from "nuqs";
 import { toast } from "sonner";
 
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "@animus/ui/components/alert";
-import { Badge } from "@animus/ui/components/badge";
 import { Button } from "@animus/ui/components/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@animus/ui/components/dialog";
 import { Spinner } from "@animus/ui/components/spinner";
 import {
   FactoryTopbarActions,
@@ -22,6 +27,7 @@ import {
 } from "@/components/workflows/workflow-model";
 import {
   animusClient,
+  type AnimusLoadedWorkflow,
   type AnimusWorkflowDefinition,
   type AnimusWorkflowTemplateEntry,
 } from "@/lib/animus-client";
@@ -33,6 +39,7 @@ import {
   useWorkflowDrafts,
   useWorkflowTemplates,
 } from "@/lib/animus-queries";
+import { NewRunDialogForm } from "@/routes/_factory/runs/index";
 
 export const Route = createFileRoute("/_factory/factories/$factoryId/workflows")({
   component: FactoryWorkflowsPage,
@@ -49,6 +56,7 @@ function pickUniqueId(base: string, existingIds: Set<string>): string {
 function FactoryWorkflowsPage() {
   useFactoryTopbarTitle("Workflows");
   const { factoryId } = Route.useParams();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const [params, setParams] = useQueryStates({
@@ -67,7 +75,13 @@ function FactoryWorkflowsPage() {
     definition: AnimusWorkflowDefinition;
     yaml: string;
   } | null>(null);
+  const [savedEditor, setSavedEditor] = useState<{
+    factoryId: string;
+    key: string;
+    workflow: AnimusLoadedWorkflow;
+  } | null>(null);
   const [migrating, setMigrating] = useState(false);
+  const [launchOpen, setLaunchOpen] = useState(false);
 
   const workflows = useMemo(
     () => (payload ? Object.values(payload.config.workflows) : []),
@@ -77,7 +91,7 @@ function FactoryWorkflowsPage() {
 
   if (isPending || !payload) {
     return (
-      <div className="text-muted-foreground flex flex-1 items-center justify-center gap-2 text-sm">
+      <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
         <Spinner />
         <span>Loading Workflows…</span>
       </div>
@@ -154,14 +168,19 @@ function FactoryWorkflowsPage() {
       savedWorkflowId: selectedDraft.savedWorkflowId,
     };
   } else {
+    const justSaved =
+      savedEditor?.factoryId === factoryId && params.workflow === savedEditor.workflow.id
+        ? savedEditor
+        : null;
     const chosen =
       (params.workflow ? payload.config.workflows[params.workflow] : undefined) ??
+      justSaved?.workflow ??
       workflows[0] ??
       null;
     if (chosen) {
       activeDefinition = chosen;
       activeYaml = chosen.yaml;
-      editorKey = `wf:${chosen.id}:${chosen.yaml.length}`;
+      editorKey = justSaved?.key ?? `wf:${chosen.id}:${chosen.yaml.length}`;
       isNew = false;
     }
   }
@@ -170,204 +189,183 @@ function FactoryWorkflowsPage() {
     (t) => t.id === "blank" || t.id === "feature" || t.id === "bugfix",
   );
 
-  return (
-    <div className="flex flex-col gap-5" data-testid="factory-workflows-page">
-      <FactoryTopbarActions>
-        {starterTemplates.length > 0 ? (
-          starterTemplates.map((tpl) => (
-            <Button
-              key={tpl.id}
-              type="button"
-              size="sm"
-              variant={tpl.id === "feature" ? "default" : "outline"}
-              onClick={() => startFromTemplate(tpl)}
-            >
-              <PlusIcon className="mr-1.5 size-3.5" />
-              New {tpl.name}
-            </Button>
-          ))
-        ) : (
-          <Button type="button" size="sm" onClick={() => startFromTemplate(undefined)}>
-            <PlusIcon className="mr-1.5 size-3.5" />
-            New Blank Workflow
-          </Button>
-        )}
-      </FactoryTopbarActions>
-
-      {legacyPlaybooks.length > 0 ? (
-        <Alert>
-          <Wand2Icon className="size-4" />
-          <AlertTitle className="text-xs font-semibold">
+  const legacyAlert =
+    legacyPlaybooks.length > 0 ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex min-w-0 items-center gap-2">
+          <Wand2Icon className="size-3.5 shrink-0 text-primary" />
+          <span className="truncate font-medium">
             Legacy Playbooks detected ({legacyPlaybooks.join(", ")})
-          </AlertTitle>
-          <AlertDescription className="text-xs">
-            Playbooks have been replaced by deterministic Workflows. Migrate built-in `feature` /
-            `bugfix` Playbooks and `quick-fix` to `.animus/workflows/`.
-          </AlertDescription>
-          <AlertAction>
-            <Button
-              type="button"
-              size="sm"
-              disabled={migrating}
-              onClick={() => void handleMigrateLegacy()}
-            >
-              {migrating ? "Migrating…" : "Migrate to Workflows"}
+          </span>
+          <span className="hidden truncate text-muted-foreground sm:inline">
+            — Migrate to deterministic Workflows in <code>.animus/workflows/</code>.
+          </span>
+        </div>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={migrating}
+          onClick={() => void handleMigrateLegacy()}
+        >
+          {migrating ? "Migrating…" : "Migrate to Workflows"}
+        </Button>
+      </div>
+    ) : null;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="factory-workflows-page">
+      {params.draft && isDraftPending && !selectedDraft ? (
+        <>
+          <FactoryTopbarActions>
+            <Button type="button" size="sm" onClick={() => startFromTemplate(starterTemplates[0])}>
+              <PlusIcon className="mr-1.5 size-3.5" />
+              New Workflow
             </Button>
-          </AlertAction>
-        </Alert>
-      ) : null}
-
-      <div className="grid gap-5 lg:grid-cols-[260px_1fr]">
-        {/* Workflow & Draft Selector Sidebar */}
-        <aside className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1.5 rounded-lg border p-2.5">
-            <div className="px-1 text-xs font-semibold">Workflows ({workflows.length})</div>
-            {workflows.length === 0 ? (
-              <p className="text-muted-foreground px-1 py-2 text-xs">
-                No Workflows defined yet. Direct Orchestrator delegation still works automatically,
-                or create one from a template above.
-              </p>
-            ) : (
-              workflows.map((wf) => {
-                const selected = !newUnsaved && !params.draft && activeDefinition?.id === wf.id;
-                return (
-                  <button
-                    key={wf.id}
-                    type="button"
-                    aria-label={`Select Workflow ${wf.name}`}
-                    className={
-                      selected
-                        ? "bg-accent flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-left text-xs"
-                        : "hover:bg-muted/50 flex items-center justify-between gap-2 rounded-md border border-transparent px-2.5 py-2 text-left text-xs"
-                    }
-                    onClick={() => {
-                      setNewUnsaved(null);
-                      void setParams({ workflow: wf.id, draft: null });
-                    }}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 font-medium">
-                        <GitForkIcon className="text-primary size-3.5 shrink-0" />
-                        <span className="truncate">{wf.name}</span>
-                      </div>
-                      <div className="text-muted-foreground truncate font-mono text-[10px]">
-                        {wf.id} · {wf.stages.length} stage(s)
-                      </div>
-                    </div>
-                  </button>
-                );
-              })
-            )}
+          </FactoryTopbarActions>
+          <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+            <Spinner />
+            <span>Loading Control Chat draft {params.draft}…</span>
           </div>
+        </>
+      ) : activeDefinition ? (
+        <WorkflowEditor
+          key={editorKey}
+          factoryId={factoryId}
+          factoryName={payload.factory.name}
+          initialDefinition={activeDefinition}
+          initialYaml={activeYaml}
+          isNew={isNew}
+          agents={agents}
+          orchestratorId={payload.config.factory.orchestrator_agent}
+          actions={actions}
+          triggers={payload.config.factory.triggers}
+          gitRemoteSlug={payload.gitRemoteSlug}
+          githubAuthenticated={payload.githubAuthenticated}
+          draftBanner={draftBanner}
+          legacyBanner={legacyAlert}
+          switcher={{
+            workflows,
+            pendingDrafts,
+            templates: starterTemplates.length > 0 ? starterTemplates : templates,
+            activeWorkflowId: activeDefinition.id,
+            activeDraftId: params.draft,
+            isUnsavedNew: Boolean(newUnsaved),
+            onSelectWorkflow: (workflowId) => {
+              setNewUnsaved(null);
+              if (savedEditor?.workflow.id !== workflowId) setSavedEditor(null);
+              void setParams({ workflow: workflowId, draft: null });
+            },
+            onSelectDraft: (draftId) => {
+              setNewUnsaved(null);
+              setSavedEditor(null);
+              void setParams({ draft: draftId, workflow: null });
+            },
+            onCreateFromTemplate: startFromTemplate,
+          }}
+          renderToolbar={(toolbar) => <FactoryTopbarActions>{toolbar}</FactoryTopbarActions>}
+          onLaunchManualRun={() => setLaunchOpen(true)}
+          onSaved={(savedId, workflow) => {
+            setSavedEditor({ factoryId, key: editorKey, workflow });
+            void setParams({ workflow: savedId, draft: null }).then(() => setNewUnsaved(null));
+            void queryClient.invalidateQueries({
+              queryKey: animusKeys.factoryConfig(factoryId),
+            });
+            void queryClient.invalidateQueries({
+              queryKey: animusKeys.workflows(factoryId),
+            });
+            void queryClient.invalidateQueries({
+              queryKey: animusKeys.workflowDrafts(factoryId),
+            });
+          }}
+          onDuplicate={(def) => {
+            const dupId = pickUniqueId(`${def.id}-copy`, existingIds);
+            const copyDef: AnimusWorkflowDefinition = {
+              ...structuredClone(def),
+              id: dupId,
+              name: `${def.name} (Copy)`,
+            };
+            setNewUnsaved({
+              key: `dup:${dupId}:${Date.now()}`,
+              definition: copyDef,
+              yaml: stringifyWorkflowYamlClient(copyDef),
+            });
+            void setParams({ workflow: null, draft: null });
+          }}
+          onDeleted={() => {
+            setSavedEditor(null);
+            setNewUnsaved(null);
+            void queryClient.invalidateQueries({
+              queryKey: animusKeys.factoryConfig(factoryId),
+            });
+            void queryClient.invalidateQueries({
+              queryKey: animusKeys.workflows(factoryId),
+            });
+            void setParams({ workflow: null, draft: null });
+          }}
+        />
+      ) : (
+        <>
+          <FactoryTopbarActions>
+            {starterTemplates.length > 0 ? (
+              starterTemplates.map((tpl) => (
+                <Button
+                  key={tpl.id}
+                  type="button"
+                  size="sm"
+                  variant={tpl.id === "feature" ? "default" : "outline"}
+                  onClick={() => startFromTemplate(tpl)}
+                >
+                  <PlusIcon className="mr-1.5 size-3.5" />
+                  New {tpl.name}
+                </Button>
+              ))
+            ) : (
+              <Button type="button" size="sm" onClick={() => startFromTemplate(undefined)}>
+                <PlusIcon className="mr-1.5 size-3.5" />
+                New Blank Workflow
+              </Button>
+            )}
+          </FactoryTopbarActions>
 
-          {pendingDrafts.length > 0 ? (
-            <div className="flex flex-col gap-1.5 rounded-lg border p-2.5">
-              <div className="flex items-center gap-1.5 px-1 text-xs font-semibold">
-                <SparklesIcon className="text-primary size-3.5" />
-                <span>Chat Drafts ({pendingDrafts.length})</span>
-              </div>
-              {pendingDrafts.map((d) => {
-                const selected = !newUnsaved && params.draft === d.id;
-                return (
-                  <button
-                    key={d.id}
-                    type="button"
-                    aria-label={`Open Workflow draft ${d.workflowId}`}
-                    className={
-                      selected
-                        ? "bg-accent flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-left text-xs"
-                        : "hover:bg-muted/50 flex items-center justify-between gap-2 rounded-md border border-transparent px-2.5 py-2 text-left text-xs"
-                    }
-                    onClick={() => {
-                      setNewUnsaved(null);
-                      void setParams({ draft: d.id, workflow: null });
-                    }}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium">{d.workflowId}</div>
-                      <div className="text-muted-foreground truncate text-[10px]">Draft {d.id}</div>
-                    </div>
-                    <Badge variant="outline" className="h-5 text-[10px]">
-                      Draft
-                    </Badge>
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-        </aside>
-
-        {/* Main Workflow Editor */}
-        <div className="min-w-0">
-          {params.draft && isDraftPending && !selectedDraft ? (
-            <div className="text-muted-foreground flex items-center gap-2 rounded-lg border p-6 text-sm">
-              <Spinner />
-              <span>Loading Control Chat draft {params.draft}…</span>
-            </div>
-          ) : activeDefinition ? (
-            <WorkflowEditor
-              key={editorKey}
-              factoryId={factoryId}
-              initialDefinition={activeDefinition}
-              initialYaml={activeYaml}
-              isNew={isNew}
-              agents={agents}
-              orchestratorId={payload.config.factory.orchestrator_agent}
-              actions={actions}
-              draftBanner={draftBanner}
-              onSaved={(savedId) => {
-                setNewUnsaved(null);
-                void queryClient.invalidateQueries({
-                  queryKey: animusKeys.factoryConfig(factoryId),
-                });
-                void queryClient.invalidateQueries({
-                  queryKey: animusKeys.workflows(factoryId),
-                });
-                void queryClient.invalidateQueries({
-                  queryKey: animusKeys.workflowDrafts(factoryId),
-                });
-                void setParams({ workflow: savedId, draft: null });
-              }}
-              onDuplicate={(def) => {
-                const dupId = pickUniqueId(`${def.id}-copy`, existingIds);
-                const copyDef: AnimusWorkflowDefinition = {
-                  ...structuredClone(def),
-                  id: dupId,
-                  name: `${def.name} (Copy)`,
-                };
-                setNewUnsaved({
-                  key: `dup:${dupId}:${Date.now()}`,
-                  definition: copyDef,
-                  yaml: stringifyWorkflowYamlClient(copyDef),
-                });
-                void setParams({ workflow: null, draft: null });
-              }}
-              onDeleted={() => {
-                setNewUnsaved(null);
-                void queryClient.invalidateQueries({
-                  queryKey: animusKeys.factoryConfig(factoryId),
-                });
-                void queryClient.invalidateQueries({
-                  queryKey: animusKeys.workflows(factoryId),
-                });
-                void setParams({ workflow: null, draft: null });
-              }}
-            />
-          ) : (
-            <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed p-6">
-              <div className="text-sm font-medium">No Workflow Selected</div>
-              <p className="text-muted-foreground text-xs">
-                Create a Workflow from Blank, Feature, or Bug Fix templates, or author one in
-                Control Chat and open its draft here.
+          <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6">
+            {legacyAlert ? <div className="w-full max-w-lg">{legacyAlert}</div> : null}
+            <div className="flex max-w-md flex-col items-start gap-3 border border-dashed bg-card p-6">
+              <div className="text-sm font-semibold">No Workflow Selected</div>
+              <p className="text-xs text-muted-foreground">
+                Create a Workflow from Blank, Standard Feature Delivery, or Bugfix templates, or
+                author one in Control Chat and open its draft here.
               </p>
               <Button type="button" size="sm" onClick={() => startFromTemplate(templates[0])}>
                 <PlusIcon className="mr-1.5 size-3.5" />
                 Create Starter Workflow
               </Button>
             </div>
-          )}
-        </div>
-      </div>
+          </div>
+        </>
+      )}
+
+      <Dialog open={launchOpen} onOpenChange={setLaunchOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>New Run</DialogTitle>
+            <DialogDescription>
+              Launch a Run with an optional Workflow preference. The Orchestrator makes the final
+              selection at intake.
+            </DialogDescription>
+          </DialogHeader>
+          <NewRunDialogForm
+            factories={[payload.factory]}
+            defaultFactoryId={factoryId}
+            defaultWorkflowId={activeDefinition?.id}
+            onClose={() => setLaunchOpen(false)}
+            onLaunched={(runId) => {
+              setLaunchOpen(false);
+              void navigate({ to: "/runs/$runId", params: { runId } });
+            }}
+          />
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

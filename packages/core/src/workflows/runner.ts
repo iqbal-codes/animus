@@ -8,15 +8,17 @@ import {
 import { artifactMetadata } from "../engine/artifact-assertions.ts";
 import type { ArtifactStore } from "../storage/artifacts.ts";
 import type { ArtifactRow, RunRow, WorkflowStageRunRow } from "../storage/schema.ts";
-import type {
-  ActionStage,
-  AgentStage,
-  EscalationCategory,
-  EscalationOption,
-  StageTransition,
-  WorkflowStage,
-  WorkflowTransitionTarget,
-  WorkflowYaml,
+import { resolveTerminalOutputs, resolveValueRef, type WorkflowValueContext } from "./condition.ts";
+import {
+  isWorkflowValueRef,
+  type ActionStage,
+  type AgentStage,
+  type EscalationCategory,
+  type EscalationOption,
+  type StageTransition,
+  type WorkflowStage,
+  type WorkflowTransitionTarget,
+  type WorkflowYaml,
 } from "./schema.ts";
 
 export interface PendingWorkflowEscalation {
@@ -52,19 +54,25 @@ export interface WorkflowRuntimeState {
     approvalId: string;
   } | null;
   pendingEscalation?: PendingWorkflowEscalation | null;
+  triggerData?: Record<string, unknown>;
   terminalStatus?: "completed" | "failed" | null;
   terminalSummary?: string | null;
+  terminalOutputs?: Record<string, unknown> | null;
 }
 
-export function createInitialWorkflowState(): WorkflowRuntimeState {
+export function createInitialWorkflowState(
+  triggerData?: Record<string, unknown>,
+): WorkflowRuntimeState {
   return {
     loopCounts: {},
     authorizedExtraAttempts: {},
     stageOutputs: {},
     pendingClarification: null,
     pendingEscalation: null,
+    ...(triggerData ? { triggerData } : {}),
     terminalStatus: null,
     terminalSummary: null,
+    terminalOutputs: null,
   };
 }
 
@@ -79,12 +87,47 @@ export function parseWorkflowState(json: string | null | undefined): WorkflowRun
       stageOutputs: parsed.stageOutputs ?? {},
       pendingClarification: parsed.pendingClarification ?? null,
       pendingEscalation: parsed.pendingEscalation ?? null,
+      ...(parsed.triggerData ? { triggerData: parsed.triggerData } : {}),
       terminalStatus: parsed.terminalStatus ?? null,
       terminalSummary: parsed.terminalSummary ?? null,
+      terminalOutputs: parsed.terminalOutputs ?? null,
     };
   } catch {
     return base;
   }
+}
+
+export function buildWorkflowValueContext(
+  run: RunRow,
+  state: WorkflowRuntimeState,
+  artifacts: ArtifactRow[],
+  stageIdForClarification?: string,
+): WorkflowValueContext {
+  const stageOutputs: WorkflowValueContext["stageOutputs"] = {};
+  for (const [id, entry] of Object.entries(state.stageOutputs)) {
+    stageOutputs[id] = { outcome: entry.outcome, output: entry.output };
+  }
+  const clarification =
+    stageIdForClarification && state.pendingClarification?.stageId === stageIdForClarification
+      ? state.pendingClarification.text
+      : state.pendingClarification?.text;
+  return {
+    run: {
+      id: run.id,
+      prompt: run.prompt,
+      triggerType: run.triggerType,
+      triggerId: run.triggerId,
+      externalRef: run.externalRef,
+      prNumber: run.prNumber,
+      prUrl: run.prUrl,
+      branchName: run.branchName,
+      baseCommit: run.baseCommit,
+    },
+    triggerData: state.triggerData,
+    stageOutputs,
+    artifacts: artifacts.map((a) => ({ id: a.id, kind: a.kind, title: a.title })),
+    clarification,
+  };
 }
 
 export function getWorkflowStage(
@@ -170,35 +213,72 @@ export function resolveAgentStagePrompt(
   ];
   const artifactIds: string[] = [];
   const resolvedInputs: Record<string, unknown> = {};
+  const valueCtx = buildWorkflowValueContext(run, state, artifacts, stage.id);
 
   for (const binding of stage.inputs) {
     if (binding.source === "run_input") {
-      const label = binding.as ?? "Run Task";
-      resolvedInputs[label] = run.prompt;
-      sections.push(`## Input: ${label}\n${run.prompt}`);
-    } else if (binding.source === "stage_output") {
-      const prior = state.stageOutputs[binding.stage];
-      if (!prior) {
+      const label = binding.as ?? (binding.field ? `Run ${binding.field}` : "Run Task");
+      const val =
+        resolveValueRef(
+          {
+            kind: "ref",
+            source: "run_input",
+            field: binding.field,
+            fallback: binding.fallback,
+          },
+          valueCtx,
+        ) ?? run.prompt;
+      resolvedInputs[label] = val;
+      sections.push(`## Input: ${label}\n${typeof val === "string" ? val : JSON.stringify(val)}`);
+    } else if (binding.source === "trigger") {
+      const val = resolveValueRef(
+        {
+          kind: "ref",
+          source: "trigger",
+          field: binding.field,
+          optional: binding.optional,
+          fallback: binding.fallback,
+        },
+        valueCtx,
+      );
+      if (val === undefined) {
         if (!binding.optional) {
           throw new Error(
-            `Stage "${stage.id}" requires output from prior Stage "${binding.stage}", which has not run.`,
+            `Stage "${stage.id}" requires Trigger field "${binding.field ?? "prompt"}", which is missing.`,
           );
         }
         continue;
       }
-      const value = binding.field ? prior.output[binding.field] : prior;
-      if (value === undefined && !binding.optional) {
-        throw new Error(
-          `Stage "${stage.id}" requires field "${binding.field}" from Stage "${binding.stage}".`,
-        );
+      const label = binding.as ?? `trigger.${binding.field ?? "prompt"}`;
+      resolvedInputs[label] = val;
+      sections.push(
+        `## Input: ${label}\n${typeof val === "string" ? val : JSON.stringify(val, null, 2)}`,
+      );
+    } else if (binding.source === "literal") {
+      const label = binding.as ?? "literal";
+      resolvedInputs[label] = binding.value;
+      sections.push(`## Input: ${label}\n${String(binding.value)}`);
+    } else if (binding.source === "stage_output") {
+      const prior = state.stageOutputs[binding.stage];
+      let value = prior ? (binding.field ? prior.output[binding.field] : prior) : undefined;
+      if (value === undefined && binding.fallback !== undefined) {
+        value = binding.fallback;
       }
-      if (value !== undefined) {
-        const label = binding.as ?? `${binding.stage}${binding.field ? `.${binding.field}` : ""}`;
-        resolvedInputs[label] = value;
-        sections.push(
-          `## Input: ${label}\n${typeof value === "string" ? value : JSON.stringify(value, null, 2)}`,
-        );
+      if (value === undefined) {
+        if (!binding.optional) {
+          throw new Error(
+            prior
+              ? `Stage "${stage.id}" requires field "${binding.field}" from Stage "${binding.stage}".`
+              : `Stage "${stage.id}" requires output from prior Stage "${binding.stage}", which has not run.`,
+          );
+        }
+        continue;
       }
+      const label = binding.as ?? `${binding.stage}${binding.field ? `.${binding.field}` : ""}`;
+      resolvedInputs[label] = value;
+      sections.push(
+        `## Input: ${label}\n${typeof value === "string" ? value : JSON.stringify(value, null, 2)}`,
+      );
     } else if (binding.source === "artifact") {
       const latest = artifacts.findLast((a) => a.kind === binding.kind);
       if (!latest) {
@@ -218,14 +298,34 @@ export function resolveAgentStagePrompt(
       sections.push(`## Artifact: ${label}\n${text.slice(0, 12_000)}`);
     } else if (binding.source === "clarification") {
       const clarification =
-        state.pendingClarification && state.pendingClarification.stageId === stage.id
+        (state.pendingClarification && state.pendingClarification.stageId === stage.id
           ? state.pendingClarification.text
-          : undefined;
+          : undefined) ?? binding.fallback;
       if (clarification) {
         resolvedInputs[binding.as ?? "operator_clarification"] = clarification;
         sections.push(`## Operator Clarification\n${clarification}`);
       }
     }
+  }
+
+  if (stage.outputs && stage.outputs.length > 0) {
+    const fieldLines = stage.outputs.map((f) => {
+      const typeInfo =
+        f.type === "enum" && f.options?.length
+          ? `enum(${f.options.join("|")})`
+          : f.type === "artifact" && f.artifact_kind
+            ? `artifact(${f.artifact_kind})`
+            : f.type;
+      const req = f.required !== false ? "required" : "optional";
+      return `- \`${f.name}\` (${typeInfo}, ${req})${f.description ? `: ${f.description}` : ""}`;
+    });
+    sections.push(
+      [
+        "## Structured Output Contract (`data`)",
+        "Include these structured fields in the `data` parameter of `report_stage_outcome`:",
+        ...fieldLines,
+      ].join("\n"),
+    );
   }
 
   const outcomeLines = Object.entries(stage.outcomes).map(([name, spec]) => {
@@ -255,12 +355,41 @@ export interface ActionExecutionResult {
   artifactIds: string[];
 }
 
+export function resolveActionStageInputs(
+  stage: ActionStage,
+  run: RunRow,
+  state: WorkflowRuntimeState,
+  artifacts: ArtifactStore,
+  runArtifacts: ArtifactRow[],
+): Record<string, unknown> {
+  const valueCtx = buildWorkflowValueContext(run, state, runArtifacts);
+  const resolved: Record<string, unknown> = {};
+  for (const [key, rawVal] of Object.entries(stage.inputs)) {
+    if (isWorkflowValueRef(rawVal)) {
+      const val = resolveValueRef(rawVal, valueCtx);
+      if (val !== undefined) {
+        resolved[key] = val;
+      }
+    } else if (typeof rawVal === "string") {
+      resolved[key] = renderWorkflowTemplate(rawVal, {
+        run,
+        state,
+        artifacts: runArtifacts,
+        readArtifactText: (a) => artifacts.readTextContent(a),
+      });
+    } else {
+      resolved[key] = rawVal;
+    }
+  }
+  return resolved;
+}
+
 function withOptionalPrNumber(
   context: DeliveryContext,
-  stage: ActionStage,
+  resolvedInputs: Record<string, unknown>,
   renderStr: (val: unknown) => string | undefined,
 ): DeliveryContext {
-  const rawPr = stage.inputs["pr_number"];
+  const rawPr = resolvedInputs["pr_number"];
   let parsedNumber: number | undefined;
   if (typeof rawPr === "number" && Number.isInteger(rawPr) && rawPr > 0) {
     parsedNumber = rawPr;
@@ -281,16 +410,16 @@ function withOptionalPrNumber(
 
 function resolveReviewArtifact(
   runArtifacts: ArtifactRow[],
-  stage: ActionStage,
+  resolvedInputs: Record<string, unknown>,
   getById: (id: string) => ArtifactRow | undefined,
   renderStr?: (val: unknown) => string | undefined,
 ): { artifact: ArtifactRow | undefined; label: string } {
-  const rawId = stage.inputs["artifact_id"];
+  const rawId = resolvedInputs["artifact_id"];
   const artifactId =
     typeof rawId === "string" ? (renderStr ? renderStr(rawId) : rawId)?.trim() : undefined;
   const artifactKind =
-    typeof stage.inputs["artifact_kind"] === "string"
-      ? stage.inputs["artifact_kind"]
+    typeof resolvedInputs["artifact_kind"] === "string"
+      ? resolvedInputs["artifact_kind"]
       : "review_handoff";
   const found = artifactId
     ? getById(artifactId)
@@ -307,6 +436,7 @@ export async function executeBuiltinAction(params: {
   state: WorkflowRuntimeState;
   artifacts: ArtifactStore;
   delivery: GitHubDeliveryService;
+  resolvedInputs?: Record<string, unknown>;
   ciPollIntervalMs?: number;
   abortSignal?: AbortSignal;
 }): Promise<ActionExecutionResult> {
@@ -323,6 +453,8 @@ export async function executeBuiltinAction(params: {
   } = params;
   const run = context.run;
   const runArtifacts = artifacts.listForRun(run.id);
+  const resolvedInputs =
+    params.resolvedInputs ?? resolveActionStageInputs(stage, run, state, artifacts, runArtifacts);
   const renderStr = (val: unknown): string | undefined =>
     typeof val === "string"
       ? renderWorkflowTemplate(val, {
@@ -331,11 +463,13 @@ export async function executeBuiltinAction(params: {
           artifacts: runArtifacts,
           readArtifactText: (a) => artifacts.readTextContent(a),
         })
-      : undefined;
+      : val !== undefined && val !== null
+        ? String(val)
+        : undefined;
 
   if (stage.action === "publish_or_sync_pr") {
-    const mode = (stage.inputs["mode"] as "draft" | "sync" | "ready" | undefined) ?? "draft";
-    const uploadEvidence = stage.inputs["upload_evidence"] === true;
+    const mode = (resolvedInputs["mode"] as "draft" | "sync" | "ready" | undefined) ?? "draft";
+    const uploadEvidence = resolvedInputs["upload_evidence"] === true;
     const pr = await delivery.publishOrSyncPr(context, mode);
     let uploaded = 0;
     if (uploadEvidence) {
@@ -364,10 +498,10 @@ export async function executeBuiltinAction(params: {
     };
   }
 
-  const actionContext = withOptionalPrNumber(context, stage, renderStr);
+  const actionContext = withOptionalPrNumber(context, resolvedInputs, renderStr);
 
   if (stage.action === "wait_for_ci") {
-    const rawSha = renderStr(stage.inputs["commit_sha"])?.trim();
+    const rawSha = renderStr(resolvedInputs["commit_sha"])?.trim();
     const priorPublishSha = Object.values(state.stageOutputs).findLast(
       (s) => typeof s.output["prUrl"] === "string" && typeof s.output["headSha"] === "string",
     )?.output["headSha"] as string | undefined;
@@ -377,8 +511,8 @@ export async function executeBuiltinAction(params: {
       (await delivery.currentCommit(worktreePath))
     ).toLowerCase();
 
-    const timeoutSeconds = Number(stage.inputs["timeout_seconds"] ?? 900);
-    const pollSeconds = Number(stage.inputs["poll_interval_seconds"] ?? 15);
+    const timeoutSeconds = Number(resolvedInputs["timeout_seconds"] ?? 900);
+    const pollSeconds = Number(resolvedInputs["poll_interval_seconds"] ?? 15);
     const pollDelayMs = Math.max(10, ciPollIntervalMs ?? pollSeconds * 1000);
     const deadline = Date.now() + timeoutSeconds * 1000;
 
@@ -412,6 +546,7 @@ export async function executeBuiltinAction(params: {
             checks: latestSnapshot.checks ?? [],
             failedChecks: latestSnapshot.failedChecks,
             summary,
+            artifactId: art.id,
           },
           evidence: {
             artifactId: art.id,
@@ -451,6 +586,7 @@ export async function executeBuiltinAction(params: {
             checks,
             failedChecks: latestSnapshot.failedChecks,
             summary,
+            artifactId: art.id,
           },
           evidence: {
             artifactId: art.id,
@@ -490,6 +626,7 @@ export async function executeBuiltinAction(params: {
             checks,
             failedChecks: [],
             summary,
+            artifactId: art.id,
           },
           evidence: {
             artifactId: art.id,
@@ -524,6 +661,7 @@ export async function executeBuiltinAction(params: {
             checks,
             failedChecks: [],
             summary,
+            artifactId: art.id,
           },
           evidence: {
             artifactId: art.id,
@@ -552,10 +690,12 @@ export async function executeBuiltinAction(params: {
   }
 
   if (stage.action === "post_pr_comment") {
-    const renderedTemplate = renderStr(stage.inputs["template"])?.trim();
-    const artifactId = renderStr(stage.inputs["artifact_id"])?.trim();
+    const renderedTemplate = renderStr(resolvedInputs["template"])?.trim();
+    const artifactId = renderStr(resolvedInputs["artifact_id"])?.trim();
     const artifactKind =
-      typeof stage.inputs["artifact_kind"] === "string" ? stage.inputs["artifact_kind"] : undefined;
+      typeof resolvedInputs["artifact_kind"] === "string"
+        ? resolvedInputs["artifact_kind"]
+        : undefined;
 
     let body = renderedTemplate ?? "";
     let sourceArtifactId: string | undefined;
@@ -601,7 +741,7 @@ export async function executeBuiltinAction(params: {
   // submit_pr_review
   const { artifact: reviewArtifact, label: reviewLabel } = resolveReviewArtifact(
     runArtifacts,
-    stage,
+    resolvedInputs,
     (id) => artifacts.get(id),
     renderStr,
   );
@@ -618,6 +758,7 @@ export async function executeBuiltinAction(params: {
         reviewUrl: posted.html_url,
         verdict: meta["verdict"] ?? null,
         reviewedCommit: meta["github_review_commit"] ?? meta["reviewed_commit"] ?? null,
+        artifactId: reviewArtifact.id,
       },
       evidence: {
         artifactId: reviewArtifact.id,
@@ -678,8 +819,9 @@ export function evaluateWorkflowTransition(params: {
   run: RunRow;
   guardrails: GuardrailsConfig;
   artifactIds: string[];
+  artifacts?: ArtifactRow[];
 }): TransitionEvaluation {
-  const { stage, stageRun, transition, run, guardrails, artifactIds } = params;
+  const { stage, stageRun, transition, run, guardrails, artifactIds, artifacts = [] } = params;
   const nextState: WorkflowRuntimeState = {
     ...params.state,
     loopCounts: { ...params.state.loopCounts },
@@ -691,14 +833,24 @@ export function evaluateWorkflowTransition(params: {
     const summary =
       transition.summary ??
       `Workflow ${transition.status === "completed" ? "completed" : "failed"} at Stage "${stage.name}".`;
+    const terminalOutputs = resolveTerminalOutputs(
+      transition.outputs,
+      buildWorkflowValueContext(run, nextState, artifacts),
+    );
     nextState.terminalStatus = transition.status;
     nextState.terminalSummary = summary;
+    nextState.terminalOutputs = Object.keys(terminalOutputs).length > 0 ? terminalOutputs : null;
     return {
       kind: "terminal",
       status: transition.status,
       summary,
       state: nextState,
-      selectedTransition: { type: "terminal", status: transition.status, summary },
+      selectedTransition: {
+        type: "terminal",
+        status: transition.status,
+        summary,
+        ...(Object.keys(terminalOutputs).length > 0 ? { outputs: terminalOutputs } : {}),
+      },
     };
   }
 
@@ -749,6 +901,7 @@ export function evaluateWorkflowTransition(params: {
         run,
         guardrails,
         artifactIds,
+        artifacts,
       });
     }
     nextState.loopCounts[loopKey] = used + 1;
@@ -871,8 +1024,12 @@ export async function reconcileInterruptedStage(params: {
     : null;
   const currentSnapshot = captureWorkspaceSnapshot(worktreePath, context.run);
 
+  if (stage.kind === "condition") {
+    return { action: "retry_stage" };
+  }
+
   if (stage.kind === "action") {
-    const actionContext = withOptionalPrNumber(context, stage, (v) =>
+    const actionContext = withOptionalPrNumber(context, stage.inputs, (v) =>
       typeof v === "string" ? v : undefined,
     );
     if (stage.action === "wait_for_ci") {
@@ -905,7 +1062,7 @@ export async function reconcileInterruptedStage(params: {
       }
     }
     if (stage.action === "submit_pr_review") {
-      const { artifact: reviewArtifact } = resolveReviewArtifact(artifacts, stage, (id) =>
+      const { artifact: reviewArtifact } = resolveReviewArtifact(artifacts, stage.inputs, (id) =>
         artifacts.find((a) => a.id === id),
       );
       if (reviewArtifact && reviewArtifact.runId === context.run.id) {

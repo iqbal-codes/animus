@@ -916,4 +916,527 @@ describe("Deterministic Workflows, Built-in Actions, Control Chat Authoring & Cu
       rmSync(base, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("executes typed bindings, live Condition branches, structured Agent output errors, Triggers, Approvals history, and CLI v2 commands", async () => {
+    const base = mkdtempSync(join(tmpdir(), "animus-wf-e2e-5-"));
+    const { homeDir, repoDir } = setupWorkflowRepo(base);
+    Bun.spawnSync(["git", "remote", "set-url", "origin", "https://github.com/acme/wf-demo.git"], {
+      cwd: repoDir,
+    });
+    Bun.spawnSync(
+      [
+        "git",
+        "config",
+        `url.${join(base, "remote.git")}.pushInsteadOf`,
+        "https://github.com/acme/wf-demo.git",
+      ],
+      { cwd: repoDir },
+    );
+
+    const ghState: FakeGitHubState = {
+      prCreated: 0,
+      prNumber: 77,
+      prUrl: "https://github.com/acme/wf-demo/pull/77",
+      isDraft: true,
+      ciQueue: [{ checks: [{ name: "ci/test", conclusion: "SUCCESS" }] }],
+      comments: [],
+      reviews: [],
+      events: [],
+    };
+
+    const daemon = await startAnimusDaemon({
+      homeDir,
+      disableNotifications: true,
+      startTriggers: false,
+      deliveryCommand: createFakeGitHubDelivery(ghState),
+      ciPollIntervalMs: 15,
+    });
+
+    try {
+      const client = new DaemonClient(daemon.state.baseUrl, daemon.state.token);
+      const factory = await client.registerFactory(repoDir);
+
+      // 1. Version 2 Workflow with Publish PR.headSha -> Wait for CI.commit_sha binding + terminal outputs
+      const prCiYaml = `version: 2
+id: pr-ci-bound
+name: PR to CI Typed Binding
+start_stage: implement
+stages:
+  - id: implement
+    name: Implement
+    kind: agent
+    agent: fullstack
+    instructions: Make a commit.
+    inputs:
+      - source: run_input
+        as: task
+    outcomes:
+      done:
+        transition:
+          type: stage
+          stage: publish_pr
+  - id: publish_pr
+    name: Publish PR
+    kind: action
+    action: publish_or_sync_pr
+    inputs:
+      mode: draft
+    outcomes:
+      published:
+        transition:
+          type: stage
+          stage: wait_ci
+  - id: wait_ci
+    name: Wait for CI
+    kind: action
+    action: wait_for_ci
+    inputs:
+      commit_sha:
+        kind: ref
+        source: stage_output
+        stage: publish_pr
+        field: headSha
+    outcomes:
+      passed:
+        transition:
+          type: terminal
+          status: completed
+          summary: CI verified against published commit.
+          outputs:
+            - name: published_pr_url
+              value:
+                kind: ref
+                source: stage_output
+                stage: publish_pr
+                field: prUrl
+            - name: checked_commit
+              value:
+                kind: ref
+                source: stage_output
+                stage: wait_ci
+                field: commitSha
+      failed:
+        transition:
+          type: terminal
+          status: failed
+          summary: CI checks failed.
+`;
+      await client.saveWorkflow(factory.id, "pr-ci-bound", { yaml: prCiYaml });
+
+      // Attempting to overwrite a version 2 Workflow with version 1 fails
+      let v1OverwriteRejected = false;
+      try {
+        await client.saveWorkflow(factory.id, "pr-ci-bound", {
+          yaml: `version: 1
+id: pr-ci-bound
+name: Downgraded
+start_stage: implement
+stages:
+  - id: implement
+    name: Implement
+    kind: agent
+    agent: fullstack
+    instructions: Do work
+    outcomes:
+      done:
+        transition:
+          type: terminal
+          status: completed
+          summary: Done
+`,
+        });
+      } catch {
+        v1OverwriteRejected = true;
+      }
+      expect(v1OverwriteRejected).toBe(true);
+
+      const prRun = await client.startRun({
+        factory: factory.id,
+        prompt: "SCENARIO:WORKFLOW_START:pr-ci-bound Verify Publish PR to Wait for CI binding",
+      });
+      const prSettled = await waitFor(async () => {
+        const d = await client.getRun(prRun.id);
+        if (d.run.errorMessage) throw new Error(d.run.errorMessage);
+        return d.run.status === "settled" ? d : null;
+      });
+      const publishStage = prSettled.workflow.stageRuns.find((s) => s.stageId === "publish_pr");
+      const ciStage = prSettled.workflow.stageRuns.find((s) => s.stageId === "wait_ci");
+      const publishedHeadSha = JSON.parse(publishStage?.outputJson ?? "{}")["headSha"] as string;
+      expect(publishedHeadSha).toBeTruthy();
+      expect(JSON.parse(ciStage?.inputsJson ?? "{}")["commit_sha"]).toBe(publishedHeadSha);
+      expect(prSettled.workflow.state?.terminalOutputs?.["checked_commit"]).toBe(publishedHeadSha);
+      expect(prSettled.workflow.state?.terminalOutputs?.["published_pr_url"]).toBe(ghState.prUrl);
+
+      // 2. Version 2 Workflow with structured Agent outputs, Condition branching, and on_error handling
+      const condYaml = `version: 2
+id: risk-router
+name: Risk Router
+start_stage: assess
+stages:
+  - id: assess
+    name: Assess Risk
+    kind: agent
+    agent: fullstack
+    instructions: Assess risk score and severity.
+    inputs:
+      - source: run_input
+        as: task
+    outputs:
+      - name: risk_score
+        type: number
+        required: true
+      - name: severity
+        type: enum
+        options: [low, high]
+        required: true
+    outcomes:
+      done:
+        transition:
+          type: stage
+          stage: route_risk
+    on_error:
+      transition:
+        type: terminal
+        status: failed
+        summary: Structured output validation failed and routed via on_error.
+  - id: route_risk
+    name: Route Risk
+    kind: condition
+    inputs:
+      score:
+        type: number
+        required: true
+        value:
+          kind: ref
+          source: stage_output
+          stage: assess
+          field: risk_score
+      severity:
+        type: enum
+        options: [low, high]
+        required: true
+        value:
+          kind: ref
+          source: stage_output
+          stage: assess
+          field: severity
+    branches:
+      - id: high_risk
+        label: High Risk
+        mode: all
+        rules:
+          - input: score
+            operator: gte
+            value: 75
+          - input: severity
+            operator: eq
+            value: high
+        transition:
+          type: terminal
+          status: completed
+          summary: Routed to high risk escalation.
+          outputs:
+            - name: final_score
+              value:
+                kind: ref
+                source: stage_output
+                stage: assess
+                field: risk_score
+    otherwise:
+      transition:
+        type: terminal
+        status: completed
+        summary: Routed to low risk fast path.
+        outputs:
+          - name: final_score
+            value:
+              kind: ref
+              source: stage_output
+              stage: assess
+              field: risk_score
+`;
+      await client.saveWorkflow(factory.id, "risk-router", { yaml: condYaml });
+
+      // 2a. Invalid Agent structured output routes through on_error
+      const badOutRun = await client.startRun({
+        factory: factory.id,
+        prompt: "SCENARIO:WORKFLOW_START:risk-router SCENARIO:WF_INVALID_OUTPUT",
+      });
+      const badOutDone = await waitFor(async () => {
+        const d = await client.getRun(badOutRun.id);
+        return d.run.needsAttentionReason ? d : null;
+      });
+      expect(badOutDone.run.needsAttentionReason).toBe(
+        "Structured output validation failed and routed via on_error.",
+      );
+      expect(badOutDone.workflow.state?.terminalStatus).toBe("failed");
+      expect(badOutDone.workflow.stageRuns.find((s) => s.stageId === "assess")?.status).toBe(
+        "failed",
+      );
+
+      // 2b. Live Condition execution matches simulateWorkflow (high_risk + otherwise)
+      const highOutputs = { assess: { risk_score: 90, severity: "high" } };
+      const simHigh = await client.simulateWorkflow(factory.id, {
+        workflowId: "risk-router",
+        stageOutputs: highOutputs,
+      });
+      const liveHighRun = await client.startRun({
+        factory: factory.id,
+        prompt: `SCENARIO:WORKFLOW_START:risk-router SCENARIO:WF_DATA:${JSON.stringify(highOutputs.assess)}`,
+      });
+      const liveHighDone = await waitFor(async () => {
+        const d = await client.getRun(liveHighRun.id);
+        if (d.run.errorMessage) throw new Error(d.run.errorMessage);
+        return d.run.status === "settled" ? d : null;
+      });
+      const condStageHigh = liveHighDone.workflow.stageRuns.find((s) => s.stageId === "route_risk");
+      expect(condStageHigh?.kind).toBe("condition");
+      expect(condStageHigh?.outcome).toBe("high_risk");
+      expect(JSON.parse(condStageHigh?.inputsJson ?? "{}")).toEqual({
+        score: 90,
+        severity: "high",
+      });
+      expect(liveHighDone.workflow.stageRuns.map((s) => `${s.stageId}:${s.outcome}`)).toEqual(
+        simHigh.steps.map((s) => `${s.stageId}:${s.outcome}`),
+      );
+      expect(liveHighDone.run.summary).toBe(simHigh.terminalSummary ?? null);
+      expect(liveHighDone.workflow.state?.terminalOutputs).toEqual(simHigh.terminalOutputs);
+
+      const lowOutputs = { assess: { risk_score: 20, severity: "low" } };
+      const simLow = await client.simulateWorkflow(factory.id, {
+        workflowId: "risk-router",
+        stageOutputs: lowOutputs,
+      });
+      const liveLowRun = await client.startRun({
+        factory: factory.id,
+        prompt: `SCENARIO:WORKFLOW_START:risk-router SCENARIO:WF_DATA:${JSON.stringify(lowOutputs.assess)}`,
+      });
+      const liveLowDone = await waitFor(async () => {
+        const d = await client.getRun(liveLowRun.id);
+        if (d.run.errorMessage) throw new Error(d.run.errorMessage);
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(liveLowDone.workflow.stageRuns.map((s) => `${s.stageId}:${s.outcome}`)).toEqual(
+        simLow.steps.map((s) => `${s.stageId}:${s.outcome}`),
+      );
+      expect(liveLowDone.run.summary).toBe("Routed to low risk fast path.");
+
+      // 3. Approval history retention & frozen Run definition after Workflow edit
+      const approvalYaml = `version: 2
+id: approval-gate
+name: Approval Gate Flow
+start_stage: ask_human
+stages:
+  - id: ask_human
+    name: Draft Change
+    kind: agent
+    agent: fullstack
+    instructions: Do change.
+    outcomes:
+      done:
+        transition:
+          type: escalation
+          reason: Approve production push?
+          options:
+            - id: ship
+              label: Ship It
+              transition:
+                type: terminal
+                status: completed
+                summary: Original frozen summary after approval.
+`;
+      await client.saveWorkflow(factory.id, "approval-gate", { yaml: approvalYaml });
+      const appRun = await client.startRun({
+        factory: factory.id,
+        prompt: "SCENARIO:WORKFLOW_START:approval-gate Test approval history",
+      });
+      const appPaused = await waitFor(async () => {
+        const d = await client.getRun(appRun.id);
+        return d.run.status === "waiting_human" ? d : null;
+      });
+      expect(appPaused.pendingApprovals.length).toBe(1);
+      const approvalId = appPaused.pendingApprovals[0]!.id;
+
+      // Edit workflow summary AFTER run started; resolved Run keeps frozen summary
+      await client.saveWorkflow(factory.id, "approval-gate", {
+        yaml: approvalYaml.replace(
+          "Original frozen summary after approval.",
+          "UPDATED_AFTER_LAUNCH_SHOULD_NOT_APPLY",
+        ),
+      });
+      await client.replyToRun(appRun.id, "Approved via API", approvalId, "ship");
+      const appDone = await waitFor(async () => {
+        const d = await client.getRun(appRun.id);
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(appDone.run.summary).toBe("Original frozen summary after approval.");
+      expect(appDone.pendingApprovals.length).toBe(0);
+      expect(appDone.approvals?.some((a) => a.id === approvalId && a.status === "approved")).toBe(
+        true,
+      );
+
+      // 4. Trigger intake paths: Manual, Schedule (cron), Webhook, and GitHub with preferredWorkflow + triggerData
+      const fPath = join(repoDir, ".animus", "factory.yaml");
+      const rawFactory = parseYaml(readFileSync(fPath, "utf8")) as Record<string, unknown>;
+      writeFileSync(
+        fPath,
+        stringifyYaml({
+          ...rawFactory,
+          triggers: [
+            {
+              id: "nightly-cron",
+              type: "cron",
+              schedule: "0 2 * * *",
+              action: "run",
+              prompt:
+                'SCENARIO:WF_ORCH_PICK SCENARIO:WF_DATA:{"risk_score":90,"severity":"high"} Scheduled check',
+              workflow: "risk-router",
+            },
+            {
+              id: "hook-risk",
+              type: "webhook",
+              source: "generic",
+              prompt_template:
+                'SCENARIO:WF_ORCH_PICK SCENARIO:WF_DATA:{"risk_score":90,"severity":"high"} Webhook ticket',
+              workflow: "risk-router",
+            },
+            {
+              id: "gh-issues",
+              type: "github_poll",
+              repo: "acme/wf-demo",
+              labels: ["bug"],
+              interval_seconds: 60,
+              workflow: "risk-router",
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      // Manual with preferredWorkflow -> Orchestrator picks it
+      const manualTrigRun = await client.startRun({
+        factory: factory.id,
+        prompt:
+          'SCENARIO:WF_ORCH_PICK SCENARIO:WF_DATA:{"risk_score":90,"severity":"high"} Manual launch check',
+        workflow: "risk-router",
+      });
+      const manualDone = await waitFor(async () => {
+        const d = await client.getRun(manualTrigRun.id);
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(manualDone.run.preferredWorkflow).toBe("risk-router");
+      expect(manualDone.run.selectedWorkflowId).toBe("risk-router");
+      expect(manualDone.workflow.state?.triggerData?.["trigger_type"]).toBe("manual");
+
+      // Webhook trigger via HTTP route -> carries webhook triggerData & preferredWorkflow
+      const hookRes = await fetch(
+        `${daemon.state.baseUrl}/webhooks/v1/${encodeURIComponent(factory.id)}/hook-risk`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ issue: "OPS-42" }),
+        },
+      );
+      expect(hookRes.status).toBe(201);
+      const { run: hookRun } = (await hookRes.json()) as { run: { id: string } };
+      const hookDone = await waitFor(async () => {
+        const d = await client.getRun(hookRun.id);
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(hookDone.run.triggerType).toBe("webhook");
+      expect(hookDone.run.preferredWorkflow).toBe("risk-router");
+      expect(hookDone.run.selectedWorkflowId).toBe("risk-router");
+      expect(hookDone.workflow.state?.triggerData?.["trigger_id"]).toBe("hook-risk");
+
+      // Schedule (cron) & GitHub (github_poll) intake via engine.startRun metadata contract
+      const cronRun = daemon.engine.startRun({
+        factoryIdOrName: factory.id,
+        prompt:
+          'SCENARIO:WF_ORCH_PICK SCENARIO:WF_DATA:{"risk_score":90,"severity":"high"} Scheduled check',
+        triggerType: "cron",
+        triggerId: "nightly-cron",
+        workflow: "risk-router",
+        triggerMetadata: { schedule: "0 2 * * *" },
+      });
+      const cronSelected = await waitFor(async () => {
+        const d = await client.getRun(cronRun.id);
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(cronSelected.run.triggerType).toBe("cron");
+      expect(cronSelected.run.preferredWorkflow).toBe("risk-router");
+      expect(cronSelected.run.selectedWorkflowId).toBe("risk-router");
+      expect(cronSelected.workflow.state?.triggerData?.["schedule"]).toBe("0 2 * * *");
+
+      const ghRun = daemon.engine.startRun({
+        factoryIdOrName: factory.id,
+        prompt:
+          'SCENARIO:WF_ORCH_PICK SCENARIO:WF_DATA:{"risk_score":90,"severity":"high"} GitHub Issue #12',
+        triggerType: "github_poll",
+        triggerId: "gh-issues",
+        workflow: "risk-router",
+        triggerMetadata: { repo: "acme/wf-demo", issue_number: 12 },
+      });
+      const ghSelected = await waitFor(async () => {
+        const d = await client.getRun(ghRun.id);
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(ghSelected.run.triggerType).toBe("github_poll");
+      expect(ghSelected.run.preferredWorkflow).toBe("risk-router");
+      expect(ghSelected.run.selectedWorkflowId).toBe("risk-router");
+      expect(ghSelected.workflow.state?.triggerData?.["issue_number"]).toBe(12);
+
+      // 5. CLI workflow validate and simulate against version 2 YAML (async spawn so event loop stays alive for daemon HTTP server)
+      const cliEntry = resolve(import.meta.dir, "../src/index.ts");
+      const valProc = Bun.spawn(
+        [
+          process.execPath,
+          cliEntry,
+          "workflow",
+          "validate",
+          join(repoDir, ".animus", "workflows", "risk-router.yaml"),
+          "--factory",
+          factory.id,
+        ],
+        {
+          cwd: repoDir,
+          env: { ...process.env, ANIMUS_HOME: homeDir },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const valExit = await valProc.exited;
+      const valStdout = await new Response(valProc.stdout).text();
+      expect(valExit).toBe(0);
+      expect(valStdout).toContain("Valid Workflow");
+
+      const simProc = Bun.spawn(
+        [
+          process.execPath,
+          cliEntry,
+          "workflow",
+          "simulate",
+          "risk-router",
+          "--factory",
+          factory.id,
+          "--outputs",
+          JSON.stringify(highOutputs),
+        ],
+        {
+          cwd: repoDir,
+          env: { ...process.env, ANIMUS_HOME: homeDir },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const simExit = await simProc.exited;
+      const simStdout = await new Response(simProc.stdout).text();
+      expect(simExit).toBe(0);
+      expect(simStdout).toContain("route_risk (high_risk)");
+    } finally {
+      await daemon.stop();
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

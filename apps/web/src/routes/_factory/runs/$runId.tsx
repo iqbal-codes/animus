@@ -114,6 +114,24 @@ export function RunDetailWorkspace({ runId }: { runId: string }) {
   function stop(agent: string) {
     void mutate(() => animusClient.stopRunAgent(runId, agent));
   }
+  function handleDecision(
+    gate: (typeof pendingApprovals)[number],
+    approved: boolean,
+    note: string,
+    choiceId?: string,
+  ) {
+    const useReply = approved && gate.type === "escalation" && Boolean(choiceId || note);
+    return mutate(() => {
+      if (useReply) {
+        return choiceId
+          ? animusClient.replyRun(runId, note, gate.id, choiceId)
+          : animusClient.replyRun(runId, note, gate.id);
+      }
+      return choiceId
+        ? animusClient.approveRun(runId, approved, note || undefined, !approved, gate.id, choiceId)
+        : animusClient.approveRun(runId, approved, note || undefined, !approved, gate.id);
+    });
+  }
 
   return (
     <div className="@container flex min-h-0 min-w-0 flex-1">
@@ -219,26 +237,7 @@ export function RunDetailWorkspace({ runId }: { runId: string }) {
               mutate(() => animusClient.sendRunMessage(runId, { message, agentId }))
             }
             onStop={() => stop(agentId)}
-            onDecision={(gate, approved, note, choiceId) => {
-              const useReply = approved && gate.type === "escalation" && Boolean(choiceId || note);
-              return mutate(() => {
-                if (useReply) {
-                  return choiceId
-                    ? animusClient.replyRun(runId, note, gate.id, choiceId)
-                    : animusClient.replyRun(runId, note, gate.id);
-                }
-                return choiceId
-                  ? animusClient.approveRun(
-                      runId,
-                      approved,
-                      note || undefined,
-                      !approved,
-                      gate.id,
-                      choiceId,
-                    )
-                  : animusClient.approveRun(runId, approved, note || undefined, !approved, gate.id);
-              });
-            }}
+            onDecision={handleDecision}
           />
         </div>
         {!expanded ? (
@@ -269,7 +268,7 @@ export function RunDetailWorkspace({ runId }: { runId: string }) {
                 />
               </TabsContent>
               <TabsContent value="workflow" className="min-h-0 overflow-auto p-4">
-                <RunWorkflowTab inspection={inspection} />
+                <RunWorkflowTab inspection={inspection} busy={busy} onDecision={handleDecision} />
               </TabsContent>
               <TabsContent value="agents" className="min-h-0 overflow-auto p-4">
                 <RunAgentsTab agents={agents} onSelect={selectAgent} onStop={stop} busy={busy} />
