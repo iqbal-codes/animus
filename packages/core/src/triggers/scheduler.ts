@@ -75,10 +75,12 @@ export class TriggerScheduler {
                     triggerId: trigger.id,
                     externalRef,
                     workflow: trigger.workflow,
+                    bindWorkflow: Boolean(trigger.workflow),
                     triggerMetadata: {
                       repo: trigger.repo,
                       issue_number: issue.number,
                       issue_title: issue.title,
+                      issue_body: issue.body,
                       issue_url: issue.htmlUrl,
                       labels: issue.labels.join(", "),
                     },
@@ -119,13 +121,17 @@ export class TriggerScheduler {
           const job = new Cron(trigger.schedule, () => {
             if (trigger.action === "retrospective") {
               void this.engine.runRetrospective({ factoryIdOrName: factory.id }).catch(() => {});
-            } else if (trigger.prompt) {
+            } else if (trigger.prompt || trigger.workflow) {
+              const prompt =
+                trigger.prompt?.trim() ||
+                `Scheduled run (${trigger.schedule}) for Workflow "${trigger.workflow}"`;
               this.engine.startRun({
                 factoryIdOrName: factory.id,
-                prompt: trigger.prompt,
+                prompt,
                 triggerType: "cron",
                 triggerId: trigger.id,
                 workflow: trigger.workflow,
+                bindWorkflow: Boolean(trigger.workflow),
                 triggerMetadata: {
                   schedule: trigger.schedule,
                 },

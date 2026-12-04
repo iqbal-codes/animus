@@ -1,9 +1,11 @@
-import type { GuardrailsConfig, LoadedAgentConfig } from "../config/schema.ts";
-import { getBuiltinAction } from "./actions.ts";
+import type { GuardrailsConfig, LoadedAgentConfig, TriggerConfig } from "../config/schema.ts";
+import { getBuiltinAction, TRIGGER_FIELD_CATALOG } from "./actions.ts";
 import { isValueCompatibleWithType } from "./condition.ts";
 import {
   collectStageAssertions,
+  getStageContinuationTargets,
   getStageOutcomes,
+  getTransitionTargets,
   isWorkflowValueRef,
   type ConditionStage,
   type EscalationTransition,
@@ -29,6 +31,7 @@ export interface WorkflowValidationContext {
   artifactKinds?: Record<string, unknown>;
   guardrails?: GuardrailsConfig;
   orchestratorAgentId?: string;
+  triggers?: TriggerConfig[];
 }
 
 export interface WorkflowValidationResult {
@@ -118,6 +121,55 @@ function findCycle(nodes: string[], edges: GraphEdge[]): string[] | null {
   return null;
 }
 
+function canReachStage(sourceStageId: string, targetStageId: string, edges: GraphEdge[]): boolean {
+  if (sourceStageId === targetStageId) return true;
+  const adj = new Map<string, string[]>();
+  for (const edge of edges) {
+    const list = adj.get(edge.from) ?? [];
+    list.push(edge.to);
+    adj.set(edge.from, list);
+  }
+  const visited = new Set<string>([sourceStageId]);
+  const queue = [sourceStageId];
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    if (curr === targetStageId) return true;
+    for (const next of adj.get(curr) ?? []) {
+      if (!visited.has(next)) {
+        visited.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  return false;
+}
+
+function collectReachableStopAtFork(
+  startStageId: string,
+  forkStageId: string,
+  edges: GraphEdge[],
+): Set<string> {
+  const adj = new Map<string, string[]>();
+  for (const edge of edges) {
+    const list = adj.get(edge.from) ?? [];
+    list.push(edge.to);
+    adj.set(edge.from, list);
+  }
+  const visited = new Set<string>([startStageId]);
+  const queue = [startStageId];
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    for (const next of adj.get(curr) ?? []) {
+      if (next === forkStageId) continue;
+      if (!visited.has(next)) {
+        visited.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  return visited;
+}
+
 function canBypassStage(
   startStageId: string,
   sourceStageId: string,
@@ -154,27 +206,49 @@ function getStageOutputDescriptors(stage: WorkflowStage): DeclaredOutputDescript
   if (stage.kind === "action") {
     const action = getBuiltinAction(stage.action);
     if (!action) return [];
-    return action.outputFields.map((f) => ({
-      name: f.name,
-      type: f.type,
-      options: f.options,
-      artifactKind: f.artifactKind,
-      required: f.required !== false,
-    }));
+    return [
+      {
+        name: "outcome",
+        type: "enum",
+        options: action.outcomes.map((o) => o.name),
+        required: true,
+      },
+      ...action.outputFields.map((f) => ({
+        name: f.name,
+        type: f.type,
+        options: f.options,
+        artifactKind: f.artifactKind,
+        required: f.required !== false,
+      })),
+    ];
   }
   if (stage.kind === "condition") {
     return [
+      {
+        name: "outcome",
+        type: "enum",
+        options: [...stage.branches.map((b) => b.id), "otherwise"],
+        required: true,
+      },
       { name: "branch", type: "text", required: true },
       { name: "branchLabel", type: "text", required: true },
     ];
   }
-  const declared: DeclaredOutputDescriptor[] = (stage.outputs ?? []).map((f) => ({
-    name: f.name,
-    type: f.type,
-    options: f.options,
-    artifactKind: f.artifact_kind,
-    required: f.required !== false,
-  }));
+  const declared: DeclaredOutputDescriptor[] = [
+    {
+      name: "outcome",
+      type: "enum",
+      options: Object.keys(stage.outcomes),
+      required: true,
+    },
+    ...(stage.outputs ?? []).map((f) => ({
+      name: f.name,
+      type: f.type,
+      options: f.options,
+      artifactKind: f.artifact_kind,
+      required: f.required !== false,
+    })),
+  ];
   if (!declared.some((f) => f.name === "summary")) {
     declared.push({ name: "summary", type: "text", required: true });
   }
@@ -240,6 +314,12 @@ export function validateWorkflow(
 
   const allStageIds = [...stageMap.keys()];
   const allEdges: GraphEdge[] = [];
+  const fanOutGroups: Array<{
+    forkStageId: string;
+    label: string;
+    path: string;
+    targets: WorkflowTransitionTarget[];
+  }> = [];
   const reachableTerminalStages = new Set<string>();
   const pendingBindings: PendingBindingCheck[] = [];
 
@@ -306,20 +386,6 @@ export function validateWorkflow(
             outcome,
             path: `${path}.on_limit`,
             message: `Stage "${fromStageId}" (${label}) sets max_attempts=${transition.max_attempts} without an on_limit Escalation or terminal transition.`,
-          });
-        }
-        if (
-          transition.count_as_fix_attempt &&
-          typeof transition.max_attempts === "number" &&
-          context.guardrails &&
-          transition.max_attempts > context.guardrails.max_fix_loops
-        ) {
-          addWarning({
-            code: "exceeds_guardrail_fix_cap",
-            stageId: fromStageId,
-            outcome,
-            path: `${path}.max_attempts`,
-            message: `Stage "${fromStageId}" (${label}) sets max_attempts=${transition.max_attempts}, which exceeds Factory guardrails.max_fix_loops (${context.guardrails.max_fix_loops}); the Factory hard cap will stop earlier.`,
           });
         }
         allEdges.push({
@@ -448,7 +514,54 @@ export function validateWorkflow(
     const stagePath = `stages.${i}`;
     const outcomeEntries = Object.entries(getStageOutcomes(stage));
 
-    if (outcomeEntries.length === 0) {
+    if (stage.kind === "agent" || stage.kind === "action") {
+      const continuationTargets = getStageContinuationTargets(stage);
+      const hasOutcomeTransitions = Object.values(stage.outcomes).some((o) =>
+        Boolean(o.transition),
+      );
+      if (continuationTargets && hasOutcomeTransitions) {
+        addError({
+          code: "mixed_continuation_and_outcome_transitions",
+          stageId: stage.id,
+          path: `${stagePath}.next`,
+          message: `Stage "${stage.id}" cannot define both continuation \`next\` targets and per-outcome \`transition\` rules.`,
+        });
+      }
+      if (stage.kind === "agent" && outcomeEntries.length === 0) {
+        addError({
+          code: "empty_outcomes",
+          stageId: stage.id,
+          path: `${stagePath}.outcomes`,
+          message: `Stage "${stage.id}" must declare at least one outcome.`,
+        });
+      }
+      if (stage.kind === "action" && !continuationTargets && outcomeEntries.length === 0) {
+        addError({
+          code: "empty_outcomes",
+          stageId: stage.id,
+          path: `${stagePath}.outcomes`,
+          message: `Stage "${stage.id}" must declare at least one outcome or continuation \`next\`.`,
+        });
+      }
+      if (continuationTargets) {
+        if (continuationTargets.length > 1) {
+          fanOutGroups.push({
+            forkStageId: stage.id,
+            label: "next",
+            path: `${stagePath}.next`,
+            targets: continuationTargets,
+          });
+        }
+        for (let ti = 0; ti < continuationTargets.length; ti += 1) {
+          validateTransition(
+            stage.id,
+            `next[${ti}]`,
+            continuationTargets[ti]!,
+            `${stagePath}.next.${ti}`,
+          );
+        }
+      }
+    } else if (outcomeEntries.length === 0) {
       addError({
         code: "empty_outcomes",
         stageId: stage.id,
@@ -458,6 +571,7 @@ export function validateWorkflow(
     }
 
     if (stage.kind === "agent") {
+      const hasContinuation = Boolean(getStageContinuationTargets(stage));
       if (!context.agents[stage.agent]) {
         addError({
           code: "missing_agent",
@@ -478,6 +592,14 @@ export function validateWorkflow(
         const seenOutputs = new Set<string>();
         for (let oi = 0; oi < stage.outputs.length; oi += 1) {
           const outField = stage.outputs[oi]!;
+          if (outField.name === "outcome") {
+            addError({
+              code: "reserved_output_field",
+              stageId: stage.id,
+              path: `${stagePath}.outputs.${oi}.name`,
+              message: `Stage "${stage.id}" cannot declare an output field named "outcome" (reserved for the Stage's reported outcome).`,
+            });
+          }
           if (seenOutputs.has(outField.name)) {
             addError({
               code: "duplicate_agent_output",
@@ -500,6 +622,18 @@ export function validateWorkflow(
 
       for (let j = 0; j < stage.inputs.length; j += 1) {
         const binding = stage.inputs[j]!;
+        const label =
+          binding.as ??
+          (binding.source === "stage_output"
+            ? (binding.field ?? binding.stage)
+            : binding.source === "trigger"
+              ? `trigger.${binding.field ?? "prompt"}`
+              : binding.source === "run_input"
+                ? (binding.field ?? "prompt")
+                : binding.source === "artifact"
+                  ? binding.kind
+                  : binding.source);
+
         if (binding.source === "stage_output") {
           if (!stageMap.has(binding.stage)) {
             addError({
@@ -511,7 +645,7 @@ export function validateWorkflow(
           } else if (binding.field || binding.type) {
             pendingBindings.push({
               consumerStageId: stage.id,
-              consumerInputLabel: binding.as ?? binding.field ?? binding.stage,
+              consumerInputLabel: label,
               expectedType: binding.type,
               requireNonOptional: !binding.optional && binding.fallback === undefined,
               ref: {
@@ -525,6 +659,62 @@ export function validateWorkflow(
               path: `${stagePath}.inputs.${j}`,
             });
           }
+        } else if (binding.source === "trigger") {
+          pendingBindings.push({
+            consumerStageId: stage.id,
+            consumerInputLabel: label,
+            expectedType: binding.type,
+            requireNonOptional: !binding.optional && binding.fallback === undefined,
+            ref: {
+              kind: "ref",
+              source: "trigger",
+              field: binding.field,
+              optional: binding.optional,
+              fallback: binding.fallback,
+            },
+            path: `${stagePath}.inputs.${j}`,
+          });
+        } else if (binding.source === "literal") {
+          pendingBindings.push({
+            consumerStageId: stage.id,
+            consumerInputLabel: label,
+            expectedType: binding.type,
+            requireNonOptional: true,
+            ref: {
+              kind: "literal",
+              value: binding.value,
+            },
+            path: `${stagePath}.inputs.${j}`,
+          });
+        } else if (binding.source === "run_input") {
+          pendingBindings.push({
+            consumerStageId: stage.id,
+            consumerInputLabel: label,
+            expectedType: binding.type,
+            requireNonOptional: binding.fallback === undefined,
+            ref: {
+              kind: "ref",
+              source: "run_input",
+              field: binding.field,
+              fallback: binding.fallback,
+            },
+            path: `${stagePath}.inputs.${j}`,
+          });
+        } else if (binding.source === "artifact") {
+          pendingBindings.push({
+            consumerStageId: stage.id,
+            consumerInputLabel: label,
+            expectedType: "artifact",
+            expectedArtifactKind: binding.kind,
+            requireNonOptional: !binding.optional,
+            ref: {
+              kind: "ref",
+              source: "artifact",
+              artifact_kind: binding.kind,
+              optional: binding.optional,
+            },
+            path: `${stagePath}.inputs.${j}`,
+          });
         }
       }
 
@@ -558,15 +748,28 @@ export function validateWorkflow(
             });
           }
         }
-        validateTransition(
-          stage.id,
-          `outcome:${outcomeName}`,
-          outcomeSpec.transition,
-          `${stagePath}.outcomes.${outcomeName}.transition`,
-          outcomeName,
-        );
+        if (!hasContinuation) {
+          if (!outcomeSpec.transition) {
+            addError({
+              code: "missing_outcome_transition",
+              stageId: stage.id,
+              outcome: outcomeName,
+              path: `${stagePath}.outcomes.${outcomeName}.transition`,
+              message: `Outcome "${outcomeName}" on Stage "${stage.id}" must define a transition or use continuation \`next\`.`,
+            });
+          } else {
+            validateTransition(
+              stage.id,
+              `outcome:${outcomeName}`,
+              outcomeSpec.transition,
+              `${stagePath}.outcomes.${outcomeName}.transition`,
+              outcomeName,
+            );
+          }
+        }
       }
     } else if (stage.kind === "action") {
+      const hasContinuation = Boolean(getStageContinuationTargets(stage));
       const actionSpec = getBuiltinAction(stage.action);
       if (!actionSpec) {
         addError({
@@ -601,38 +804,50 @@ export function validateWorkflow(
           }
         }
 
-        const validOutcomes = new Set(actionSpec.outcomes.map((o) => o.name));
-        for (const [outcomeName, outcomeSpec] of Object.entries(stage.outcomes)) {
-          if (!validOutcomes.has(outcomeName)) {
-            addError({
-              code: "invalid_action_outcome",
-              stageId: stage.id,
-              outcome: outcomeName,
-              path: `${stagePath}.outcomes.${outcomeName}`,
-              message: `Action "${stage.action}" on Stage "${stage.id}" does not declare outcome "${outcomeName}". Allowed: ${[...validOutcomes].join(", ")}.`,
-            });
-          }
-          validateTransition(
-            stage.id,
-            `outcome:${outcomeName}`,
-            outcomeSpec.transition,
-            `${stagePath}.outcomes.${outcomeName}.transition`,
-            outcomeName,
-          );
-        }
-
-        for (const expectedOutcome of actionSpec.outcomes) {
-          if (!stage.outcomes[expectedOutcome.name]) {
-            const issue = {
-              stageId: stage.id,
-              outcome: expectedOutcome.name,
-              path: `${stagePath}.outcomes`,
-              message: `Action "${stage.action}" on Stage "${stage.id}" does not handle outcome "${expectedOutcome.name}".`,
-            };
-            if (expectedOutcome.required) {
-              addError({ code: "missing_required_action_outcome", ...issue });
+        if (!hasContinuation) {
+          const validOutcomes = new Set(actionSpec.outcomes.map((o) => o.name));
+          for (const [outcomeName, outcomeSpec] of Object.entries(stage.outcomes)) {
+            if (!validOutcomes.has(outcomeName)) {
+              addError({
+                code: "invalid_action_outcome",
+                stageId: stage.id,
+                outcome: outcomeName,
+                path: `${stagePath}.outcomes.${outcomeName}`,
+                message: `Action "${stage.action}" on Stage "${stage.id}" does not declare outcome "${outcomeName}". Allowed: ${[...validOutcomes].join(", ")}.`,
+              });
+            }
+            if (!outcomeSpec.transition) {
+              addError({
+                code: "missing_outcome_transition",
+                stageId: stage.id,
+                outcome: outcomeName,
+                path: `${stagePath}.outcomes.${outcomeName}.transition`,
+                message: `Outcome "${outcomeName}" on Stage "${stage.id}" must define a transition or use continuation \`next\`.`,
+              });
             } else {
-              addWarning({ code: "unhandled_action_outcome", ...issue });
+              validateTransition(
+                stage.id,
+                `outcome:${outcomeName}`,
+                outcomeSpec.transition,
+                `${stagePath}.outcomes.${outcomeName}.transition`,
+                outcomeName,
+              );
+            }
+          }
+
+          for (const expectedOutcome of actionSpec.outcomes) {
+            if (!stage.outcomes[expectedOutcome.name]) {
+              const issue = {
+                stageId: stage.id,
+                outcome: expectedOutcome.name,
+                path: `${stagePath}.outcomes`,
+                message: `Action "${stage.action}" on Stage "${stage.id}" does not handle outcome "${expectedOutcome.name}".`,
+              };
+              if (expectedOutcome.required) {
+                addError({ code: "missing_required_action_outcome", ...issue });
+              } else {
+                addWarning({ code: "unhandled_action_outcome", ...issue });
+              }
             }
           }
         }
@@ -738,22 +953,48 @@ export function validateWorkflow(
           }
         }
 
-        validateTransition(
-          condStage.id,
-          `branch:${branch.id}`,
-          branch.transition,
-          `${stagePath}.branches.${bi}.transition`,
-          branch.id,
-        );
+        const branchTargets = getTransitionTargets(branch);
+        if (branchTargets.length > 1) {
+          fanOutGroups.push({
+            forkStageId: condStage.id,
+            label: `branch:${branch.id}`,
+            path: `${stagePath}.branches.${bi}.next`,
+            targets: branchTargets,
+          });
+        }
+        for (let ti = 0; ti < branchTargets.length; ti += 1) {
+          validateTransition(
+            condStage.id,
+            `branch:${branch.id}`,
+            branchTargets[ti]!,
+            branch.next
+              ? `${stagePath}.branches.${bi}.next.${ti}`
+              : `${stagePath}.branches.${bi}.transition`,
+            branch.id,
+          );
+        }
       }
 
-      validateTransition(
-        condStage.id,
-        "otherwise",
-        condStage.otherwise.transition,
-        `${stagePath}.otherwise.transition`,
-        "otherwise",
-      );
+      const otherwiseTargets = getTransitionTargets(condStage.otherwise);
+      if (otherwiseTargets.length > 1) {
+        fanOutGroups.push({
+          forkStageId: condStage.id,
+          label: "otherwise",
+          path: `${stagePath}.otherwise.next`,
+          targets: otherwiseTargets,
+        });
+      }
+      for (let ti = 0; ti < otherwiseTargets.length; ti += 1) {
+        validateTransition(
+          condStage.id,
+          "otherwise",
+          otherwiseTargets[ti]!,
+          condStage.otherwise.next
+            ? `${stagePath}.otherwise.next.${ti}`
+            : `${stagePath}.otherwise.transition`,
+          "otherwise",
+        );
+      }
     }
 
     if (stage.on_error) {
@@ -766,7 +1007,13 @@ export function validateWorkflow(
     }
   }
 
-  // Validate typed bindings (unknown refs, incompatible types, skippable sources without optional/fallback)
+  const boundTriggerTypes = (context.triggers ?? [])
+    .filter((t) => t.workflow === definition.id)
+    .map((t) => t.type);
+  const effectiveTriggerTypes =
+    boundTriggerTypes.length > 0 ? [...new Set(boundTriggerTypes)] : (["manual"] as const);
+
+  // Validate typed bindings (unknown refs, incompatible types, unreachable/skippable sources)
   for (const check of pendingBindings) {
     const { ref, consumerStageId, consumerInputLabel, expectedType, path } = check;
     if (ref.kind === "literal") {
@@ -821,33 +1068,81 @@ export function validateWorkflow(
         sourceOptions = fieldDesc.options;
         sourceArtifactKind = fieldDesc.artifactKind;
 
-        const isOptionalSource = !fieldDesc.required;
-        const canSkip =
-          !(check.allowSameStage && ref.stage === consumerStageId) &&
-          stageMap.has(definition.start_stage) &&
-          canBypassStage(definition.start_stage, ref.stage, consumerStageId, allEdges);
-
-        if (
-          (canSkip || isOptionalSource) &&
-          check.requireNonOptional &&
-          !ref.optional &&
-          ref.fallback === undefined
-        ) {
+        const isSameStage = Boolean(check.allowSameStage && ref.stage === consumerStageId);
+        const reachable = isSameStage || canReachStage(ref.stage, consumerStageId, allEdges);
+        if (!reachable) {
           addError({
-            code: canSkip ? "skippable_binding_source" : "optional_source_needs_fallback",
+            code: "unreachable_binding_source",
             stageId: consumerStageId,
             path,
-            message: canSkip
-              ? `Stage "${consumerStageId}" input "${consumerInputLabel}" binds "${ref.stage}.${ref.field}", which can be skipped on a path from "${definition.start_stage}". Mark the binding optional or set a fallback.`
-              : `Stage "${consumerStageId}" input "${consumerInputLabel}" binds optional output "${ref.stage}.${ref.field}" without making the input optional or providing a fallback.`,
+            message: `Stage "${consumerStageId}" input "${consumerInputLabel}" binds "${ref.stage}.${ref.field}", which is not upstream of "${consumerStageId}".`,
+          });
+        } else {
+          const isOptionalSource = !fieldDesc.required;
+          const canSkip =
+            !isSameStage &&
+            stageMap.has(definition.start_stage) &&
+            canBypassStage(definition.start_stage, ref.stage, consumerStageId, allEdges);
+
+          if (
+            (canSkip || isOptionalSource) &&
+            check.requireNonOptional &&
+            !ref.optional &&
+            ref.fallback === undefined
+          ) {
+            addError({
+              code: canSkip ? "skippable_binding_source" : "optional_source_needs_fallback",
+              stageId: consumerStageId,
+              path,
+              message: canSkip
+                ? `Stage "${consumerStageId}" input "${consumerInputLabel}" binds "${ref.stage}.${ref.field}", which can be skipped on a path from "${definition.start_stage}". Mark the binding optional or set a fallback.`
+                : `Stage "${consumerStageId}" input "${consumerInputLabel}" binds optional output "${ref.stage}.${ref.field}" without making the input optional or providing a fallback.`,
+            });
+          }
+        }
+      } else {
+        const isSameStage = Boolean(check.allowSameStage && ref.stage === consumerStageId);
+        if (!isSameStage && !canReachStage(ref.stage, consumerStageId, allEdges)) {
+          addError({
+            code: "unreachable_binding_source",
+            stageId: consumerStageId,
+            path,
+            message: `Stage "${consumerStageId}" input "${consumerInputLabel}" binds output from "${ref.stage}", which is not upstream of "${consumerStageId}".`,
           });
         }
       }
     } else if (ref.source === "artifact") {
       sourceType = "artifact";
       sourceArtifactKind = ref.artifact_kind;
-    } else if (ref.source === "trigger" && ref.field === "pr_number") {
-      sourceType = "number";
+    } else if (ref.source === "trigger") {
+      const fieldName = ref.field ?? "prompt";
+      const allDescriptors = Object.values(TRIGGER_FIELD_CATALOG).flat();
+      const matchingDescs = allDescriptors.filter((d) => d.name === fieldName);
+      if (matchingDescs[0]) {
+        sourceType = matchingDescs[0].type;
+      } else if (fieldName === "pr_number") {
+        sourceType = "number";
+      }
+
+      const missingOnTriggerTypes = effectiveTriggerTypes.filter((triggerType) => {
+        if (fieldName.startsWith("payload.") && triggerType === "webhook") return false;
+        const fieldsForType = TRIGGER_FIELD_CATALOG[triggerType];
+        return !fieldsForType.some((f) => f.name === fieldName);
+      });
+
+      if (
+        missingOnTriggerTypes.length > 0 &&
+        check.requireNonOptional &&
+        !ref.optional &&
+        ref.fallback === undefined
+      ) {
+        addError({
+          code: "skippable_trigger_field",
+          stageId: consumerStageId,
+          path,
+          message: `Stage "${consumerStageId}" input "${consumerInputLabel}" binds Trigger field "${fieldName}", which is unavailable on [${missingOnTriggerTypes.join(", ")}] Trigger(s). Mark optional or supply a fallback.`,
+        });
+      }
     }
 
     if (expectedType) {
@@ -894,6 +1189,58 @@ export function validateWorkflow(
           stageId: consumerStageId,
           path,
           message: `Stage "${consumerStageId}" input "${consumerInputLabel}" fallback value is incompatible with ${expectedType}: ${fbCheck.reason}.`,
+        });
+      }
+    }
+  }
+
+  // Sibling-path reconvergence check (parallel fan-out branches must stay disjoint)
+  for (const group of fanOutGroups) {
+    const stageTargets = group.targets.filter(
+      (t): t is Extract<WorkflowTransitionTarget, { type: "stage" }> => t.type === "stage",
+    );
+    if (stageTargets.length < 2) continue;
+
+    const seenDirect = new Set<string>();
+    const siblingReachSets: Array<{ target: string; reachable: Set<string> }> = [];
+    let reportedGroupConflict = false;
+
+    for (const target of stageTargets) {
+      if (!stageMap.has(target.stage)) continue;
+      if (seenDirect.has(target.stage)) {
+        addError({
+          code: "parallel_reconvergence",
+          stageId: group.forkStageId,
+          path: group.path,
+          message: `Parallel fan-out on Stage "${group.forkStageId}" (${group.label}) targets Stage "${target.stage}" more than once.`,
+        });
+        reportedGroupConflict = true;
+        continue;
+      }
+      seenDirect.add(target.stage);
+      siblingReachSets.push({
+        target: target.stage,
+        reachable: collectReachableStopAtFork(target.stage, group.forkStageId, allEdges),
+      });
+    }
+
+    if (!reportedGroupConflict) {
+      const overlaps = new Set<string>();
+      for (let a = 0; a < siblingReachSets.length; a += 1) {
+        for (let b = a + 1; b < siblingReachSets.length; b += 1) {
+          for (const stageId of siblingReachSets[a]!.reachable) {
+            if (siblingReachSets[b]!.reachable.has(stageId)) {
+              overlaps.add(stageId);
+            }
+          }
+        }
+      }
+      if (overlaps.size > 0) {
+        addError({
+          code: "parallel_reconvergence",
+          stageId: group.forkStageId,
+          path: group.path,
+          message: `Parallel paths from Stage "${group.forkStageId}" (${group.label}) reconverge at Stage(s) [${[...overlaps].join(", ")}], which requires an explicit join (not supported).`,
         });
       }
     }

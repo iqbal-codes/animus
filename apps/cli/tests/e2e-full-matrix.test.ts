@@ -159,7 +159,6 @@ triggers:
     interval_seconds: 60
     repo: acme/app
     query: "is:issue is:open label:bug"
-    workflow: bugfix
     comment_on_escalation: false
 `;
     writeFileSync(join(repoDir, ".animus", "factory.yaml"), factoryYaml, "utf8");
@@ -244,7 +243,7 @@ system_prompt: Implement changes following conventions.
       const client = new DaemonClient(daemon.state.baseUrl, daemon.state.token);
       const factory = await client.registerFactory(repoDir);
 
-      // ---- 1. Trigger via GitHubPoller -> passes `bugfix` workflow preference + deduplicates ----
+      // ---- 1. Trigger via GitHubPoller -> auto intake via Orchestrator + deduplicates ----
       const rawDb = openAnimusDb(join(homeDir, "animus.db"));
       let triggeredRunId = "";
       try {
@@ -265,7 +264,6 @@ system_prompt: Implement changes following conventions.
           interval_seconds: 60,
           repo: "acme/app",
           query: "is:issue is:open label:bug",
-          workflow: "bugfix",
           comment_on_escalation: false,
         };
 
@@ -279,7 +277,6 @@ system_prompt: Implement changes following conventions.
               triggerType: "github_poll",
               triggerId: trigger.id,
               externalRef,
-              workflow: trigger.workflow,
             });
             triggeredRunId = run.id;
           },
@@ -344,7 +341,7 @@ system_prompt: Implement changes following conventions.
       });
 
       expect(done.run.triggerType).toBe("github_poll");
-      expect(done.run.preferredWorkflow).toBe("bugfix");
+      expect(done.run.preferredWorkflow).toBeNull();
       expect(done.run.executionMode).toBe("direct");
       expect(done.run.externalRef).toBe("github:acme/app#77");
       expect(done.run.fixLoopCount).toBe(1);

@@ -106,7 +106,23 @@ export function RunMetadataTab({
             used={run.delegationCount}
             limit={guardrails.max_delegations}
           />
-          <UsageMeter label="Fix loops" used={run.fixLoopCount} limit={guardrails.max_fix_loops} />
+          {run.executionMode !== "workflow" ? (
+            <UsageMeter
+              label="Fix loops"
+              used={run.fixLoopCount}
+              limit={guardrails.max_fix_loops}
+            />
+          ) : (
+            <UsageMeter
+              label="Stage executions"
+              used={
+                (inspection.workflow?.stageRuns ?? []).filter(
+                  (s) => s.status !== "pending" && s.status !== "cancelled",
+                ).length
+              }
+              limit={inspection.workflow?.definition?.limits?.max_stage_executions ?? 40}
+            />
+          )}
           <UsageMeter
             label="Estimated spend"
             used={run.estimatedCostUsd}

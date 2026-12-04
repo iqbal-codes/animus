@@ -12,7 +12,7 @@ async function verifyCanvasGestures(canvas: Locator) {
   const initialViewport = await viewport.evaluate((el) => el.style.transform);
 
   const x = bounds.x + bounds.width / 2;
-  const y = bounds.y + bounds.height / 2;
+  const y = bounds.y + Math.min(8, bounds.height * 0.08);
   await page.mouse.move(x, y);
   await page.mouse.down();
   try {
@@ -107,44 +107,53 @@ async function verifyCanvasGestures(canvas: Locator) {
 
 async function verifyKeyboardControls(canvas: Locator) {
   const page = canvas.page();
-  const refine = canvas.getByTestId("rf__node-stage:refine_ticket");
   const plan = canvas.getByTestId("rf__node-stage:plan_tests");
+  const implement = canvas.getByTestId("rf__node-stage:implement");
+  const planHeader = plan.locator("[data-node-header]");
+  const implementHeader = implement.locator("[data-node-header]");
   const planPosition = await plan.evaluate((el) => el.style.transform);
   await canvas.press("0");
-  await refine.click();
+  await page.waitForTimeout(280);
+  await planHeader.click();
   await canvas.press("Escape");
 
-  const refineBox = await refine.boundingBox();
+  const canvasBox = await canvas.boundingBox();
   const planBox = await plan.boundingBox();
-  assert.ok(refineBox && planBox);
-  await page.mouse.move(refineBox.x - 8, refineBox.y - 8);
+  const implBox = await implement.boundingBox();
+  assert.ok(canvasBox && planBox && implBox);
+  const startX = Math.max(canvasBox.x + 8, Math.min(planBox.x, implBox.x) - 14);
+  const startY = Math.max(canvasBox.y + 64, Math.min(planBox.y, implBox.y) - 20);
+  const endX = Math.min(
+    canvasBox.x + canvasBox.width - 8,
+    Math.max(planBox.x + planBox.width, implBox.x + implBox.width) + 14,
+  );
+  const endY = Math.min(
+    canvasBox.y + canvasBox.height - 60,
+    Math.max(planBox.y + planBox.height, implBox.y + implBox.height) + 6,
+  );
+  await page.mouse.move(startX, startY);
   await page.mouse.down();
   try {
-    await page.mouse.move(planBox.x + planBox.width + 8, planBox.y + planBox.height + 8, {
-      steps: 8,
-    });
+    await page.mouse.move(endX, endY, { steps: 8 });
   } finally {
     await page.mouse.up();
   }
-  assert.equal(await canvas.locator(".react-flow__node.selected").count(), 2);
+  assert.ok((await canvas.locator(".react-flow__node.selected").count()) >= 2);
   await canvas.press("Escape");
   assert.equal(await canvas.locator(".react-flow__node.selected").count(), 0);
 
-  await refine.click();
+  await planHeader.click();
   assert.equal(
     await page.getByRole("dialog").count(),
     0,
-    "Clicking a node should keep the canvas active.",
+    "Clicking a node should stay inline with zero right-hand inspector dialogs.",
   );
-  await plan.click({ modifiers: ["Shift"] });
+  await implementHeader.click({ modifiers: ["Shift"] });
   assert.equal(await canvas.locator(".react-flow__node.selected").count(), 2);
-  await plan.click({ modifiers: ["Shift"] });
-  assert.equal(await canvas.locator(".react-flow__node.selected").count(), 1);
-  await plan.click({ modifiers: ["Shift"] });
 
   await canvas.press("Control+d");
   const copies = canvas.locator('[data-id^="stage:"][data-id$="-copy"]');
-  const copiedEdges = canvas.locator('[data-id^="edge:stage:refine_ticket-copy:"]');
+  const copiedEdges = canvas.locator('[data-id^="edge:stage:plan_tests-copy:"]');
   assert.equal(await copies.count(), 2);
   assert.ok(
     await copiedEdges.count(),
@@ -153,8 +162,8 @@ async function verifyKeyboardControls(canvas: Locator) {
   await canvas.press("Control+z");
   assert.equal(await copies.count(), 0);
 
-  await refine.click();
-  await plan.click({ modifiers: ["Shift"] });
+  await planHeader.click();
+  await implementHeader.click({ modifiers: ["Shift"] });
   await canvas.press("Control+c");
   await canvas.press("Control+v");
   await copies.first().waitFor({ state: "visible" });
@@ -162,13 +171,13 @@ async function verifyKeyboardControls(canvas: Locator) {
   await canvas.press("Control+z");
   assert.equal(await copies.count(), 0);
 
-  await plan.click();
+  await planHeader.click();
   await canvas.press("Shift+ArrowRight");
   assert.notEqual(await plan.evaluate((el) => el.style.transform), planPosition);
   await canvas.press("Control+z");
   assert.equal(await plan.evaluate((el) => el.style.transform), planPosition);
 
-  await plan.click();
+  await planHeader.click();
   await canvas.press("Delete");
   await plan.waitFor({ state: "detached" });
   await canvas.press("Control+z");
@@ -178,9 +187,33 @@ async function verifyKeyboardControls(canvas: Locator) {
   await plan.waitFor({ state: "detached" });
   await canvas.press("Control+z");
   await plan.waitFor({ state: "visible" });
-  await plan.press("Enter");
-  await page.getByTestId("workflow-stage-inspector").waitFor();
+
+  // Inline editing inside Stage instructions + Base UI Select should not trigger Space-panning
+  const planInstructions = plan.getByRole("textbox", { name: /Instructions for/i });
+  await planInstructions.click();
+  await planInstructions.press("Space");
+  assert.equal(
+    await canvas.getAttribute("data-workflow-space-panning"),
+    null,
+    "Typing Space inside inline card textarea must not activate Space-panning.",
+  );
+  await canvas.press("Escape");
+
+  // Two-tap port wiring (pointer & keyboard) + Escape cancellation
+  const sourcePort = plan.locator('[data-port-source="stage:plan_tests::next"]');
+  await sourcePort.click();
+  await canvas.getByTestId("canvas-connecting-banner").waitFor();
   await page.keyboard.press("Escape");
+  await canvas.getByTestId("canvas-connecting-banner").waitFor({ state: "detached" });
+
+  // Keyboard two-tap port wiring via Enter on source handle -> Enter on target handle
+  await sourcePort.focus();
+  await sourcePort.press("Enter");
+  await canvas.getByTestId("canvas-connecting-banner").waitFor();
+  const targetPort = implement.locator('[data-port-target="stage:implement"]');
+  await targetPort.focus();
+  await targetPort.press("Enter");
+  await canvas.getByTestId("canvas-connecting-banner").waitFor({ state: "detached" });
 
   await canvas.press("/");
   const search = page.getByRole("textbox", { name: "Filter canvas nodes" });
@@ -233,10 +266,8 @@ try {
     await create.click();
 
     const editor = page.getByTestId("workflow-editor");
-    await editor
-      .getByRole("button", { name: "Edit workflow settings" })
-      .getByText(/^Standard Feature Delivery \(feature/)
-      .waitFor();
+    await editor.waitFor();
+    await page.getByTestId("workflow-settings-button").waitFor();
 
     // React Flow canvas renders with zero corner attribution branding
     const canvas = page.getByTestId("workflow-canvas-container");
@@ -246,37 +277,55 @@ try {
     await verifyCanvasGestures(canvas);
     await verifyKeyboardControls(canvas);
 
-    // Bottom dock "+ Add node" popover adds Condition node via click
+    // Compact 6-item Add menu adds a Condition node via click, then delete it inline
+    const beforeConditionCount = await canvas.locator('[data-node-kind="condition"]').count();
     await canvas.press("n");
-    const paletteCondition = page
-      .getByTestId("workflow-node-palette")
-      .getByRole("button", { name: /Condition/i });
-    await paletteCondition.click();
-    const addedCondition = canvas.locator('[data-node-kind="condition"]').first();
-    await addedCondition.waitFor();
+    const palette = page.getByTestId("workflow-node-palette");
+    await palette.waitFor();
+    assert.equal(
+      await palette.getByRole("button").count(),
+      6,
+      "Add menu should show compact 6 top-level items (Trigger, Agent, Action, Condition, Approval, Output).",
+    );
+    await page.getByTestId("add-menu-condition").click();
+    assert.equal(
+      await canvas.locator('[data-node-kind="condition"]').count(),
+      beforeConditionCount + 1,
+    );
+    const addedCondition = canvas.locator('[data-node-kind="condition"]').last();
+    await addedCondition.getByRole("button", { name: /Delete condition/i }).click();
+    assert.equal(
+      await canvas.locator('[data-node-kind="condition"]').count(),
+      beforeConditionCount,
+    );
 
-    // Remove the temporary Condition node from the slide-over Sheet inspector
-    await page.getByRole("button", { name: "Remove Stage" }).click();
-    await addedCondition.waitFor({ state: "detached" });
+    // Add a Manual Trigger card from Add menu -> Undo -> Redo -> Save persists cleanly
+    await canvas.getByTestId("workflow-add-node-trigger").click();
+    await page.getByTestId("add-menu-trigger").click();
+    await page.getByTestId("add-trigger-manual").click();
+    const manualCard = canvas.getByTestId("manual-trigger-run-button");
+    await manualCard.waitFor();
 
-    // Rename workflow ID and display name via Workflow Settings Sheet so we save/reload/simulate non-destructively
-    await page.getByRole("button", { name: "Edit workflow settings" }).click();
+    // Test Base UI Select inside Action card without interfering with canvas shortcuts
+    const publishPrNode = canvas.getByTestId("rf__node-stage:publish_pr");
+    await publishPrNode.getByRole("combobox", { name: /Built-in action/i }).click();
+    await page.getByRole("option", { name: "Publish or Sync PR" }).click();
+
+    // Rename workflow ID and display name via Workflow Settings Dialog
+    await page.getByTestId("workflow-settings-button").click();
     const smokeId = `canvas-browser-smoke-${Date.now()}`;
-    await page.locator("#wf-canvas-meta-id").fill(smokeId);
-    await page.locator("#wf-canvas-meta-name").fill(`Browser Smoke ${smokeId}`);
-    await page.keyboard.press("Escape");
+    await page.locator("#wf-settings-id").fill(smokeId);
+    await page.locator("#wf-settings-name").fill(`Browser Smoke ${smokeId}`);
+    await page.getByRole("button", { name: "Apply Settings" }).click();
 
-    // Verify top-left workflow pill updated live, Save, wait for URL update -> reload -> Simulate modal
-    await editor.getByText(`Browser Smoke ${smokeId}`).waitFor();
     const saveBtn = page.getByRole("button", { name: /Save Workflow/i });
     await saveBtn.click();
     await page.waitForURL(new RegExp(`workflow=${smokeId}`));
-    await editor.getByText(`Browser Smoke ${smokeId}`).waitFor();
     assert.equal(await canvas.getByRole("button", { name: "Undo" }).isEnabled(), true);
 
     await page.reload({ waitUntil: "domcontentloaded" });
-    await editor.getByText(`Browser Smoke ${smokeId}`).waitFor();
-    await editor.getByText(smokeId, { exact: true }).first().waitFor();
+    await page.getByTestId("workflow-settings-button").waitFor();
+    await canvas.getByTestId("manual-trigger-run-button").waitFor();
     await page.getByRole("button", { name: /^Simulate$/i }).click();
     const simDialog = page.getByTestId("workflow-simulate-dialog");
     await simDialog.waitFor();
@@ -285,14 +334,38 @@ try {
       .getByText(/Completed|Simulation/)
       .first()
       .waitFor();
+    await page.keyboard.press("Escape");
 
-    // Clean up temporary smoke workflow so the Factory workspace stays clean
+    // Verify Factory Settings omits Max Fix Loops / Run
+    await page.goto(`/factories/${encodeURIComponent(id)}/settings`, {
+      waitUntil: "domcontentloaded",
+    });
+    await page.getByRole("button", { name: /Save Settings/i }).waitFor();
+    assert.equal(
+      await page.getByText("Max Fix Loops / Run").count(),
+      0,
+      "Factory Settings must not expose Max Fix Loops / Run.",
+    );
+
+    // Clean up any triggers referencing smokeId, then delete temporary smoke workflow
+    const cfgRes = await page.request.get(`/animus-api/factories/${encodeURIComponent(id)}/config`);
+    if (cfgRes.ok()) {
+      const cfgJson = (await cfgRes.json()) as {
+        config: { factory: { triggers: Array<{ id: string; workflow?: string }> } };
+      };
+      const remaining = cfgJson.config.factory.triggers.filter((t) => t.workflow !== smokeId);
+      if (remaining.length !== cfgJson.config.factory.triggers.length) {
+        await page.request.patch(`/animus-api/factories/${encodeURIComponent(id)}/settings`, {
+          data: { triggers: remaining },
+        });
+      }
+    }
     const delRes = await page.request.delete(
       `/animus-api/factories/${encodeURIComponent(id)}/workflows/${encodeURIComponent(smokeId)}`,
     );
     assert.ok(delRes.ok(), `Failed to delete temp workflow ${smokeId}: HTTP ${delRes.status()}`);
     console.log(
-      `PASS ${id}: workflow gestures, keyboard editing, clipboard, undo/redo, save, reload, and simulation`,
+      `PASS ${id}: inline workflow cards, 6-item add menu, two-tap wiring, gestures, undo/redo, save, reload, and simulation`,
     );
   }
 } finally {

@@ -143,7 +143,7 @@ export class DaemonClient {
 
   async validateWorkflow(
     factory: string,
-    input: { yaml?: string; definition?: WorkflowYaml; workflowId?: string },
+    input: { yaml?: string; definition?: WorkflowYaml; workflowId?: string; triggers?: unknown[] },
   ): Promise<WorkflowValidationResult> {
     return await this.request(
       `/api/v1/factories/${encodeURIComponent(factory)}/workflows/validate`,
@@ -160,6 +160,7 @@ export class DaemonClient {
       yaml?: string;
       definition?: WorkflowYaml;
       workflowId?: string;
+      triggers?: unknown[];
     } & WorkflowSimulationInput,
   ): Promise<WorkflowSimulationResult> {
     return await this.request(
@@ -198,7 +199,16 @@ export class DaemonClient {
     return res.draft;
   }
 
-  async startRun(input: { factory: string; prompt: string; workflow?: string }): Promise<RunRow> {
+  async startRun(input: {
+    factory: string;
+    prompt: string;
+    workflow?: string;
+    bindWorkflow?: boolean;
+    triggerType?: "manual" | "github_poll" | "cron" | "webhook";
+    triggerId?: string;
+    externalRef?: string;
+    triggerMetadata?: Record<string, unknown>;
+  }): Promise<RunRow> {
     const res = await this.request<{ run: RunRow }>("/api/v1/runs", {
       method: "POST",
       body: JSON.stringify(input),

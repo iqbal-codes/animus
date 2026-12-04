@@ -2,10 +2,18 @@ import type { GuardrailsConfig } from "../config/schema.ts";
 import {
   evaluateConditionStage,
   resolveTerminalOutputs,
+  resolveValueRef,
+  validateActionOutput,
+  validateResolvedActionInputs,
+  validateResolvedAgentInputs,
+  validateStructuredAgentOutput,
+  type WorkflowFieldError,
   type WorkflowValueContext,
 } from "./condition.ts";
 import {
+  getStageContinuationTargets,
   getStageOutcomes,
+  isWorkflowValueRef,
   type EscalationTransition,
   type StageTransition,
   type WorkflowStage,
@@ -33,6 +41,7 @@ export interface SimulationStep {
   kind: WorkflowStage["kind"];
   executor: string;
   attempt: number;
+  branchId?: string;
   outcome: string;
   transitionType: "stage" | "escalation" | "terminal" | "guardrail_blocked";
   nextStageId?: string;
@@ -42,6 +51,7 @@ export interface SimulationStep {
   note?: string;
   evaluatedInputs?: Record<string, unknown>;
   selectedBranch?: string;
+  fieldErrors?: WorkflowFieldError[];
 }
 
 export interface SimulationEscalation {
@@ -142,73 +152,97 @@ export function simulateWorkflow(
   }
 
   const stageMap = new Map(definition.stages.map((stage) => [stage.id, stage]));
-  const maxSteps = Math.max(1, input.maxSteps ?? definition.limits?.max_stage_executions ?? 50);
-  const guardrails: GuardrailsConfig | undefined = context.guardrails;
-  const maxFixLoops = guardrails?.max_fix_loops ?? Number.POSITIVE_INFINITY;
+  const maxSteps = Math.max(1, input.maxSteps ?? definition.limits?.max_stage_executions ?? 40);
+  void (context.guardrails as GuardrailsConfig | undefined);
 
   const stageAttempts: Record<string, number> = {};
   const loopCounts: Record<string, number> = {};
   const authorizedExtraAttempts: Record<string, number> = {};
   const escalationOccurrences: Record<string, number> = {};
-  const simStageOutputs: Record<string, { outcome: string; output: Record<string, unknown> }> = {};
+  const latestStageOutputs: Record<string, { outcome: string; output: Record<string, unknown> }> =
+    {};
+  const outputsByExecId = new Map<string, { outcome: string; output: Record<string, unknown> }>();
+  const simArtifacts: Array<{ id: string; kind: string }> = [];
 
   const steps: SimulationStep[] = [];
   const escalations: SimulationEscalation[] = [];
-
-  let currentStageId: string | undefined = definition.start_stage;
+  const queue: Array<{
+    stageId: string;
+    branchId: string;
+    upstreamAttempts: Record<string, string>;
+  }> = [{ stageId: definition.start_stage, branchId: "root", upstreamAttempts: {} }];
+  let completedPaths = 0;
+  let lastCompletedSummary: string | undefined;
+  let mergedTerminalOutputs: Record<string, unknown> = {};
   let fixLoopCount = 0;
 
-  const buildValueContext = (): WorkflowValueContext => ({
-    run: {
-      id: "sim_run",
-      prompt:
-        typeof input.triggerData?.["prompt"] === "string"
-          ? input.triggerData["prompt"]
-          : "Simulated Workflow Run",
-      triggerType:
-        typeof input.triggerData?.["trigger_type"] === "string"
-          ? input.triggerData["trigger_type"]
-          : "manual",
-      triggerId:
-        typeof input.triggerData?.["trigger_id"] === "string"
-          ? input.triggerData["trigger_id"]
-          : null,
-      externalRef:
-        typeof input.triggerData?.["external_ref"] === "string"
-          ? input.triggerData["external_ref"]
-          : null,
-    },
-    triggerData: input.triggerData,
-    stageOutputs: simStageOutputs,
-    artifacts: [],
-  });
+  const buildValueContext = (
+    upstreamAttempts: Record<string, string> = {},
+  ): WorkflowValueContext => {
+    const stageOutputs: WorkflowValueContext["stageOutputs"] = { ...latestStageOutputs };
+    for (const [sid, execId] of Object.entries(upstreamAttempts)) {
+      const exact = outputsByExecId.get(execId);
+      if (exact) stageOutputs[sid] = exact;
+    }
+    return {
+      run: {
+        id: "sim_run",
+        prompt:
+          typeof input.triggerData?.["prompt"] === "string"
+            ? input.triggerData["prompt"]
+            : "Simulated Workflow Run",
+        triggerType:
+          typeof input.triggerData?.["trigger_type"] === "string"
+            ? input.triggerData["trigger_type"]
+            : "manual",
+        triggerId:
+          typeof input.triggerData?.["trigger_id"] === "string"
+            ? input.triggerData["trigger_id"]
+            : null,
+        externalRef:
+          typeof input.triggerData?.["external_ref"] === "string"
+            ? input.triggerData["external_ref"]
+            : null,
+      },
+      triggerData: input.triggerData,
+      stageOutputs,
+      artifacts: simArtifacts,
+    };
+  };
 
-  for (let stepNum = 1; stepNum <= maxSteps && currentStageId; stepNum += 1) {
-    const stage = stageMap.get(currentStageId);
-    if (!stage) break;
+  for (let stepNum = 1; stepNum <= maxSteps && queue.length > 0; stepNum += 1) {
+    const token = queue.shift()!;
+    const stage = stageMap.get(token.stageId);
+    if (!stage) continue;
 
     const prevAttempts = stageAttempts[stage.id] ?? 0;
     const attempt = prevAttempts + 1;
     stageAttempts[stage.id] = attempt;
+    const execId = `sim_${stage.id}_${attempt}_${stepNum}`;
+    const valueCtx = buildValueContext(token.upstreamAttempts);
 
     let chosenOutcome = "";
-    let transition: WorkflowTransitionTarget | undefined;
+    let transitions: WorkflowTransitionTarget[] = [];
     let evaluatedInputs: Record<string, unknown> | undefined;
     let selectedBranch: string | undefined;
     let stepNote: string | undefined;
+    let stepFieldErrors: WorkflowFieldError[] | undefined;
 
     if (stage.kind === "condition") {
-      const condRes = evaluateConditionStage(stage, buildValueContext());
+      const condRes = evaluateConditionStage(stage, valueCtx);
       evaluatedInputs = condRes.resolvedInputs;
       if (condRes.kind === "error") {
         chosenOutcome = "error";
         stepNote = condRes.errorMessage;
-        simStageOutputs[stage.id] = {
+        stepFieldErrors = condRes.fieldErrors;
+        const errSnapshot = {
           outcome: "error",
-          output: { error: condRes.errorMessage },
+          output: { outcome: "error", error: condRes.errorMessage },
         };
+        latestStageOutputs[stage.id] = errSnapshot;
+        outputsByExecId.set(execId, errSnapshot);
         if (stage.on_error) {
-          transition = stage.on_error.transition;
+          transitions = [stage.on_error.transition];
         } else {
           steps.push({
             step: stepNum,
@@ -217,10 +251,12 @@ export function simulateWorkflow(
             kind: stage.kind,
             executor: "condition",
             attempt,
+            branchId: token.branchId,
             outcome: "error",
             transitionType: "terminal",
             note: condRes.errorMessage,
             evaluatedInputs,
+            fieldErrors: condRes.fieldErrors,
           });
           return {
             valid: true,
@@ -238,43 +274,56 @@ export function simulateWorkflow(
       } else {
         chosenOutcome = condRes.branchId;
         selectedBranch = condRes.branchId;
-        transition = condRes.transition;
-        simStageOutputs[stage.id] = {
+        transitions = condRes.transitions;
+        const condSnapshot = {
           outcome: condRes.branchId,
-          output: { branch: condRes.branchId, branchLabel: condRes.branchLabel },
+          output: {
+            outcome: condRes.branchId,
+            branch: condRes.branchId,
+            branchLabel: condRes.branchLabel,
+          },
         };
+        latestStageOutputs[stage.id] = condSnapshot;
+        outputsByExecId.set(execId, condSnapshot);
       }
-    } else {
-      const stageOutcomes = getStageOutcomes(stage);
-      const declaredOutcomes = Object.keys(stageOutcomes);
-      chosenOutcome =
-        pickFromRecord(input.stageOutcomes, stage.id, prevAttempts) ?? declaredOutcomes[0] ?? "";
-      if (chosenOutcome === "error" && stage.on_error) {
-        transition = stage.on_error.transition;
-        simStageOutputs[stage.id] = {
+    } else if (stage.kind === "agent") {
+      const inputCheck = validateResolvedAgentInputs(
+        stage,
+        valueCtx,
+        simArtifacts.length > 0 ? simArtifacts : undefined,
+      );
+      if (!inputCheck.ok) {
+        chosenOutcome = "error";
+        stepNote = inputCheck.fieldErrors.map((e) => e.message).join(" ");
+        stepFieldErrors = inputCheck.fieldErrors;
+        const errSnapshot = {
           outcome: "error",
-          output: { error: "Simulated Stage error" },
+          output: { outcome: "error", error: stepNote },
         };
-      } else {
-        const outcomeSpec = stageOutcomes[chosenOutcome];
-        if (!outcomeSpec) {
+        latestStageOutputs[stage.id] = errSnapshot;
+        outputsByExecId.set(execId, errSnapshot);
+        if (stage.on_error) {
+          transitions = [stage.on_error.transition];
+        } else {
+          steps.push({
+            step: stepNum,
+            stageId: stage.id,
+            stageName: stage.name,
+            kind: stage.kind,
+            executor: stage.agent,
+            attempt,
+            branchId: token.branchId,
+            outcome: "error",
+            transitionType: "terminal",
+            note: stepNote,
+            fieldErrors: stepFieldErrors,
+          });
           return {
-            valid: false,
-            validation: {
-              valid: false,
-              warnings: validation.warnings,
-              errors: [
-                ...validation.errors,
-                {
-                  code: "invalid_simulation_outcome",
-                  severity: "error",
-                  stageId: stage.id,
-                  outcome: chosenOutcome,
-                  message: `Stage "${stage.id}" does not declare outcome "${chosenOutcome}" (expected one of: ${declaredOutcomes.join(", ")}).`,
-                },
-              ],
-            },
-            completed: false,
+            valid: true,
+            validation,
+            completed: true,
+            terminalStatus: "failed",
+            terminalSummary: stepNote,
             blockedByGuardrail: false,
             steps,
             escalations,
@@ -282,23 +331,268 @@ export function simulateWorkflow(
             fixLoopCount,
           };
         }
-        transition = outcomeSpec.transition;
-        const baseOutput =
-          stage.kind === "action"
-            ? defaultSimulatedActionOutput(stage, chosenOutcome)
-            : { summary: `Simulated ${stage.name} (${chosenOutcome})` };
-        simStageOutputs[stage.id] = {
-          outcome: chosenOutcome,
-          output: {
-            ...baseOutput,
+      } else {
+        const stageOutcomes = getStageOutcomes(stage);
+        const declaredOutcomes = Object.keys(stageOutcomes);
+        chosenOutcome =
+          pickFromRecord(input.stageOutcomes, stage.id, prevAttempts) ?? declaredOutcomes[0] ?? "";
+        if (chosenOutcome === "error" && stage.on_error) {
+          transitions = [stage.on_error.transition];
+          const errSnapshot = {
+            outcome: "error",
+            output: { outcome: "error", error: "Simulated Stage error" },
+          };
+          latestStageOutputs[stage.id] = errSnapshot;
+          outputsByExecId.set(execId, errSnapshot);
+        } else {
+          const outcomeSpec = stageOutcomes[chosenOutcome];
+          if (!outcomeSpec) {
+            return {
+              valid: false,
+              validation: {
+                valid: false,
+                warnings: validation.warnings,
+                errors: [
+                  ...validation.errors,
+                  {
+                    code: "invalid_simulation_outcome",
+                    severity: "error",
+                    stageId: stage.id,
+                    outcome: chosenOutcome,
+                    message: `Stage "${stage.id}" does not declare outcome "${chosenOutcome}" (expected one of: ${declaredOutcomes.join(", ")}).`,
+                  },
+                ],
+              },
+              completed: false,
+              blockedByGuardrail: false,
+              steps,
+              escalations,
+              finalLoopCounts: loopCounts,
+              fixLoopCount,
+            };
+          }
+          const continuation = getStageContinuationTargets(stage);
+          transitions = continuation ?? (outcomeSpec.transition ? [outcomeSpec.transition] : []);
+          const mergedOutput: Record<string, unknown> = {
+            summary: `Simulated ${stage.name} (${chosenOutcome})`,
             ...(input.stageOutputs?.[stage.id] ?? {}),
-          },
+            outcome: chosenOutcome,
+          };
+          if (stage.outputs && stage.outputs.length > 0) {
+            const outputErrors = validateStructuredAgentOutput(
+              stage.outputs,
+              mergedOutput,
+              simArtifacts.length > 0 ? simArtifacts : undefined,
+            );
+            if (outputErrors.length > 0) {
+              stepNote = outputErrors.join(" ");
+              if (stage.on_error) {
+                chosenOutcome = "error";
+                transitions = [stage.on_error.transition];
+              } else {
+                steps.push({
+                  step: stepNum,
+                  stageId: stage.id,
+                  stageName: stage.name,
+                  kind: stage.kind,
+                  executor: stage.agent,
+                  attempt,
+                  branchId: token.branchId,
+                  outcome: "error",
+                  transitionType: "terminal",
+                  note: stepNote,
+                });
+                return {
+                  valid: true,
+                  validation,
+                  completed: true,
+                  terminalStatus: "failed",
+                  terminalSummary: stepNote,
+                  blockedByGuardrail: false,
+                  steps,
+                  escalations,
+                  finalLoopCounts: loopCounts,
+                  fixLoopCount,
+                };
+              }
+            }
+          }
+          const snap = { outcome: chosenOutcome, output: mergedOutput };
+          latestStageOutputs[stage.id] = snap;
+          outputsByExecId.set(execId, snap);
+        }
+      }
+    } else {
+      // Action Stage
+      const resolvedActionInputs: Record<string, unknown> = {};
+      for (const [k, rawVal] of Object.entries(stage.inputs)) {
+        if (isWorkflowValueRef(rawVal)) {
+          const val = resolveValueRef(rawVal, valueCtx);
+          if (val !== undefined) resolvedActionInputs[k] = val;
+        } else {
+          resolvedActionInputs[k] = rawVal;
+        }
+      }
+      evaluatedInputs = resolvedActionInputs;
+      const inputCheck = validateResolvedActionInputs(
+        stage,
+        resolvedActionInputs,
+        simArtifacts.length > 0 ? simArtifacts : undefined,
+      );
+      if (!inputCheck.ok) {
+        chosenOutcome = "error";
+        stepNote = inputCheck.fieldErrors.map((e) => e.message).join(" ");
+        stepFieldErrors = inputCheck.fieldErrors;
+        const errSnapshot = {
+          outcome: "error",
+          output: { outcome: "error", error: stepNote },
         };
+        latestStageOutputs[stage.id] = errSnapshot;
+        outputsByExecId.set(execId, errSnapshot);
+        if (stage.on_error) {
+          transitions = [stage.on_error.transition];
+        } else {
+          steps.push({
+            step: stepNum,
+            stageId: stage.id,
+            stageName: stage.name,
+            kind: stage.kind,
+            executor: stage.action,
+            attempt,
+            branchId: token.branchId,
+            outcome: "error",
+            transitionType: "terminal",
+            note: stepNote,
+            evaluatedInputs,
+            fieldErrors: stepFieldErrors,
+          });
+          return {
+            valid: true,
+            validation,
+            completed: true,
+            terminalStatus: "failed",
+            terminalSummary: stepNote,
+            blockedByGuardrail: false,
+            steps,
+            escalations,
+            finalLoopCounts: loopCounts,
+            fixLoopCount,
+          };
+        }
+      } else {
+        const continuation = getStageContinuationTargets(stage);
+        const stageOutcomes = getStageOutcomes(stage);
+        const defaultActionOutcomes: Record<string, string[]> = {
+          publish_or_sync_pr: ["published"],
+          wait_for_ci: ["passed", "failed", "timed_out", "head_changed"],
+          post_pr_comment: ["posted"],
+          submit_pr_review: ["submitted", "stale_head"],
+        };
+        const declaredOutcomes = continuation
+          ? (defaultActionOutcomes[stage.action] ?? [])
+          : Object.keys(stageOutcomes);
+        chosenOutcome =
+          pickFromRecord(input.stageOutcomes, stage.id, prevAttempts) ?? declaredOutcomes[0] ?? "";
+        if (chosenOutcome === "error" && stage.on_error) {
+          transitions = [stage.on_error.transition];
+          const errSnapshot = {
+            outcome: "error",
+            output: { outcome: "error", error: "Simulated Stage error" },
+          };
+          latestStageOutputs[stage.id] = errSnapshot;
+          outputsByExecId.set(execId, errSnapshot);
+        } else {
+          if (!declaredOutcomes.includes(chosenOutcome)) {
+            return {
+              valid: false,
+              validation: {
+                valid: false,
+                warnings: validation.warnings,
+                errors: [
+                  ...validation.errors,
+                  {
+                    code: "invalid_simulation_outcome",
+                    severity: "error",
+                    stageId: stage.id,
+                    outcome: chosenOutcome,
+                    message: `Stage "${stage.id}" does not declare outcome "${chosenOutcome}" (expected one of: ${declaredOutcomes.join(", ")}).`,
+                  },
+                ],
+              },
+              completed: false,
+              blockedByGuardrail: false,
+              steps,
+              escalations,
+              finalLoopCounts: loopCounts,
+              fixLoopCount,
+            };
+          }
+          if (continuation) {
+            transitions = continuation;
+          } else {
+            const outcomeSpec = stageOutcomes[chosenOutcome]!;
+            transitions = outcomeSpec.transition ? [outcomeSpec.transition] : [];
+          }
+          const mergedOutput: Record<string, unknown> = {
+            ...defaultSimulatedActionOutput(stage, chosenOutcome),
+            ...(input.stageOutputs?.[stage.id] ?? {}),
+            outcome: chosenOutcome,
+          };
+          if (typeof mergedOutput["artifactId"] === "string") {
+            simArtifacts.push({
+              id: mergedOutput["artifactId"],
+              kind: stage.action === "wait_for_ci" ? "ci_report" : "review_handoff",
+            });
+          }
+          const outErrors = validateActionOutput(
+            stage.action,
+            chosenOutcome,
+            mergedOutput,
+            simArtifacts.length > 0 ? simArtifacts : undefined,
+          );
+          if (outErrors.length > 0) {
+            stepNote = outErrors.join(" ");
+            if (stage.on_error) {
+              chosenOutcome = "error";
+              transitions = [stage.on_error.transition];
+            } else {
+              steps.push({
+                step: stepNum,
+                stageId: stage.id,
+                stageName: stage.name,
+                kind: stage.kind,
+                executor: stage.action,
+                attempt,
+                branchId: token.branchId,
+                outcome: "error",
+                transitionType: "terminal",
+                note: stepNote,
+                evaluatedInputs,
+              });
+              return {
+                valid: true,
+                validation,
+                completed: true,
+                terminalStatus: "failed",
+                terminalSummary: stepNote,
+                blockedByGuardrail: false,
+                steps,
+                escalations,
+                finalLoopCounts: loopCounts,
+                fixLoopCount,
+              };
+            }
+          }
+          const snap = { outcome: chosenOutcome, output: mergedOutput };
+          latestStageOutputs[stage.id] = snap;
+          outputsByExecId.set(execId, snap);
+        }
       }
     }
 
     const executor =
       stage.kind === "agent" ? stage.agent : stage.kind === "action" ? stage.action : "condition";
+    const nextUpstream = { ...token.upstreamAttempts, [stage.id]: execId };
 
     const handleStageEdge = (
       edge: StageTransition,
@@ -313,7 +607,6 @@ export function simulateWorkflow(
       loopKey?: string;
       loopCount?: number;
       maxAllowed?: number;
-      guardrailBlocked?: boolean;
       note?: string;
     } => {
       const key = edge.loop_key ?? `${stage.id}->${edge.stage}`;
@@ -326,7 +619,10 @@ export function simulateWorkflow(
               terminal: {
                 status: edge.on_limit.status,
                 summary: edge.on_limit.summary,
-                outputs: resolveTerminalOutputs(edge.on_limit.outputs, buildValueContext()),
+                outputs: resolveTerminalOutputs(
+                  edge.on_limit.outputs,
+                  buildValueContext(nextUpstream),
+                ),
               },
               loopKey: key,
               loopCount: currentCount,
@@ -350,15 +646,6 @@ export function simulateWorkflow(
             maxAllowed: allowed,
           };
         }
-        if (edge.count_as_fix_attempt && fixLoopCount >= maxFixLoops) {
-          return {
-            guardrailBlocked: true,
-            loopKey: key,
-            loopCount: currentCount,
-            maxAllowed: allowed,
-            note: `Blocked by guardrails.max_fix_loops (${maxFixLoops})`,
-          };
-        }
         loopCounts[key] = currentCount + 1;
         if (edge.count_as_fix_attempt) fixLoopCount += 1;
         return {
@@ -369,12 +656,6 @@ export function simulateWorkflow(
         };
       }
 
-      if (edge.count_as_fix_attempt && fixLoopCount >= maxFixLoops) {
-        return {
-          guardrailBlocked: true,
-          note: `Blocked by guardrails.max_fix_loops (${maxFixLoops})`,
-        };
-      }
       if (edge.count_as_fix_attempt) fixLoopCount += 1;
       return { nextStageId: edge.stage };
     };
@@ -389,7 +670,6 @@ export function simulateWorkflow(
         summary?: string;
         outputs?: Record<string, unknown>;
       };
-      guardrailBlocked?: boolean;
     } => {
       const occ = escalationOccurrences[stage.id] ?? 0;
       escalationOccurrences[stage.id] = occ + 1;
@@ -435,16 +715,15 @@ export function simulateWorkflow(
           terminal: {
             status: matched.transition.status,
             summary: matched.transition.summary,
-            outputs: resolveTerminalOutputs(matched.transition.outputs, buildValueContext()),
+            outputs: resolveTerminalOutputs(
+              matched.transition.outputs,
+              buildValueContext(nextUpstream),
+            ),
           },
         };
       }
 
       const optTarget = matched.transition;
-      if (optTarget.count_as_fix_attempt && fixLoopCount >= maxFixLoops) {
-        record.blockedByGuardrail = true;
-        return { guardrailBlocked: true };
-      }
       const key = optTarget.loop_key ?? `${stage.id}->${optTarget.stage}`;
       if (typeof optTarget.extra_attempts === "number") {
         authorizedExtraAttempts[key] =
@@ -457,152 +736,42 @@ export function simulateWorkflow(
       return { nextStageId: optTarget.stage };
     };
 
-    if (transition.type === "terminal") {
-      const terminalOutputs = resolveTerminalOutputs(transition.outputs, buildValueContext());
-      steps.push({
-        step: stepNum,
-        stageId: stage.id,
-        stageName: stage.name,
-        kind: stage.kind,
-        executor,
-        attempt,
-        outcome: chosenOutcome,
-        transitionType: "terminal",
-        note: stepNote ?? transition.summary,
-        evaluatedInputs,
-        selectedBranch,
-      });
-      return {
-        valid: true,
-        validation,
-        completed: true,
-        terminalStatus: transition.status,
-        terminalSummary: transition.summary,
-        ...(Object.keys(terminalOutputs).length > 0 ? { terminalOutputs } : {}),
-        blockedByGuardrail: false,
-        steps,
-        escalations,
-        finalLoopCounts: loopCounts,
-        fixLoopCount,
-      };
-    }
+    for (let ti = 0; ti < transitions.length; ti += 1) {
+      const transition = transitions[ti]!;
+      const childBranchId = transitions.length > 1 ? `${token.branchId}.${ti + 1}` : token.branchId;
 
-    if (transition.type === "stage") {
-      const outcome = handleStageEdge(transition);
-      if (outcome.guardrailBlocked) {
-        steps.push({
-          step: stepNum,
-          stageId: stage.id,
-          stageName: stage.name,
-          kind: stage.kind,
-          executor,
-          attempt,
-          outcome: chosenOutcome,
-          transitionType: "guardrail_blocked",
-          loopKey: outcome.loopKey,
-          loopCount: outcome.loopCount,
-          maxAttempts: outcome.maxAllowed,
-          note: outcome.note,
-          evaluatedInputs,
-          selectedBranch,
-        });
-        return {
-          valid: true,
-          validation,
-          completed: false,
-          blockedByGuardrail: true,
-          steps,
-          escalations,
-          finalLoopCounts: loopCounts,
-          fixLoopCount,
-        };
-      }
-      if (outcome.terminal) {
-        steps.push({
-          step: stepNum,
-          stageId: stage.id,
-          stageName: stage.name,
-          kind: stage.kind,
-          executor,
-          attempt,
-          outcome: chosenOutcome,
-          transitionType: "terminal",
-          loopKey: outcome.loopKey,
-          loopCount: outcome.loopCount,
-          maxAttempts: outcome.maxAllowed,
-          note: stepNote ?? outcome.note ?? outcome.terminal.summary,
-          evaluatedInputs,
-          selectedBranch,
-        });
-        return {
-          valid: true,
-          validation,
-          completed: true,
-          terminalStatus: outcome.terminal.status,
-          terminalSummary: outcome.terminal.summary,
-          ...(outcome.terminal.outputs && Object.keys(outcome.terminal.outputs).length > 0
-            ? { terminalOutputs: outcome.terminal.outputs }
-            : {}),
-          blockedByGuardrail: false,
-          steps,
-          escalations,
-          finalLoopCounts: loopCounts,
-          fixLoopCount,
-        };
-      }
-      if (outcome.escalation) {
-        const escRes = resolveEscalation(outcome.escalation);
-        steps.push({
-          step: stepNum,
-          stageId: stage.id,
-          stageName: stage.name,
-          kind: stage.kind,
-          executor,
-          attempt,
-          outcome: chosenOutcome,
-          transitionType: escRes.guardrailBlocked ? "guardrail_blocked" : "escalation",
-          nextStageId: escRes.nextStageId,
-          loopKey: outcome.loopKey,
-          loopCount: outcome.loopCount,
-          maxAttempts: outcome.maxAllowed,
-          note: stepNote ?? outcome.note,
-          evaluatedInputs,
-          selectedBranch,
-        });
-        if (escRes.guardrailBlocked) {
-          return {
-            valid: true,
-            validation,
-            completed: false,
-            blockedByGuardrail: true,
-            steps,
-            escalations,
-            finalLoopCounts: loopCounts,
-            fixLoopCount,
-          };
+      if (transition.type === "terminal") {
+        const terminalOutputs = resolveTerminalOutputs(
+          transition.outputs,
+          buildValueContext(nextUpstream),
+        );
+        mergedTerminalOutputs = { ...mergedTerminalOutputs, ...terminalOutputs };
+        if (ti === 0) {
+          steps.push({
+            step: stepNum,
+            stageId: stage.id,
+            stageName: stage.name,
+            kind: stage.kind,
+            executor,
+            attempt,
+            branchId: token.branchId,
+            outcome: chosenOutcome,
+            transitionType: "terminal",
+            note: stepNote ?? transition.summary,
+            evaluatedInputs,
+            selectedBranch,
+            fieldErrors: stepFieldErrors,
+          });
         }
-        if (escRes.paused) {
-          return {
-            valid: true,
-            validation,
-            completed: false,
-            pausedAtEscalation: escRes.paused,
-            blockedByGuardrail: false,
-            steps,
-            escalations,
-            finalLoopCounts: loopCounts,
-            fixLoopCount,
-          };
-        }
-        if (escRes.terminal) {
+        if (transition.status === "failed") {
           return {
             valid: true,
             validation,
             completed: true,
-            terminalStatus: escRes.terminal.status,
-            terminalSummary: escRes.terminal.summary,
-            ...(escRes.terminal.outputs && Object.keys(escRes.terminal.outputs).length > 0
-              ? { terminalOutputs: escRes.terminal.outputs }
+            terminalStatus: "failed",
+            terminalSummary: transition.summary,
+            ...(Object.keys(mergedTerminalOutputs).length > 0
+              ? { terminalOutputs: mergedTerminalOutputs }
               : {}),
             blockedByGuardrail: false,
             steps,
@@ -611,96 +780,256 @@ export function simulateWorkflow(
             fixLoopCount,
           };
         }
-        currentStageId = escRes.nextStageId;
+        completedPaths += 1;
+        lastCompletedSummary = transition.summary ?? lastCompletedSummary;
         continue;
       }
 
-      steps.push({
-        step: stepNum,
-        stageId: stage.id,
-        stageName: stage.name,
-        kind: stage.kind,
-        executor,
-        attempt,
-        outcome: chosenOutcome,
-        transitionType: "stage",
-        nextStageId: outcome.nextStageId,
-        loopKey: outcome.loopKey,
-        loopCount: outcome.loopCount,
-        maxAttempts: outcome.maxAllowed,
-        note: stepNote,
-        evaluatedInputs,
-        selectedBranch,
-      });
-      currentStageId = outcome.nextStageId;
-      continue;
-    }
+      if (transition.type === "stage") {
+        const outcome = handleStageEdge(transition);
+        if (outcome.terminal) {
+          mergedTerminalOutputs = {
+            ...mergedTerminalOutputs,
+            ...(outcome.terminal.outputs ?? {}),
+          };
+          if (ti === 0) {
+            steps.push({
+              step: stepNum,
+              stageId: stage.id,
+              stageName: stage.name,
+              kind: stage.kind,
+              executor,
+              attempt,
+              branchId: token.branchId,
+              outcome: chosenOutcome,
+              transitionType: "terminal",
+              loopKey: outcome.loopKey,
+              loopCount: outcome.loopCount,
+              maxAttempts: outcome.maxAllowed,
+              note: stepNote ?? outcome.note ?? outcome.terminal.summary,
+              evaluatedInputs,
+              selectedBranch,
+            });
+          }
+          if (outcome.terminal.status === "failed") {
+            return {
+              valid: true,
+              validation,
+              completed: true,
+              terminalStatus: "failed",
+              terminalSummary: outcome.terminal.summary,
+              ...(Object.keys(mergedTerminalOutputs).length > 0
+                ? { terminalOutputs: mergedTerminalOutputs }
+                : {}),
+              blockedByGuardrail: false,
+              steps,
+              escalations,
+              finalLoopCounts: loopCounts,
+              fixLoopCount,
+            };
+          }
+          completedPaths += 1;
+          lastCompletedSummary = outcome.terminal.summary ?? lastCompletedSummary;
+          continue;
+        }
 
-    // Direct escalation transition
-    const escRes = resolveEscalation(transition);
-    steps.push({
-      step: stepNum,
-      stageId: stage.id,
-      stageName: stage.name,
-      kind: stage.kind,
-      executor,
-      attempt,
-      outcome: chosenOutcome,
-      transitionType: escRes.guardrailBlocked ? "guardrail_blocked" : "escalation",
-      nextStageId: escRes.nextStageId,
-      note: stepNote,
-      evaluatedInputs,
-      selectedBranch,
-    });
-    if (escRes.guardrailBlocked) {
-      return {
-        valid: true,
-        validation,
-        completed: false,
-        blockedByGuardrail: true,
-        steps,
-        escalations,
-        finalLoopCounts: loopCounts,
-        fixLoopCount,
-      };
+        if (outcome.escalation) {
+          const escRes = resolveEscalation(outcome.escalation);
+          if (ti === 0) {
+            steps.push({
+              step: stepNum,
+              stageId: stage.id,
+              stageName: stage.name,
+              kind: stage.kind,
+              executor,
+              attempt,
+              branchId: token.branchId,
+              outcome: chosenOutcome,
+              transitionType: "escalation",
+              nextStageId: escRes.nextStageId,
+              loopKey: outcome.loopKey,
+              loopCount: outcome.loopCount,
+              maxAttempts: outcome.maxAllowed,
+              note: stepNote ?? outcome.note,
+              evaluatedInputs,
+              selectedBranch,
+            });
+          }
+          if (escRes.paused) {
+            return {
+              valid: true,
+              validation,
+              completed: false,
+              pausedAtEscalation: escRes.paused,
+              blockedByGuardrail: false,
+              steps,
+              escalations,
+              finalLoopCounts: loopCounts,
+              fixLoopCount,
+            };
+          }
+          if (escRes.terminal) {
+            mergedTerminalOutputs = {
+              ...mergedTerminalOutputs,
+              ...(escRes.terminal.outputs ?? {}),
+            };
+            if (escRes.terminal.status === "failed") {
+              return {
+                valid: true,
+                validation,
+                completed: true,
+                terminalStatus: "failed",
+                terminalSummary: escRes.terminal.summary,
+                ...(Object.keys(mergedTerminalOutputs).length > 0
+                  ? { terminalOutputs: mergedTerminalOutputs }
+                  : {}),
+                blockedByGuardrail: false,
+                steps,
+                escalations,
+                finalLoopCounts: loopCounts,
+                fixLoopCount,
+              };
+            }
+            completedPaths += 1;
+            lastCompletedSummary = escRes.terminal.summary ?? lastCompletedSummary;
+            continue;
+          }
+          if (escRes.nextStageId) {
+            queue.push({
+              stageId: escRes.nextStageId,
+              branchId: childBranchId,
+              upstreamAttempts: nextUpstream,
+            });
+          }
+          continue;
+        }
+
+        if (ti === 0) {
+          steps.push({
+            step: stepNum,
+            stageId: stage.id,
+            stageName: stage.name,
+            kind: stage.kind,
+            executor,
+            attempt,
+            branchId: token.branchId,
+            outcome: chosenOutcome,
+            transitionType: "stage",
+            nextStageId: outcome.nextStageId,
+            loopKey: outcome.loopKey,
+            loopCount: outcome.loopCount,
+            maxAttempts: outcome.maxAllowed,
+            note: stepNote,
+            evaluatedInputs,
+            selectedBranch,
+          });
+        }
+        if (outcome.nextStageId) {
+          queue.push({
+            stageId: outcome.nextStageId,
+            branchId: childBranchId,
+            upstreamAttempts: nextUpstream,
+          });
+        }
+        continue;
+      }
+
+      // Direct escalation transition
+      const escRes = resolveEscalation(transition);
+      if (ti === 0) {
+        steps.push({
+          step: stepNum,
+          stageId: stage.id,
+          stageName: stage.name,
+          kind: stage.kind,
+          executor,
+          attempt,
+          branchId: token.branchId,
+          outcome: chosenOutcome,
+          transitionType: "escalation",
+          nextStageId: escRes.nextStageId,
+          note: stepNote,
+          evaluatedInputs,
+          selectedBranch,
+        });
+      }
+      if (escRes.paused) {
+        return {
+          valid: true,
+          validation,
+          completed: false,
+          pausedAtEscalation: escRes.paused,
+          blockedByGuardrail: false,
+          steps,
+          escalations,
+          finalLoopCounts: loopCounts,
+          fixLoopCount,
+        };
+      }
+      if (escRes.terminal) {
+        mergedTerminalOutputs = {
+          ...mergedTerminalOutputs,
+          ...(escRes.terminal.outputs ?? {}),
+        };
+        if (escRes.terminal.status === "failed") {
+          return {
+            valid: true,
+            validation,
+            completed: true,
+            terminalStatus: "failed",
+            terminalSummary: escRes.terminal.summary,
+            ...(Object.keys(mergedTerminalOutputs).length > 0
+              ? { terminalOutputs: mergedTerminalOutputs }
+              : {}),
+            blockedByGuardrail: false,
+            steps,
+            escalations,
+            finalLoopCounts: loopCounts,
+            fixLoopCount,
+          };
+        }
+        completedPaths += 1;
+        lastCompletedSummary = escRes.terminal.summary ?? lastCompletedSummary;
+        continue;
+      }
+      if (escRes.nextStageId) {
+        queue.push({
+          stageId: escRes.nextStageId,
+          branchId: childBranchId,
+          upstreamAttempts: nextUpstream,
+        });
+      }
     }
-    if (escRes.paused) {
-      return {
-        valid: true,
-        validation,
-        completed: false,
-        pausedAtEscalation: escRes.paused,
-        blockedByGuardrail: false,
-        steps,
-        escalations,
-        finalLoopCounts: loopCounts,
-        fixLoopCount,
-      };
-    }
-    if (escRes.terminal) {
-      return {
-        valid: true,
-        validation,
-        completed: true,
-        terminalStatus: escRes.terminal.status,
-        terminalSummary: escRes.terminal.summary,
-        ...(escRes.terminal.outputs && Object.keys(escRes.terminal.outputs).length > 0
-          ? { terminalOutputs: escRes.terminal.outputs }
-          : {}),
-        blockedByGuardrail: false,
-        steps,
-        escalations,
-        finalLoopCounts: loopCounts,
-        fixLoopCount,
-      };
-    }
-    currentStageId = escRes.nextStageId;
+  }
+
+  if (queue.length === 0 && completedPaths > 0) {
+    return {
+      valid: true,
+      validation,
+      completed: true,
+      terminalStatus: "completed",
+      terminalSummary: lastCompletedSummary,
+      ...(Object.keys(mergedTerminalOutputs).length > 0
+        ? { terminalOutputs: mergedTerminalOutputs }
+        : {}),
+      blockedByGuardrail: false,
+      steps,
+      escalations,
+      finalLoopCounts: loopCounts,
+      fixLoopCount,
+    };
   }
 
   return {
     valid: true,
     validation,
     completed: false,
+    ...(queue.length > 0
+      ? {
+          terminalStatus: "failed" as const,
+          terminalSummary: `Reached max_stage_executions (${maxSteps}).`,
+        }
+      : {}),
     blockedByGuardrail: false,
     steps,
     escalations,

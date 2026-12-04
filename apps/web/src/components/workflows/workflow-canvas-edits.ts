@@ -1,4 +1,5 @@
 import type {
+  AnimusTriggerConfig,
   AnimusWorkflowDefinition,
   AnimusWorkflowStage,
   AnimusWorkflowTransitionTarget,
@@ -7,6 +8,7 @@ import type {
 import {
   applyCanvasDisconnect,
   projectWorkflowToCanvas,
+  removeCanvasEdge,
   type CanvasDraftState,
   type CanvasPoint,
   type ProjectedCanvasNode,
@@ -24,6 +26,7 @@ interface CanvasGraphEdit {
   definition: AnimusWorkflowDefinition;
   draftState: CanvasDraftState;
   positions: Record<string, CanvasPoint>;
+  triggerDrafts?: AnimusTriggerConfig[];
 }
 
 type CanvasGraph = ReturnType<typeof projectWorkflowToCanvas>;
@@ -38,12 +41,25 @@ export function deleteCanvasSelection(
     return { error: "The Workflow Trigger is required." };
   }
   selected.delete("trigger");
+
+  let triggerDrafts = edit.triggerDrafts;
+  const removedExplicitTriggerIds = new Set<string>();
+  if (triggerDrafts) {
+    const nextTriggers = triggerDrafts.filter((t) => !selected.has(`trigger:${t.id}`));
+    if (nextTriggers.length !== triggerDrafts.length) {
+      for (const t of triggerDrafts) {
+        if (selected.has(`trigger:${t.id}`)) removedExplicitTriggerIds.add(`trigger:${t.id}`);
+      }
+      triggerDrafts = nextTriggers;
+    }
+  }
+
   const stages = edit.definition.stages.filter((stage) => !selected.has(`stage:${stage.id}`));
   if (stages.length === 0 && edit.definition.stages.length > 0) {
     return { error: "A Workflow must contain at least one Stage." };
   }
 
-  const removed = new Set<string>();
+  const removed = new Set<string>(removedExplicitTriggerIds);
   // Ownership edges run from a Stage to its Approval or Output, or from an Approval to its Output.
   // Projected terminal nodes can occur before their owners, so walk their ownership chain.
   const owners = new Map(graph.nodes.map((node) => [node.id, node.ownerNodeId]));
@@ -56,7 +72,7 @@ export function deleteCanvasSelection(
   }
   const removedStages = stages.length !== edit.definition.stages.length;
   const startRemoved = removed.has(`stage:${edit.definition.start_stage}`);
-  const definition = removedStages
+  let definition: AnimusWorkflowDefinition = removedStages
     ? {
         ...edit.definition,
         stages,
@@ -76,20 +92,35 @@ export function deleteCanvasSelection(
   for (const edge of graph.edges) {
     if (removed.has(edge.fromId)) continue;
     // Choosing a new start Stage is part of removing the old one.
-    if (startRemoved && edge.fromId === "trigger") continue;
+    if (startRemoved && (edge.fromId === "trigger" || edge.fromId.startsWith("trigger:"))) {
+      continue;
+    }
     if (selectedEdges.has(edge.id) || removed.has(edge.toId)) {
-      draftState = applyCanvasDisconnect(draftState, edge.fromId, edge.sourceHandle);
+      const removedRes = removeCanvasEdge(definition, draftState, edge);
+      definition = removedRes.definition;
+      draftState = removedRes.draftState;
     }
   }
-  if (definition === edit.definition && draftState === edit.draftState) return edit;
+  if (
+    definition === edit.definition &&
+    draftState === edit.draftState &&
+    triggerDrafts === edit.triggerDrafts
+  ) {
+    return edit;
+  }
 
   const remaining = new Set(
-    projectWorkflowToCanvas(definition, draftState).nodes.map((node) => node.id),
+    projectWorkflowToCanvas(definition, draftState, triggerDrafts).nodes.map((node) => node.id),
   );
   const positions = Object.fromEntries(
     Object.entries(edit.positions).filter(([id]) => !owners.has(id) || remaining.has(id)),
   );
-  return { definition, draftState, positions };
+  return {
+    definition,
+    draftState,
+    positions,
+    ...(triggerDrafts !== undefined ? { triggerDrafts } : {}),
+  };
 }
 
 export interface CanvasClipboard {
@@ -186,25 +217,36 @@ function remapStage(
       ),
       branches: stage.branches.map((branch) => ({
         ...branch,
-        transition: remapTransition(branch.transition, stageId),
+        ...(branch.transition ? { transition: remapTransition(branch.transition, stageId) } : {}),
+        ...(branch.next ? { next: branch.next.map((t) => remapTransition(t, stageId)) } : {}),
       })),
       otherwise: {
         ...stage.otherwise,
-        transition: remapTransition(stage.otherwise.transition, stageId),
+        ...(stage.otherwise.transition
+          ? { transition: remapTransition(stage.otherwise.transition, stageId) }
+          : {}),
+        ...(stage.otherwise.next
+          ? { next: stage.otherwise.next.map((t) => remapTransition(t, stageId)) }
+          : {}),
       },
     };
   }
   const outcomes = Object.fromEntries(
     Object.entries(stage.outcomes).map(([key, outcome]) => [
       key,
-      { ...outcome, transition: remapTransition(outcome.transition, stageId) },
+      {
+        ...outcome,
+        ...(outcome.transition ? { transition: remapTransition(outcome.transition, stageId) } : {}),
+      },
     ]),
   );
+  const next = stage.next?.map((t) => remapTransition(t, stageId));
   if (stage.kind === "agent") {
     return {
       ...stage,
       ...common,
       outcomes,
+      ...(next !== undefined ? { next } : {}),
       inputs: stage.inputs.map((input) =>
         input.source === "stage_output" ? { ...input, stage: stageId(input.stage) } : input,
       ),
@@ -223,7 +265,7 @@ function remapStage(
         : input,
     ]),
   );
-  return { ...stage, ...common, inputs, outcomes };
+  return { ...stage, ...common, inputs, outcomes, ...(next !== undefined ? { next } : {}) };
 }
 
 export function pasteCanvasSelection(

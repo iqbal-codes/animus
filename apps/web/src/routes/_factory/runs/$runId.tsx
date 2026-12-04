@@ -204,7 +204,12 @@ export function RunDetailWorkspace({ runId }: { runId: string }) {
                 <Badge variant="outline" className="font-mono text-[10px]">
                   {run.workflowId}
                 </Badge>
-                {inspection.workflow?.currentStageId ? (
+                {inspection.workflow?.activeStageIds &&
+                inspection.workflow.activeStageIds.length > 0 ? (
+                  <Badge variant="secondary" className="text-[10px]">
+                    Active Stages: {inspection.workflow.activeStageIds.join(", ")}
+                  </Badge>
+                ) : inspection.workflow?.currentStageId ? (
                   <Badge variant="secondary" className="text-[10px]">
                     Active Stage: {inspection.workflow.currentStageId} (#
                     {inspection.workflow.currentStageAttempt})
@@ -218,8 +223,13 @@ export function RunDetailWorkspace({ runId }: { runId: string }) {
                 )}
               </div>
               <span className="text-muted-foreground tabular-nums">
-                Fix loops: {run.fixLoopCount}
-                {inspection.guardrails ? `/${inspection.guardrails.max_fix_loops}` : ""}
+                Stage executions:{" "}
+                {
+                  (inspection.workflow?.stageRuns ?? []).filter(
+                    (s) => s.status !== "pending" && s.status !== "cancelled",
+                  ).length
+                }
+                /{inspection.workflow?.definition?.limits?.max_stage_executions ?? 40}
               </span>
             </div>
           ) : null}

@@ -1,10 +1,15 @@
 import { z } from "zod";
-import { artifactKindSchema } from "../config/schema.ts";
+import {
+  agentCanWriteWorkspace,
+  artifactKindSchema,
+  type LoadedAgentConfig,
+} from "../config/schema.ts";
 import {
   BUILTIN_ACTION_IDS,
   isWorkflowValueRef,
   workflowValueRefSchema,
   type BuiltinActionId,
+  type WorkflowStage,
   type WorkflowValueType,
 } from "./schema.ts";
 
@@ -40,11 +45,154 @@ export interface BuiltinActionDescriptor {
   id: BuiltinActionId;
   name: string;
   description: string;
+  writesWorkspace: boolean;
   inputFields: BuiltinActionFieldDescriptor[];
   outputFields: BuiltinActionOutputFieldDescriptor[];
   outcomes: BuiltinActionOutcomeDescriptor[];
   validateInputs: (inputs: Record<string, unknown>) => string[];
 }
+
+export interface TriggerFieldDescriptor {
+  name: string;
+  label: string;
+  type: WorkflowValueType;
+  description: string;
+}
+
+export const TRIGGER_FIELD_CATALOG: Record<
+  "manual" | "cron" | "webhook" | "github_poll",
+  TriggerFieldDescriptor[]
+> = {
+  manual: [
+    {
+      name: "prompt",
+      label: "Run Prompt",
+      type: "text",
+      description: "Operator prompt or default task.",
+    },
+    {
+      name: "trigger_type",
+      label: "Trigger Type",
+      type: "text",
+      description: "Trigger source kind (manual).",
+    },
+    {
+      name: "trigger_id",
+      label: "Trigger ID",
+      type: "text",
+      description: "Configured Trigger identifier.",
+    },
+  ],
+  cron: [
+    {
+      name: "prompt",
+      label: "Scheduled Prompt",
+      type: "text",
+      description: "Configured schedule prompt.",
+    },
+    {
+      name: "schedule",
+      label: "Cron Expression",
+      type: "text",
+      description: "Cron schedule string.",
+    },
+    {
+      name: "trigger_type",
+      label: "Trigger Type",
+      type: "text",
+      description: "Trigger source kind (cron).",
+    },
+    {
+      name: "trigger_id",
+      label: "Trigger ID",
+      type: "text",
+      description: "Configured Trigger identifier.",
+    },
+  ],
+  webhook: [
+    {
+      name: "prompt",
+      label: "Formatted Prompt",
+      type: "text",
+      description: "Rendered webhook prompt.",
+    },
+    {
+      name: "source",
+      label: "Webhook Source",
+      type: "text",
+      description: "Webhook origin (generic, sentry, github).",
+    },
+    {
+      name: "external_ref",
+      label: "External Ref",
+      type: "text",
+      description: "External reference identifier.",
+    },
+    {
+      name: "event",
+      label: "Event Name",
+      type: "text",
+      description: "Incoming webhook event key.",
+    },
+    { name: "title", label: "Event Title", type: "text", description: "Event title or summary." },
+    { name: "url", label: "Event URL", type: "text", description: "Link to the upstream event." },
+    { name: "severity", label: "Severity", type: "text", description: "Optional event severity." },
+    {
+      name: "trigger_type",
+      label: "Trigger Type",
+      type: "text",
+      description: "Trigger source kind (webhook).",
+    },
+    {
+      name: "trigger_id",
+      label: "Trigger ID",
+      type: "text",
+      description: "Configured Trigger identifier.",
+    },
+  ],
+  github_poll: [
+    {
+      name: "prompt",
+      label: "Issue Prompt",
+      type: "text",
+      description: "Formatted GitHub issue prompt.",
+    },
+    { name: "repo", label: "Repository", type: "text", description: "GitHub owner/repo slug." },
+    {
+      name: "issue_number",
+      label: "Issue Number",
+      type: "number",
+      description: "GitHub issue number.",
+    },
+    { name: "issue_title", label: "Issue Title", type: "text", description: "GitHub issue title." },
+    {
+      name: "issue_body",
+      label: "Issue Body",
+      type: "text",
+      description: "GitHub issue markdown body.",
+    },
+    { name: "issue_url", label: "Issue URL", type: "text", description: "GitHub issue HTML URL." },
+    { name: "labels", label: "Labels", type: "text", description: "Comma-separated issue labels." },
+    {
+      name: "external_ref",
+      label: "External Ref",
+      type: "text",
+      description: "External reference (github:repo#number).",
+    },
+    {
+      name: "trigger_type",
+      label: "Trigger Type",
+      type: "text",
+      description: "Trigger source kind (github_poll).",
+    },
+    {
+      name: "trigger_id",
+      label: "Trigger ID",
+      type: "text",
+      description: "Configured Trigger identifier.",
+    },
+  ],
+};
 
 function literalOrRef<T extends z.ZodTypeAny>(schema: T) {
   return z.union([schema, workflowValueRefSchema]);
@@ -118,6 +266,7 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
     name: "Publish or Sync PR",
     description:
       "Commit/push the Run Workspace branch and publish or update the Run's GitHub PR, returning PR metadata and head commit SHA.",
+    writesWorkspace: true,
     inputFields: [
       {
         name: "mode",
@@ -196,6 +345,7 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
     name: "Wait for CI",
     description:
       "Wait within a configured timeout for checks on the supplied commit SHA and PR, detecting pass, failure, timeout, or PR head changes.",
+    writesWorkspace: false,
     inputFields: [
       {
         name: "commit_sha",
@@ -287,6 +437,7 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
     name: "Post PR Comment",
     description:
       "Post a comment to the Run's PR from a template populated with Stage results or from an earlier Artifact.",
+    writesWorkspace: false,
     inputFields: [
       {
         name: "template",
@@ -362,6 +513,7 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
     name: "Submit PR Review",
     description:
       "Submit a structured GitHub PR review from a review Artifact while enforcing reviewed-commit freshness.",
+    writesWorkspace: false,
     inputFields: [
       {
         name: "artifact_kind",
@@ -448,4 +600,16 @@ export function getBuiltinAction(id: string): BuiltinActionDescriptor | undefine
 
 export function listBuiltinActions(): BuiltinActionDescriptor[] {
   return BUILTIN_ACTION_IDS.map((id) => BUILTIN_ACTIONS[id]);
+}
+
+export function isRepoWritingStage(
+  stage: WorkflowStage,
+  agents: Record<string, LoadedAgentConfig>,
+): boolean {
+  if (stage.kind === "condition") return false;
+  if (stage.kind === "action") {
+    return getBuiltinAction(stage.action)?.writesWorkspace ?? false;
+  }
+  const agent = agents[stage.agent];
+  return agent ? agentCanWriteWorkspace(agent) : true;
 }

@@ -1,0 +1,25 @@
+# Inline Workflow Canvas
+
+## Summary
+
+Implement against `master` at `f611d67`, which matched the live GitHub branch when checked. This revision ships Workflow v2, click-to-connect, canvas undo and redo, typed field definitions, and a browser test suite. It uses an inspector for editing, groups Trigger sources in one card, and advances one active Stage at a time.
+
+Make the canvas the Workflow editor. Cards define what nodes do, wires determine what runs next, and each receiving card maps the values it needs.
+
+## Implementation
+
+1. **Make nodes editable inline.** Keep the Add menu to Trigger, Agent, Action, Condition, Approval, and Output. Put subtype selection, instructions, input mappings, and branch settings on the cards. Adding or selecting a node stays on the canvas. Reuse the existing history, validation, and position persistence. Build on React Flow’s click-to-connect support with visible ports, highlighted valid inputs, a wire preview, keyboard completion, and Escape or a click on empty canvas to cancel. Keep form controls isolated from canvas shortcuts and drag gestures.
+2. **Give each Trigger its own card.** Each card has one type and one output to the Workflow’s shared Start Stage. Use stable Trigger IDs and update or remove sources by ID. Apply source changes explicitly after the Workflow exists. Enabled GitHub issue and Webhook Triggers that already name a Workflow start it directly on matching events without an activation step. A Schedule card starts on its schedule and a Manual card starts on operator request. Snapshot the bound Workflow at Run creation and use the existing workspace setup, Guardrails, and Escalations. Auto intake continues through the Orchestrator. See [ADR 0014](../adr/0014-start-bound-workflows-from-triggers.md).
+3. **Separate fan-out from conditional routing.** Introduce Workflow v3 with an ordered list of continuation destinations for Agents and Actions. Every wire from one output schedules its destination with the same validated result. Conditions select a branch using a named outcome or typed field. Preserve v1 and v2 execution and frozen Run definitions. When an older Workflow is edited on the new canvas, project its distinct outcome routes as explicit Conditions and persist the converted definition on save. Preserve destinations, evidence requirements, retry rules, and Escalations. Update the built-in examples to show both fan-out and conditional routing. See [ADR 0016](../adr/0016-branch-on-stage-results-in-conditions.md).
+4. **Run compatible paths concurrently.** Persist pending and active Stage executions with stable identities and references to the upstream attempts that supplied their data. Keep one worktree per Run and give repository-writing nodes exclusive access while they run. Validate that sibling fan-out paths cannot rejoin. A completed path settles only that path. The Run succeeds after all paths complete. An unhandled failure stops new work and fails the Run. An Escalation pauses further dispatch and lets active work settle before the Run resumes. Update Guardrail and Stage execution counters atomically across paths. Use the existing recovery checks before retrying interrupted writes.
+5. **Validate data at the card and execution boundaries.** Use the Action catalog’s field definitions, declared Agent outputs, and typed Trigger fields. On the receiving card, bind each input to a compatible upstream field or a literal. Flag incompatible types, missing mappings, and required values that may be absent on a reachable path. Validate resolved inputs before execution and validate outputs before they are passed downstream. Attach field errors to the affected node and route runtime failures through Stage error handling. Apply the same rules in simulation.
+6. **Keep retries in the Workflow.** Edit **Max retries** and **When retries run out** inline on the retry branch. Keep **Max Stage Executions** in Workflow Settings. Remove **Max fix loops** from Factory setup and remove its override from Workflow execution, validation, simulation, and Escalation replies. Existing Factory values still apply to direct Agent delegation. See [ADR 0015](../adr/0015-define-retry-limits-in-workflows.md).
+
+Event replay, individual Stage runs, and joins that wait for several paths are deferred.
+
+## Verification
+
+- Browser-test inline editing, Trigger creation, click and keyboard wiring, fan-out, undo and redo, and save and reload. Check node positions, hit targets, and canvas shortcuts while working with inputs and open menus.
+- Verify v1 and v2 compatibility, conversion of built-in examples, direct GitHub and Webhook starts, typed input errors, and Workflow retry limits in both execution and simulation.
+- Verify that compatible Stages overlap, repository writers have exclusive access, joins are rejected, and sibling paths retain the same source attempt across retries. Exercise Escalation, failure, and restart recovery without duplicate dispatch.
+- Run `vp run check`, `vp run test`, `vp run test:integration`, and `vp run test:browser:workflows`.

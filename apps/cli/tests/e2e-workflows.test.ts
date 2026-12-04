@@ -305,17 +305,34 @@ describe("Deterministic Workflows, Built-in Actions, Control Chat Authoring & Cu
       // Assert ACP Harness sessions ran ONLY for the 5 Agent Stages (refine_ticket, plan_tests, implement, qa_verify, code_review) + 1 intake orchestrator
       expect(settled.turns.filter((t) => t.trigger === "workflow_stage")).toHaveLength(5);
 
-      expect(settled.workflow.stageRuns.map((s) => `${s.stageId}:${s.outcome}`)).toEqual([
+      const stageOutcomes = settled.workflow.stageRuns.map((s) => `${s.stageId}:${s.outcome}`);
+      expect(stageOutcomes.slice(0, 8)).toEqual([
         "refine_ticket:ready",
+        "route_refine:otherwise",
         "plan_tests:planned",
         "implement:ready",
+        "route_implement:otherwise",
         "publish_pr:published",
         "wait_ci:passed",
-        "qa_verify:passed",
-        "code_review:approved",
-        "submit_review:submitted",
-        "promote_pr:published",
+        "check_ci:passed",
       ]);
+      expect(new Set(stageOutcomes.slice(8))).toEqual(
+        new Set([
+          "qa_verify:passed",
+          "route_qa:passed",
+          "promote_pr:published",
+          "code_review:approved",
+          "route_code_review:approved",
+          "submit_review:submitted",
+          "route_review:otherwise",
+        ]),
+      );
+      expect(stageOutcomes.indexOf("qa_verify:passed")).toBeLessThan(
+        stageOutcomes.indexOf("promote_pr:published"),
+      );
+      expect(stageOutcomes.indexOf("code_review:approved")).toBeLessThan(
+        stageOutcomes.indexOf("submit_review:submitted"),
+      );
 
       // Verify delivered PR, CI report artifact, and commit-pinned PR review
       expect(ghState.events.map((e) => e.op)).toContain("pr_create");
@@ -350,9 +367,10 @@ describe("Deterministic Workflows, Built-in Actions, Control Chat Authoring & Cu
     }
   }, 30_000);
 
-  test("handles CI failure + comment + fix loop, Escalation choice, hard Factory cap, timeout, head_changed, stale review, missing evidence, agent exit, and on_error", async () => {
+  test("handles CI failure + comment + fix loop, Escalation choice, Workflow-owned retry limits, timeout, head_changed, stale review, missing evidence, agent exit, and on_error", async () => {
     const base = mkdtempSync(join(tmpdir(), "animus-wf-e2e-2-"));
-    const { homeDir, repoDir } = setupWorkflowRepo(base, { maxFixLoops: 3 });
+    // Even with a lower Factory max_fix_loops=1 (direct delegation only), Workflow retry limits govern bugfix!
+    const { homeDir, repoDir } = setupWorkflowRepo(base, { maxFixLoops: 1 });
     Bun.spawnSync(["git", "remote", "set-url", "origin", "https://github.com/acme/wf-demo.git"], {
       cwd: repoDir,
     });
@@ -394,7 +412,7 @@ describe("Deterministic Workflows, Built-in Actions, Control Chat Authoring & Cu
       const client = new DaemonClient(daemon.state.baseUrl, daemon.state.token);
       const factory = await client.registerFactory(repoDir);
 
-      // 1. Bounded fix loop hits Escalation after 3 failed CI loops, then hard Factory cap (3) blocks 4th attempt
+      // 1. Bounded fix loop hits Escalation after 3 failed CI loops (ignoring lower guardrails.max_fix_loops=1)
       const loopRun = await client.startRun({
         factory: factory.id,
         prompt: "SCENARIO:WORKFLOW_START:bugfix Fix flaky test",
@@ -403,32 +421,16 @@ describe("Deterministic Workflows, Built-in Actions, Control Chat Authoring & Cu
         const d = await client.getRun(loopRun.id);
         return d.run.status === "waiting_human" ? d : null;
       });
-      expect(pausedAtLimit.run.fixLoopCount).toBe(3);
+      expect(pausedAtLimit.workflow.state?.loopCounts?.["ci_fix"]).toBe(3);
       expect(ghState.comments.length).toBeGreaterThanOrEqual(3);
       expect(pausedAtLimit.pendingApprovals[0]?.type).toBe("escalation");
-
-      // Authorizing extra attempt MUST be blocked by Factory hard cap max_fix_loops=3
-      await expect(
-        client.replyToRun(
-          loopRun.id,
-          "Try once more",
-          pausedAtLimit.pendingApprovals[0]!.id,
-          "authorize_extra_attempt",
-        ),
-      ).rejects.toThrow(/hard fix-loop limit/i);
 
       // Choose `fail_run` structured option -> fails Run cleanly
       await client.replyToRun(loopRun.id, "", pausedAtLimit.pendingApprovals[0]!.id, "fail_run");
       const failedLoopRun = await client.getRun(loopRun.id);
       expect(failedLoopRun.run.needsAttentionReason).toContain("3 CI attempts");
 
-      // 2. When max_fix_loops=4, operator authorizes 4th attempt and Run resumes & succeeds
-      const fPath = join(repoDir, ".animus", "factory.yaml");
-      writeFileSync(
-        fPath,
-        readFileSync(fPath, "utf8").replace("max_fix_loops: 3", "max_fix_loops: 4"),
-        "utf8",
-      );
+      // 2. Under ADR 0015, authorize_extra_attempt succeeds under limits.max_stage_executions even with max_fix_loops=1
       ghState.prCreated = 0;
       ghState.ciQueue = [
         { checks: [{ name: "ci/build", conclusion: "FAILURE" }] },
@@ -456,8 +458,8 @@ describe("Deterministic Workflows, Built-in Actions, Control Chat Authoring & Cu
         if (d.run.errorMessage) throw new Error(d.run.errorMessage);
         return d.run.status === "settled" ? d : null;
       });
-      expect(passedOn4th.run.fixLoopCount).toBe(4);
-      expect(passedOn4th.workflow.stageRuns.at(-1)?.stageId).toBe("submit_review");
+      expect(passedOn4th.workflow.state?.loopCounts?.["ci_fix"]).toBe(4);
+      expect(passedOn4th.workflow.stageRuns.some((s) => s.stageId === "submit_review")).toBe(true);
 
       // 3. Clarification Escalation -> operator free-text reply -> same Run resumes requesting Stage
       ghState.prCreated = 0;
@@ -703,6 +705,55 @@ describe("Deterministic Workflows, Built-in Actions, Control Chat Authoring & Cu
       reviews: [],
       events: [],
     };
+
+    // 5. Clean read_only slow stage + queued pending writer for restart recovery
+    const restartPendingYaml = `version: 3
+id: restart-pending
+name: Restart Pending Recovery Flow
+start_stage: fork_pending
+stages:
+  - id: fork_pending
+    name: Fork Pending
+    kind: agent
+    agent: pm
+    instructions: Fan out to slow read-only stage and writer stage.
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: stage
+        stage: ro_slow
+      - type: stage
+        stage: queued_writer
+  - id: ro_slow
+    name: Slow Read Only
+    kind: agent
+    agent: reviewer
+    instructions: Slow read-only check SCENARIO:WF_STAGE_DELAY:ro_slow:1200
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Slow read-only finished.
+  - id: queued_writer
+    name: Queued Pending Writer
+    kind: agent
+    agent: fullstack
+    instructions: Writer waiting behind read-only sibling.
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Queued writer finished.
+`;
+    saveWorkflowConfig(repoDir, { id: "restart-pending", yaml: restartPendingYaml });
 
     let daemon = await startAnimusDaemon({
       homeDir,
@@ -1439,4 +1490,778 @@ stages:
       rmSync(base, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("starts bound Workflows directly with 0 Orchestrator turns, enforces pre-execution boundary checks, and stops at max_stage_executions", async () => {
+    const base = mkdtempSync(join(tmpdir(), "animus-wf-e2e-6-"));
+    const { homeDir, repoDir } = setupWorkflowRepo(base, { maxFixLoops: 1 });
+    Bun.spawnSync(["git", "remote", "set-url", "origin", "https://github.com/acme/wf-demo.git"], {
+      cwd: repoDir,
+    });
+    Bun.spawnSync(
+      [
+        "git",
+        "config",
+        `url.${join(base, "remote.git")}.pushInsteadOf`,
+        "https://github.com/acme/wf-demo.git",
+      ],
+      { cwd: repoDir },
+    );
+    const ghState: FakeGitHubState = {
+      prCreated: 0,
+      prNumber: 77,
+      prUrl: "https://github.com/acme/wf-demo/pull/77",
+      isDraft: true,
+      ciQueue: [],
+      comments: [],
+      reviews: [],
+      events: [],
+    };
+    const directWfYaml = `version: 3
+id: direct-v3
+name: Direct Trigger Flow
+description: Bound directly from triggers
+when_to_use: Bound tests
+start_stage: assess
+stages:
+  - id: assess
+    name: Assess
+    kind: agent
+    agent: fullstack
+    instructions: Assess directly.
+    inputs:
+      - source: trigger
+        field: prompt
+        optional: true
+        as: trig_prompt
+      - source: run_input
+        as: task
+    outputs:
+      - name: risk_score
+        type: number
+        required: true
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Bound start succeeded.
+`;
+    saveWorkflowConfig(repoDir, { id: "direct-v3", yaml: directWfYaml });
+
+    const fPath = join(repoDir, ".animus", "factory.yaml");
+    const rawFactory = parseYaml(readFileSync(fPath, "utf8")) as Record<string, unknown>;
+    writeFileSync(
+      fPath,
+      stringifyYaml({
+        ...rawFactory,
+        triggers: [
+          {
+            id: "manual-direct",
+            type: "manual",
+            enabled: true,
+            label: "Launch Risk Flow",
+            default_prompt: 'SCENARIO:WF_DATA:{"risk_score":80,"severity":"high"} Manual card',
+            workflow: "direct-v3",
+          },
+          {
+            id: "hook-direct",
+            type: "webhook",
+            enabled: true,
+            source: "generic",
+            prompt_template: 'SCENARIO:WF_DATA:{"risk_score":85,"severity":"high"} Hook payload',
+            workflow: "direct-v3",
+          },
+          {
+            id: "cron-direct",
+            type: "cron",
+            enabled: true,
+            schedule: "0 3 * * *",
+            action: "run",
+            prompt: 'SCENARIO:WF_DATA:{"risk_score":90,"severity":"high"} Cron run',
+            workflow: "direct-v3",
+          },
+          {
+            id: "gh-direct",
+            type: "github_poll",
+            enabled: true,
+            repo: "acme/wf-demo",
+            events: ["issue_opened"],
+            interval_seconds: 60,
+            workflow: "direct-v3",
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    // Missing required Artifact fails runtime pre-execution boundary BEFORE Agent turns run
+    const boundaryFailYaml = `version: 3
+id: boundary-fail
+name: Boundary Check Flow
+start_stage: need_missing
+stages:
+  - id: need_missing
+    name: Requires Missing Artifact
+    kind: agent
+    agent: qa
+    instructions: Should never run if input artifact is missing.
+    inputs:
+      - source: artifact
+        kind: qa_report
+        as: missing_report
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Done
+`;
+    saveWorkflowConfig(repoDir, { id: "boundary-fail", yaml: boundaryFailYaml });
+
+    // Cycle capped early by limits.max_stage_executions=3
+    const limitLoopYaml = `version: 3
+id: limit-loop
+name: Stage Execution Cap Flow
+start_stage: step_a
+limits:
+  max_stage_executions: 3
+stages:
+  - id: step_a
+    name: Step A
+    kind: agent
+    agent: pm
+    instructions: Repeat step A.
+    inputs:
+      - source: run_input
+    outcomes:
+      ready:
+        description: Ready
+    next:
+      - type: stage
+        stage: step_b
+  - id: step_b
+    name: Step B
+    kind: condition
+    inputs: {}
+    branches: []
+    otherwise:
+      transition:
+        type: stage
+        stage: step_a
+        loop_key: cap_loop
+        max_attempts: 10
+        on_limit:
+          type: terminal
+          status: completed
+          summary: Loop bound completed.
+`;
+    saveWorkflowConfig(repoDir, { id: "limit-loop", yaml: limitLoopYaml });
+
+    const daemon = await startAnimusDaemon({
+      homeDir,
+      disableNotifications: true,
+      startTriggers: false,
+      deliveryCommand: createFakeGitHubDelivery(ghState),
+    });
+
+    try {
+      const client = new DaemonClient(daemon.state.baseUrl, daemon.state.token);
+      const factory = await client.registerFactory(repoDir);
+
+      // 1a. Manual Trigger card (`bindWorkflow: true`) starts at `start_stage` with 0 Orchestrator turns
+      const boundManual = await client.startRun({
+        factory: factory.id,
+        prompt: 'SCENARIO:WF_DATA:{"risk_score":80} Bound manual launch',
+        workflow: "direct-v3",
+        bindWorkflow: true,
+      });
+      const boundManualDone = await waitFor(async () => {
+        const d = await client.getRun(boundManual.id);
+        if (d.run.errorMessage) throw new Error(d.run.errorMessage);
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(boundManualDone.run.executionMode).toBe("workflow");
+      expect(boundManualDone.run.selectedWorkflowId).toBe("direct-v3");
+      expect(boundManualDone.turns.filter((t) => t.agentId === "orchestrator")).toHaveLength(0);
+      expect(boundManualDone.turns.filter((t) => t.trigger === "workflow_stage")).toHaveLength(1);
+
+      // 1b. Advisory preference (`bindWorkflow` omitted) still uses Orchestrator intake
+      const advisoryRun = await client.startRun({
+        factory: factory.id,
+        prompt: 'SCENARIO:WF_ORCH_PICK:direct-v3 SCENARIO:WF_DATA:{"risk_score":81} Advisory run',
+        workflow: "direct-v3",
+      });
+      const advisoryDone = await waitFor(async () => {
+        const d = await client.getRun(advisoryRun.id);
+        if (d.run.errorMessage) throw new Error(d.run.errorMessage);
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(advisoryDone.turns.filter((t) => t.agentId === "orchestrator")).toHaveLength(1);
+
+      // 1c. Enabled Webhook Trigger with `workflow` starts directly with 0 Orchestrator turns
+      const hookRes = await fetch(
+        `${daemon.state.baseUrl}/webhooks/v1/${encodeURIComponent(factory.id)}/hook-direct`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ event: "alert", ref: "ISSUE-9" }),
+        },
+      );
+      expect(hookRes.status).toBe(201);
+      const { run: hookRun } = (await hookRes.json()) as { run: { id: string } };
+      const hookDone = await waitFor(async () => {
+        const d = await client.getRun(hookRun.id);
+        if (d.run.errorMessage) throw new Error(d.run.errorMessage);
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(hookDone.turns.filter((t) => t.agentId === "orchestrator")).toHaveLength(0);
+      expect(hookDone.workflow.state?.triggerData?.["trigger_id"]).toBe("hook-direct");
+
+      // 1d. Schedule & GitHub bound starts run with 0 Orchestrator turns and expose trigger metadata
+      const cronRun = daemon.engine.startRun({
+        factoryIdOrName: factory.id,
+        prompt: 'SCENARIO:WF_DATA:{"risk_score":90} Cron bound launch',
+        triggerType: "cron",
+        triggerId: "cron-direct",
+        workflow: "direct-v3",
+        bindWorkflow: true,
+        triggerMetadata: { schedule: "0 3 * * *" },
+      });
+      const cronDone = await waitFor(async () => {
+        const d = await client.getRun(cronRun.id);
+        if (d.run.errorMessage) throw new Error(d.run.errorMessage);
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(cronDone.turns.filter((t) => t.agentId === "orchestrator")).toHaveLength(0);
+      expect(cronDone.workflow.state?.triggerData?.["schedule"]).toBe("0 3 * * *");
+
+      const ghRun = daemon.engine.startRun({
+        factoryIdOrName: factory.id,
+        prompt: 'SCENARIO:WF_DATA:{"risk_score":95} GitHub bound launch',
+        triggerType: "github_poll",
+        triggerId: "gh-direct",
+        workflow: "direct-v3",
+        bindWorkflow: true,
+        triggerMetadata: { repo: "acme/wf-demo", issue_number: 99, issue_body: "Details" },
+      });
+      const ghDone = await waitFor(async () => {
+        const d = await client.getRun(ghRun.id);
+        if (d.run.errorMessage) throw new Error(d.run.errorMessage);
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(ghDone.turns.filter((t) => t.agentId === "orchestrator")).toHaveLength(0);
+      expect(ghDone.workflow.state?.triggerData?.["issue_number"]).toBe(99);
+
+      // 2. Pre-execution boundary validation fails Stage BEFORE any worker Turn executes
+      const badInputRun = await client.startRun({
+        factory: factory.id,
+        prompt: "Boundary failure run",
+        workflow: "boundary-fail",
+        bindWorkflow: true,
+      });
+      const badInputDone = await waitFor(async () => {
+        const d = await client.getRun(badInputRun.id);
+        return d.run.errorMessage ? d : null;
+      });
+      expect(badInputDone.turns.filter((t) => t.trigger === "workflow_stage")).toHaveLength(0);
+      expect(ghState.events).toHaveLength(0);
+      const failedBoundaryRow = badInputDone.workflow.stageRuns.find(
+        (s) => s.stageId === "need_missing",
+      );
+      expect(failedBoundaryRow?.status).toBe("failed");
+      expect(
+        JSON.parse(failedBoundaryRow?.evidenceJson ?? "{}")["fieldErrors"]?.length,
+      ).toBeGreaterThan(0);
+
+      // 3. Workflow-owned limits.max_stage_executions halts loop cleanly
+      const capRun = await client.startRun({
+        factory: factory.id,
+        prompt: "Test max_stage_executions cap",
+        workflow: "limit-loop",
+        bindWorkflow: true,
+      });
+      const capDone = await waitFor(async () => {
+        const d = await client.getRun(capRun.id);
+        return d.run.errorMessage ? d : null;
+      });
+      expect(capDone.run.errorMessage).toContain("max_stage_executions (3)");
+    } finally {
+      await daemon.stop();
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 45_000);
+
+  test("executes parallel paths concurrently, serializes repo writers, preserves exact-attempt upstream data, pauses dispatch on Escalation, fails fast, and recovers pending rows on restart", async () => {
+    const base = mkdtempSync(join(tmpdir(), "animus-wf-e2e-7-"));
+    const { homeDir, repoDir } = setupWorkflowRepo(base);
+    Bun.spawnSync(["git", "remote", "set-url", "origin", "https://github.com/acme/wf-demo.git"], {
+      cwd: repoDir,
+    });
+    Bun.spawnSync(
+      [
+        "git",
+        "config",
+        `url.${join(base, "remote.git")}.pushInsteadOf`,
+        "https://github.com/acme/wf-demo.git",
+      ],
+      { cwd: repoDir },
+    );
+    const ghState: FakeGitHubState = {
+      prCreated: 0,
+      prNumber: 88,
+      prUrl: "https://github.com/acme/wf-demo/pull/88",
+      isDraft: true,
+      ciQueue: [],
+      comments: [],
+      reviews: [],
+      events: [],
+    };
+
+    // 1. Parallel read-only overlap + exclusive workspace_write serialization
+    const parallelWfYaml = `version: 3
+id: parallel-overlap
+name: Parallel & Exclusive Write Flow
+start_stage: fork_root
+stages:
+  - id: fork_root
+    name: Fork Root
+    kind: agent
+    agent: pm
+    instructions: Fan out to two readers and a writer.
+    inputs:
+      - source: run_input
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: stage
+        stage: read_a
+      - type: stage
+        stage: read_b
+      - type: stage
+        stage: writer_step
+  - id: read_a
+    name: Read Branch A
+    kind: agent
+    agent: qa
+    instructions: Delay read_a SCENARIO:WF_STAGE_DELAY:read_a:250
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Read A finished.
+  - id: read_b
+    name: Read Branch B
+    kind: agent
+    agent: reviewer
+    instructions: Delay read_b SCENARIO:WF_STAGE_DELAY:read_b:250
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Read B finished.
+  - id: writer_step
+    name: Exclusive Writer
+    kind: agent
+    agent: fullstack
+    instructions: Delay writer_step SCENARIO:WF_STAGE_DELAY:writer_step:120
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Writer finished.
+`;
+    saveWorkflowConfig(repoDir, { id: "parallel-overlap", yaml: parallelWfYaml });
+
+    // 2. Exact-attempt upstream data across fan-out + retry
+    const attemptLineageYaml = `version: 3
+id: attempt-lineage
+name: Exact Attempt Lineage Flow
+start_stage: seed
+stages:
+  - id: seed
+    name: Seed Data
+    kind: agent
+    agent: pm
+    instructions: Emit unique_token per attempt.
+    inputs: []
+    outputs:
+      - name: unique_token
+        type: text
+        required: true
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: stage
+        stage: route_seed
+  - id: route_seed
+    name: Route Seed
+    kind: condition
+    inputs: {}
+    branches: []
+    otherwise:
+      next:
+        - type: stage
+          stage: delay_hop
+        - type: stage
+          stage: seed
+          loop_key: reseed_once
+          max_attempts: 1
+          on_limit:
+            type: terminal
+            status: completed
+            summary: Reseed loop completed.
+  - id: delay_hop
+    name: Delay Before Reading Attempt 1
+    kind: agent
+    agent: reviewer
+    instructions: Wait so seed attempt 2 completes first SCENARIO:WF_STAGE_DELAY:delay_hop:260
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: stage
+        stage: consumer
+  - id: consumer
+    name: Consume Attempt 1 Token
+    kind: agent
+    agent: qa
+    instructions: Read exact token from attempt 1 of seed.
+    inputs:
+      - source: stage_output
+        stage: seed
+        field: unique_token
+        type: text
+        as: captured_token
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Consumer finished.
+`;
+    saveWorkflowConfig(repoDir, { id: "attempt-lineage", yaml: attemptLineageYaml });
+
+    // 3. Escalation settle-pause: fast_escalator hits Escalation while slow_sibling is running; slow_sibling settles before waiting_human
+    const escSettleYaml = `version: 3
+id: esc-settle
+name: Escalation Settle Pause Flow
+start_stage: start_both
+stages:
+  - id: start_both
+    name: Start Both
+    kind: agent
+    agent: pm
+    instructions: Start fast escalator and slow sibling concurrently.
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: stage
+        stage: fast_escalator
+      - type: stage
+        stage: slow_sibling
+  - id: fast_escalator
+    name: Fast Escalator
+    kind: agent
+    agent: reviewer
+    instructions: Finish immediately and escalate.
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: escalation
+        mode: choice
+        reason: Pause for operator choice while sibling settles.
+        options:
+          - id: continue_after
+            label: Continue
+            transition:
+              type: stage
+              stage: post_esc
+  - id: slow_sibling
+    name: Slow Sibling
+    kind: agent
+    agent: qa
+    instructions: Settle cleanly before waiting_human SCENARIO:WF_STAGE_DELAY:slow_sibling:350
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Slow sibling finished.
+  - id: post_esc
+    name: Post Escalation
+    kind: agent
+    agent: reviewer
+    instructions: Run after operator replies.
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Resumed after escalation.
+`;
+    saveWorkflowConfig(repoDir, { id: "esc-settle", yaml: escSettleYaml });
+
+    // 4. Fail-fast on unhandled failure
+    const failFastYaml = `version: 3
+id: fail-fast
+name: Fail Fast Flow
+start_stage: split_fail
+stages:
+  - id: split_fail
+    name: Split Fail
+    kind: agent
+    agent: pm
+    instructions: Split into failing and slow branches.
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: stage
+        stage: boom
+      - type: stage
+        stage: slow_other
+  - id: boom
+    name: Unhandled Failure
+    kind: agent
+    agent: reviewer
+    instructions: Fail SCENARIO:WF_FAIL_STAGE:boom
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Never
+  - id: slow_other
+    name: Slow Other
+    kind: agent
+    agent: qa
+    instructions: Sleep long SCENARIO:WF_STAGE_DELAY:slow_other:4000
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Never
+`;
+    saveWorkflowConfig(repoDir, { id: "fail-fast", yaml: failFastYaml });
+
+    // 5. Clean read_only slow stage + queued pending writer for restart recovery
+    const restartPendingYaml = `version: 3
+id: restart-pending
+name: Restart Pending Recovery Flow
+start_stage: fork_pending
+stages:
+  - id: fork_pending
+    name: Fork Pending
+    kind: agent
+    agent: pm
+    instructions: Fan out to slow read-only stage and writer stage.
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: stage
+        stage: ro_slow
+      - type: stage
+        stage: queued_writer
+  - id: ro_slow
+    name: Slow Read Only
+    kind: agent
+    agent: reviewer
+    instructions: Slow read-only check SCENARIO:WF_STAGE_DELAY:ro_slow:1200
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Slow read-only finished.
+  - id: queued_writer
+    name: Queued Pending Writer
+    kind: agent
+    agent: fullstack
+    instructions: Writer waiting behind read-only sibling.
+    inputs: []
+    outcomes:
+      done:
+        description: Done
+    next:
+      - type: terminal
+        status: completed
+        summary: Queued writer finished.
+`;
+    saveWorkflowConfig(repoDir, { id: "restart-pending", yaml: restartPendingYaml });
+
+    let daemon = await startAnimusDaemon({
+      homeDir,
+      disableNotifications: true,
+      startTriggers: false,
+      deliveryCommand: createFakeGitHubDelivery(ghState),
+    });
+
+    try {
+      const client = new DaemonClient(daemon.state.baseUrl, daemon.state.token);
+      const factory = await client.registerFactory(repoDir);
+
+      // 1. Verify concurrent read-only overlap & exclusive workspace_write serialization
+      const parRun = await client.startRun({
+        factory: factory.id,
+        prompt: "Parallel overlap check",
+        workflow: "parallel-overlap",
+        bindWorkflow: true,
+      });
+      const parDone = await waitFor(async () => {
+        const d = await client.getRun(parRun.id);
+        if (d.run.errorMessage) throw new Error(d.run.errorMessage);
+        return d.run.status === "settled" ? d : null;
+      });
+      const outA = JSON.parse(
+        parDone.workflow.stageRuns.find((s) => s.stageId === "read_a")?.outputJson ?? "{}",
+      ) as { startedAtMs: number; finishedAtMs: number };
+      const outB = JSON.parse(
+        parDone.workflow.stageRuns.find((s) => s.stageId === "read_b")?.outputJson ?? "{}",
+      ) as { startedAtMs: number; finishedAtMs: number };
+      const outW = JSON.parse(
+        parDone.workflow.stageRuns.find((s) => s.stageId === "writer_step")?.outputJson ?? "{}",
+      ) as { startedAtMs: number; finishedAtMs: number };
+      expect(Math.max(outA.startedAtMs, outB.startedAtMs)).toBeLessThan(
+        Math.min(outA.finishedAtMs, outB.finishedAtMs),
+      );
+      expect(outW.startedAtMs).toBeGreaterThanOrEqual(
+        Math.max(outA.finishedAtMs, outB.finishedAtMs),
+      );
+
+      // 2. Verify exact-attempt upstream token preserved across retry & fan-out
+      const linRun = await client.startRun({
+        factory: factory.id,
+        prompt: "Exact attempt lineage check",
+        workflow: "attempt-lineage",
+        bindWorkflow: true,
+      });
+      const linDone = await waitFor(async () => {
+        const d = await client.getRun(linRun.id);
+        if (d.run.errorMessage) throw new Error(d.run.errorMessage);
+        return d.run.status === "settled" ? d : null;
+      });
+      const seedRuns = linDone.workflow.stageRuns
+        .filter((s) => s.stageId === "seed")
+        .sort((a, b) => a.attempt - b.attempt);
+      expect(seedRuns.length).toBeGreaterThanOrEqual(2);
+      const tokenAttempt1 = JSON.parse(seedRuns[0]!.outputJson)["unique_token"] as string;
+      const tokenAttempt2 = JSON.parse(seedRuns[1]!.outputJson)["unique_token"] as string;
+      expect(tokenAttempt1).not.toBe(tokenAttempt2);
+      const consumerRow = linDone.workflow.stageRuns.find((s) => s.stageId === "consumer");
+      expect(JSON.parse(consumerRow?.inputsJson ?? "{}")["captured_token"]).toBe(tokenAttempt1);
+
+      // 3. Escalation settle-pause lets in-flight slow_sibling settle cleanly before waiting_human
+      const escRun = await client.startRun({
+        factory: factory.id,
+        prompt: "Escalation settle check",
+        workflow: "esc-settle",
+        bindWorkflow: true,
+      });
+      const escPaused = await waitFor(async () => {
+        const d = await client.getRun(escRun.id);
+        return d.run.status === "waiting_human" ? d : null;
+      });
+      const siblingRow = escPaused.workflow.stageRuns.find((s) => s.stageId === "slow_sibling");
+      expect(siblingRow?.status).toBe("completed");
+      await client.replyToRun(escRun.id, "", escPaused.pendingApprovals[0]!.id, "continue_after");
+      const escDone = await waitFor(async () => {
+        const d = await client.getRun(escRun.id);
+        if (d.run.errorMessage) throw new Error(d.run.errorMessage);
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(escDone.workflow.stageRuns.some((s) => s.stageId === "post_esc")).toBe(true);
+
+      // 4. Fail-fast cancels pending/running siblings cleanly without waiting 4s
+      const failStartedAt = Date.now();
+      const ffRun = await client.startRun({
+        factory: factory.id,
+        prompt: "Fail fast check",
+        workflow: "fail-fast",
+        bindWorkflow: true,
+      });
+      const ffDone = await waitFor(async () => {
+        const d = await client.getRun(ffRun.id);
+        return d.run.errorMessage ? d : null;
+      });
+      expect(Date.now() - failStartedAt).toBeLessThan(3500);
+      expect(ffDone.run.errorMessage).toContain("report_stage_outcome");
+
+      // 5. Restart recovery preserves queued pending writer behind running reader without duplicate dispatch
+      const recRun = await client.startRun({
+        factory: factory.id,
+        prompt: "Pending restart recovery",
+        workflow: "restart-pending",
+        bindWorkflow: true,
+      });
+      // Wait until ro_slow is running and queued_writer is still pending!
+      await waitFor(async () => {
+        const d = await client.getRun(recRun.id);
+        const hasRunningReader = d.workflow.stageRuns.some(
+          (s) => s.stageId === "ro_slow" && s.status === "running",
+        );
+        const hasPendingWriter = d.workflow.stageRuns.some(
+          (s) => s.stageId === "queued_writer" && s.status === "pending",
+        );
+        return hasRunningReader && hasPendingWriter ? d : null;
+      });
+
+      await daemon.stop();
+      daemon = await startAnimusDaemon({
+        homeDir,
+        disableNotifications: true,
+        startTriggers: false,
+        deliveryCommand: createFakeGitHubDelivery(ghState),
+      });
+      const client2 = new DaemonClient(daemon.state.baseUrl, daemon.state.token);
+      const recDone = await waitFor(async () => {
+        const d = await client2.getRun(recRun.id);
+        if (d.run.errorMessage) throw new Error(d.run.errorMessage);
+        if (d.run.status === "waiting_human") {
+          throw new Error(
+            `Unexpected waiting_human after restart: ${JSON.stringify({ approvals: d.pendingApprovals, stageRuns: d.workflow.stageRuns })}`,
+          );
+        }
+        return d.run.status === "settled" ? d : null;
+      });
+      expect(recDone.workflow.stageRuns.filter((s) => s.stageId === "queued_writer")).toHaveLength(
+        1,
+      );
+    } finally {
+      await daemon.stop();
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 45_000);
 });

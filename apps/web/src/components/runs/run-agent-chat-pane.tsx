@@ -206,14 +206,19 @@ export function AttentionStrip({
   const stageName = typeof context["stageName"] === "string" ? context["stageName"] : undefined;
   const stageId = typeof context["stageId"] === "string" ? context["stageId"] : undefined;
   const attempt = typeof context["attempt"] === "number" ? context["attempt"] : undefined;
+  const stageExecutions =
+    typeof context["stageExecutions"] === "number" ? context["stageExecutions"] : undefined;
+  const maxStageExecutions =
+    typeof context["maxStageExecutions"] === "number" ? context["maxStageExecutions"] : undefined;
   const fixLoopCount =
     typeof context["fixLoopCount"] === "number" ? context["fixLoopCount"] : undefined;
   const maxFixLoops =
     typeof context["maxFixLoops"] === "number" ? context["maxFixLoops"] : undefined;
   const mode = context["mode"] === "clarification" ? "clarification" : "choice";
   const hardCapReached =
-    choiceOptions.some((o) => o.blockedByGuardrail) ||
-    (fixLoopCount !== undefined && maxFixLoops !== undefined && fixLoopCount >= maxFixLoops);
+    !isWorkflowEscalation &&
+    (choiceOptions.some((o) => o.blockedByGuardrail) ||
+      (fixLoopCount !== undefined && maxFixLoops !== undefined && fixLoopCount >= maxFixLoops));
   const artifactIds = Array.isArray(context["artifactIds"])
     ? context["artifactIds"].filter((id): id is string => typeof id === "string")
     : [];
@@ -240,7 +245,14 @@ export function AttentionStrip({
             {attempt ? ` (#${attempt})` : ""}
           </Badge>
         ) : null}
-        {fixLoopCount !== undefined ? (
+        {isWorkflowEscalation ? (
+          stageExecutions !== undefined ? (
+            <Badge variant="outline" className="h-5 text-[10px]">
+              Stage executions: {stageExecutions}
+              {maxStageExecutions !== undefined ? `/${maxStageExecutions}` : ""}
+            </Badge>
+          ) : null
+        ) : fixLoopCount !== undefined ? (
           <Badge variant="outline" className="h-5 text-[10px]">
             Fix loops: {fixLoopCount}
             {maxFixLoops !== undefined ? `/${maxFixLoops}` : ""}
@@ -281,21 +293,21 @@ export function AttentionStrip({
                 key={opt.id}
                 type="button"
                 size="sm"
-                disabled={busy || Boolean(opt.blockedByGuardrail)}
+                disabled={busy || (!isWorkflowEscalation && Boolean(opt.blockedByGuardrail))}
                 variant={
                   context["recommended"] === opt.id || context["recommended"] === opt.label
                     ? "default"
                     : "outline"
                 }
                 title={
-                  opt.blockedByGuardrail
+                  !isWorkflowEscalation && opt.blockedByGuardrail
                     ? "Blocked by Factory max_fix_loops guardrail"
                     : opt.description
                 }
                 onClick={() => void onDecision(approval, true, opt.label, opt.id)}
               >
                 {opt.label}
-                {opt.blockedByGuardrail ? " (Cap Reached)" : ""}
+                {!isWorkflowEscalation && opt.blockedByGuardrail ? " (Cap Reached)" : ""}
               </Button>
             ))}
           </div>

@@ -41,6 +41,7 @@ import {
   simulateWorkflow,
   stringifyWorkflowYaml,
   syncAcpDiscovery,
+  triggerConfigSchema,
   TriggerScheduler,
   uninstallSystemdUserService,
   UserConfigStore,
@@ -55,6 +56,7 @@ import {
   type InstalledRuntimeInfo,
   type LearningStatus,
   type RunEventRow,
+  type TriggerConfig,
   type WorkflowYaml,
 } from "@animus/core";
 import type { DeliveryCommand } from "@animus/core/delivery/commands";
@@ -538,13 +540,18 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         yaml?: string;
         definition?: unknown;
         workflowId?: string;
+        triggers?: unknown;
       };
       const { definition } = parseWorkflowPayload(body, config);
+      const triggers: TriggerConfig[] = Array.isArray(body.triggers)
+        ? body.triggers.map((t) => triggerConfigSchema.parse(t))
+        : config.factory.triggers;
       const validation = validateWorkflow(definition, {
         agents: config.agents,
         artifactKinds: config.factory.artifacts,
         guardrails: config.factory.guardrails,
         orchestratorAgentId: config.factory.orchestrator_agent,
+        triggers,
       });
       return c.json(validation);
     } catch (error) {
@@ -574,6 +581,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         yaml?: string;
         definition?: unknown;
         workflowId?: string;
+        triggers?: unknown;
         stageOutcomes?: Record<string, string | string[]>;
         escalationChoices?: Record<string, string | string[]>;
         stageOutputs?: Record<string, Record<string, unknown>>;
@@ -581,6 +589,9 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         maxSteps?: number;
       };
       const { definition } = parseWorkflowPayload(body, config);
+      const triggers: TriggerConfig[] = Array.isArray(body.triggers)
+        ? body.triggers.map((t) => triggerConfigSchema.parse(t))
+        : config.factory.triggers;
       const simulation = simulateWorkflow(
         definition,
         {
@@ -588,6 +599,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
           artifactKinds: config.factory.artifacts,
           guardrails: config.factory.guardrails,
           orchestratorAgentId: config.factory.orchestrator_agent,
+          triggers,
         },
         {
           stageOutcomes: body.stageOutcomes,
@@ -783,6 +795,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         factory: string;
         prompt: string;
         workflow?: string;
+        bindWorkflow?: boolean;
         triggerType?: "manual" | "github_poll" | "cron" | "webhook";
         triggerId?: string;
         externalRef?: string;
@@ -792,6 +805,7 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         factoryIdOrName: body.factory,
         prompt: body.prompt,
         workflow: body.workflow,
+        bindWorkflow: body.bindWorkflow,
         triggerType: body.triggerType ?? "manual",
         triggerId: body.triggerId,
         externalRef: body.externalRef,

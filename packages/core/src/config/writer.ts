@@ -13,7 +13,6 @@ import {
   normalizeWorkflowVersion,
   parseWorkflowYaml,
   stringifyWorkflowYaml,
-  usesWorkflowV2Features,
   workflowYamlSchema,
   type LoadedWorkflow,
   type WorkflowYaml,
@@ -108,14 +107,12 @@ export function saveWorkflowConfig(
 
   const current = loadFactoryConfig(repoPath);
   const existingWorkflow = current.workflows[targetId];
-  const usesV2 = usesWorkflowV2Features(parsed);
-  if (existingWorkflow?.version === 2 && parsed.version === 1 && !usesV2) {
+  const normalized: WorkflowYaml = normalizeWorkflowVersion({ ...parsed, id: targetId });
+  if (existingWorkflow && normalized.version < existingWorkflow.version) {
     throw new FactoryConfigError(`Workflow "${targetId}" version downgrade rejected`, [
-      `Cannot overwrite version 2 Workflow "${targetId}" with version 1.`,
+      `Cannot overwrite version ${existingWorkflow.version} Workflow "${targetId}" with version ${normalized.version}.`,
     ]);
   }
-
-  const normalized: WorkflowYaml = normalizeWorkflowVersion({ ...parsed, id: targetId });
 
   // Validate against current Factory agents/guardrails BEFORE writing to disk.
   const validation = validateWorkflow(normalized, {
@@ -123,6 +120,7 @@ export function saveWorkflowConfig(
     artifactKinds: current.factory.artifacts,
     guardrails: current.factory.guardrails,
     orchestratorAgentId: current.factory.orchestrator_agent,
+    triggers: current.factory.triggers,
   });
   if (!validation.valid) {
     throw new FactoryConfigError(
@@ -256,7 +254,7 @@ export function migrateFactoryPlaybooks(
 
   const updatedTriggers: string[] = [];
   const nextTriggers = parsedFactory.triggers.map((trigger) => {
-    if (!trigger.playbook) return trigger;
+    if (!("playbook" in trigger) || !trigger.playbook) return trigger;
     const targetWorkflow = trigger.playbook === "quick-fix" ? undefined : trigger.playbook;
     const { playbook: _legacy, ...rest } = trigger;
     updatedTriggers.push(trigger.id);

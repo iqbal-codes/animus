@@ -2,6 +2,8 @@
 
 At intake, the Orchestrator selects a named Workflow or coordinates the Run through direct Agent delegation. The Orchestrator chooses from a catalog containing each Workflow's ID, description, and selection criteria, with any Trigger or CLI preference supplied as context. This keeps a short path for small jobs and removes routine Orchestrator Turns between Stages of a Workflow.
 
+[ADR 0014](./0014-start-bound-workflows-from-triggers.md) defines direct launch for Triggers bound to a Workflow.
+
 ## Authoring and launch
 
 The Factory UI lets operators start from a blank definition, duplicate a Workflow, or use a Feature or Bug Fix template. Operators edit Stages and transitions in a form and preview the resulting diagram. The editor and direct repository edits use the same `.animus/workflows/*.yaml` definition.
@@ -31,7 +33,7 @@ A Bug Fix Workflow can run an Agent Stage to implement a fix, publish the PR, an
 
 A Workflow that requires a human decision pauses and wakes the Orchestrator to raise the Escalation in Runs. The engine persists the current Stage and pending Escalation. It resumes the same Run by applying the operator's structured choice or passing a free-text clarification to the requesting Stage.
 
-A Workflow can request a decision after a configured number of failed fixes. An operator can authorize an additional declared attempt within the Factory's hard fix-loop limit.
+A Workflow can request a decision after a configured number of failed fixes. [ADR 0015](./0015-define-retry-limits-in-workflows.md) defines the limits for Workflow retries and operator-authorized attempts.
 
 ## Playbook migration
 

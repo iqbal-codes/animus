@@ -237,6 +237,8 @@ export interface AnimusRunWorkflowInspection {
   definition: AnimusWorkflowDefinition | null;
   currentStageId: string | null;
   currentStageAttempt: number;
+  activeStageIds?: string[];
+  pendingStageIds?: string[];
   state: AnimusWorkflowRuntimeState;
   stageRuns: AnimusWorkflowStageRun[];
 }
@@ -584,12 +586,12 @@ export type AnimusWorkflowTransitionTarget =
 export interface AnimusWorkflowAgentOutcome {
   description?: string;
   required_evidence?: AnimusArtifactAssertion[];
-  transition: AnimusWorkflowTransitionTarget;
+  transition?: AnimusWorkflowTransitionTarget;
 }
 
 export interface AnimusWorkflowActionOutcome {
   description?: string;
-  transition: AnimusWorkflowTransitionTarget;
+  transition?: AnimusWorkflowTransitionTarget;
 }
 
 export interface AnimusWorkflowAgentStage {
@@ -603,6 +605,7 @@ export interface AnimusWorkflowAgentStage {
   outputs?: AnimusAgentOutputField[];
   required_evidence: AnimusArtifactAssertion[];
   outcomes: Record<string, AnimusWorkflowAgentOutcome>;
+  next?: AnimusWorkflowTransitionTarget[];
   on_error?: { transition: AnimusWorkflowTransitionTarget };
 }
 
@@ -613,6 +616,7 @@ export interface AnimusWorkflowActionStage {
   action: AnimusBuiltinActionId;
   inputs: Record<string, unknown>;
   outcomes: Record<string, AnimusWorkflowActionOutcome>;
+  next?: AnimusWorkflowTransitionTarget[];
   on_error?: { transition: AnimusWorkflowTransitionTarget };
 }
 
@@ -635,7 +639,8 @@ export interface AnimusConditionBranch {
   label?: string;
   match: "all" | "any";
   rules: AnimusConditionRule[];
-  transition: AnimusWorkflowTransitionTarget;
+  transition?: AnimusWorkflowTransitionTarget;
+  next?: AnimusWorkflowTransitionTarget[];
 }
 
 export interface AnimusWorkflowConditionStage {
@@ -646,7 +651,8 @@ export interface AnimusWorkflowConditionStage {
   branches: AnimusConditionBranch[];
   otherwise: {
     label?: string;
-    transition: AnimusWorkflowTransitionTarget;
+    transition?: AnimusWorkflowTransitionTarget;
+    next?: AnimusWorkflowTransitionTarget[];
   };
   on_error?: { transition: AnimusWorkflowTransitionTarget };
 }
@@ -657,7 +663,7 @@ export type AnimusWorkflowStage =
   | AnimusWorkflowConditionStage;
 
 export interface AnimusWorkflowDefinition {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   id: string;
   name: string;
   description: string;
@@ -721,6 +727,7 @@ export interface AnimusBuiltinActionDescriptor {
   id: AnimusBuiltinActionId;
   name: string;
   description: string;
+  writesWorkspace?: boolean;
   inputFields: AnimusBuiltinActionFieldDescriptor[];
   outputFields?: AnimusBuiltinActionOutputFieldDescriptor[];
   outcomes: AnimusBuiltinActionOutcomeDescriptor[];
@@ -824,7 +831,10 @@ export interface AnimusWorkflowStageRun {
   kind: "agent" | "action" | "condition";
   executorRef: string;
   attempt: number;
-  status: "running" | "completed" | "failed" | "interrupted";
+  parentStageRunId?: string | null;
+  branchId?: string;
+  upstreamAttemptsJson?: string;
+  status: "pending" | "running" | "completed" | "failed" | "interrupted" | "cancelled";
   inputsJson: string;
   outcome: string | null;
   evidenceJson: string;
@@ -848,8 +858,10 @@ export interface AnimusMigratePlaybooksResult {
 
 export interface AnimusTriggerConfig {
   id: string;
-  type: "github_poll" | "cron" | "webhook";
+  type: "manual" | "github_poll" | "cron" | "webhook";
   enabled: boolean;
+  label?: string;
+  default_prompt?: string;
   interval_seconds?: number;
   repo?: string;
   query?: string;
@@ -862,6 +874,7 @@ export interface AnimusTriggerConfig {
   prompt?: string;
   source?: "sentry" | "github" | "generic";
   secret_env?: string;
+  prompt_template?: string;
 }
 
 export interface AnimusFactoryConfigPayload {
@@ -1164,7 +1177,12 @@ export const animusClient = {
     ),
   validateWorkflow: (
     factoryId: string,
-    body: { yaml?: string; definition?: AnimusWorkflowDefinition; workflowId?: string },
+    body: {
+      yaml?: string;
+      definition?: AnimusWorkflowDefinition;
+      workflowId?: string;
+      triggers?: AnimusTriggerConfig[];
+    },
   ) =>
     apiRequest<AnimusWorkflowValidationResult>(
       `/factories/${encodeURIComponent(factoryId)}/workflows/validate`,
@@ -1176,6 +1194,7 @@ export const animusClient = {
       yaml?: string;
       definition?: AnimusWorkflowDefinition;
       workflowId?: string;
+      triggers?: AnimusTriggerConfig[];
       stageOutcomes?: Record<string, string | string[]>;
       escalationChoices?: Record<string, string | string[]>;
       stageOutputs?: Record<string, Record<string, unknown>>;
@@ -1222,7 +1241,14 @@ export const animusClient = {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return (await apiRequest<{ runs: AnimusRun[] }>(`/runs${suffix}`)).runs;
   },
-  startRun: async (body: { factory: string; prompt: string; workflow?: string }) =>
+  startRun: async (body: {
+    factory: string;
+    prompt: string;
+    workflow?: string;
+    bindWorkflow?: boolean;
+    triggerType?: "manual" | "github_poll" | "cron" | "webhook";
+    triggerId?: string;
+  }) =>
     (
       await apiRequest<{ run: AnimusRun }>("/runs", {
         method: "POST",

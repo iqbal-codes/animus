@@ -192,6 +192,14 @@ export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>;
 export const triggerConfigSchema = z.discriminatedUnion("type", [
   z.object({
     id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/),
+    type: z.literal("manual"),
+    enabled: z.boolean().default(true),
+    label: z.string().min(1).optional(),
+    default_prompt: z.string().optional(),
+    workflow: z.string().min(1).optional(),
+  }),
+  z.object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/),
     type: z.literal("github_poll"),
     enabled: z.boolean().default(true),
     interval_seconds: z.number().int().min(15).default(60),
@@ -391,6 +399,15 @@ export const PERMISSION_PROFILE_TOOL_DEFAULTS: Record<
     mcp: false,
   },
 };
+
+export function agentCanWriteWorkspace(
+  agent: Pick<LoadedAgentConfig, "permission_profile" | "permissions">,
+): boolean {
+  return (
+    agent.permissions?.tools?.write ??
+    PERMISSION_PROFILE_TOOL_DEFAULTS[agent.permission_profile].write
+  );
+}
 
 export const agentMcpRefSchema = z.union([
   z.string().min(1),

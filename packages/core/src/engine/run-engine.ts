@@ -54,17 +54,19 @@ import {
 } from "../storage/schema.ts";
 import {
   collectStageAssertions,
+  getStageContinuationTargets,
   type ActionStage,
   type AgentStage,
   type WorkflowStage,
   type WorkflowTransitionTarget,
   type WorkflowYaml,
 } from "../workflows/schema.ts";
+import { isRepoWritingStage } from "../workflows/actions.ts";
 import {
   buildWorkflowValueContext,
   captureWorkspaceSnapshot,
   createInitialWorkflowState,
-  evaluateWorkflowTransition,
+  evaluateWorkflowTransitions,
   executeBuiltinAction,
   getWorkflowStage,
   parseWorkflowState,
@@ -74,7 +76,14 @@ import {
   type PendingWorkflowEscalation,
   type WorkflowRuntimeState,
 } from "../workflows/runner.ts";
-import { evaluateConditionStage, validateStructuredAgentOutput } from "../workflows/condition.ts";
+import {
+  evaluateConditionStage,
+  validateActionOutput,
+  validateResolvedActionInputs,
+  validateResolvedAgentInputs,
+  validateStructuredAgentOutput,
+  type WorkflowFieldError,
+} from "../workflows/condition.ts";
 import type { WorkspaceHookSupervisor } from "../workspace/hooks.ts";
 import type { GitWorktreeManager } from "../workspace/worktree.ts";
 
@@ -101,6 +110,7 @@ export interface StartRunInput {
   triggerId?: string;
   externalRef?: string;
   workflow?: string;
+  bindWorkflow?: boolean;
   triggerMetadata?: Record<string, unknown>;
 }
 
@@ -184,6 +194,8 @@ export interface RunInspection {
     definition: WorkflowYaml | null;
     currentStageId: string | null;
     currentStageAttempt: number;
+    activeStageIds: string[];
+    pendingStageIds: string[];
     state: WorkflowRuntimeState;
     stageRuns: WorkflowStageRunRow[];
   };
@@ -327,7 +339,7 @@ export class RunEngine {
   readonly delivery: GitHubDeliveryService;
   private readonly sessions: AgentSessionCoordinator;
   private readonly drains = new Map<string, Promise<void>>();
-  private readonly activeActionControllers = new Map<string, AbortController>();
+  private readonly activeActionControllers = new Map<string, Map<string, AbortController>>();
   private readonly environmentOps = new Map<string, Promise<RunRow>>();
   private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly emptyWaits = new Map<string, number>();
@@ -594,8 +606,10 @@ export class RunEngine {
     this.idleTimers.clear();
     for (const timer of this.cohortTimers.values()) clearTimeout(timer);
     this.cohortTimers.clear();
-    for (const controller of this.activeActionControllers.values()) {
-      controller.abort();
+    for (const map of this.activeActionControllers.values()) {
+      for (const controller of map.values()) {
+        controller.abort();
+      }
     }
     this.activeActionControllers.clear();
     await this.sessions.stopAll();
@@ -806,6 +820,8 @@ export class RunEngine {
         definition: frozenDef,
         currentStageId: run.currentStageId,
         currentStageAttempt: run.currentStageAttempt,
+        activeStageIds: stageRuns.filter((sr) => sr.status === "running").map((sr) => sr.stageId),
+        pendingStageIds: stageRuns.filter((sr) => sr.status === "pending").map((sr) => sr.stageId),
         state: parseWorkflowState(run.workflowStateJson),
         stageRuns,
       },
@@ -846,6 +862,93 @@ export class RunEngine {
       ...(input.triggerMetadata ?? {}),
     };
 
+    const configuredTrigger = input.triggerId
+      ? config.factory.triggers.find((t) => t.id === input.triggerId)
+      : undefined;
+    const triggerType = input.triggerType ?? "manual";
+    const boundWorkflow =
+      input.workflow &&
+      (input.bindWorkflow === true ||
+        triggerType === "github_poll" ||
+        triggerType === "webhook" ||
+        triggerType === "cron" ||
+        (configuredTrigger && configuredTrigger.workflow === input.workflow))
+        ? config.workflows[input.workflow]!
+        : undefined;
+
+    if (boundWorkflow) {
+      const { sourceFile: _sf, yaml: _yml, ...frozenDef } = boundWorkflow;
+      const startStage = getWorkflowStage(frozenDef, frozenDef.start_stage);
+      const executorRef =
+        startStage?.kind === "agent"
+          ? startStage.agent
+          : startStage?.kind === "action"
+            ? startStage.action
+            : "condition";
+      this.deps.animusDb.sqlite
+        .transaction(() => {
+          this.deps.animusDb.db
+            .insert(runsTable)
+            .values({
+              id: runId,
+              factoryId: factory.id,
+              triggerId: input.triggerId ?? null,
+              triggerType,
+              externalRef: input.externalRef ?? null,
+              prompt: input.prompt,
+              status: "open",
+              envState: "torn_down",
+              executionMode: "workflow",
+              preferredWorkflow: boundWorkflow.id,
+              selectedWorkflowId: boundWorkflow.id,
+              selectedWorkflowName: boundWorkflow.name,
+              workflowDefinitionJson: JSON.stringify(frozenDef),
+              currentStageId: boundWorkflow.start_stage,
+              currentStageAttempt: 0,
+              workflowStateJson: JSON.stringify(createInitialWorkflowState(triggerData)),
+              createdAt: now,
+              lastActivityAt: now,
+            })
+            .run();
+          this.deps.animusDb.db
+            .insert(workflowStageRunsTable)
+            .values({
+              id: newId("stg"),
+              runId,
+              ordinal: 1,
+              stageId: boundWorkflow.start_stage,
+              stageName: startStage?.name ?? boundWorkflow.start_stage,
+              kind: startStage?.kind ?? "agent",
+              executorRef,
+              attempt: 0,
+              branchId: "root",
+              upstreamAttemptsJson: "{}",
+              status: "pending",
+              startedAt: now,
+            })
+            .run();
+        })
+        .immediate();
+
+      this.emitRunEvent(runId, "run_queued", {
+        factoryId: factory.id,
+        factoryName: factory.name,
+        triggerType,
+        preferredWorkflow: boundWorkflow.id,
+        boundWorkflow: boundWorkflow.id,
+        prompt: input.prompt,
+      });
+      this.emitRunEvent(runId, "workflow_selected", {
+        workflowId: boundWorkflow.id,
+        workflowName: boundWorkflow.name,
+        startStage: boundWorkflow.start_stage,
+        boundByTrigger: input.triggerId ?? triggerType,
+      });
+
+      this.kick(runId);
+      return this.getRun(runId)!;
+    }
+
     this.deps.animusDb.sqlite
       .transaction(() => {
         this.deps.animusDb.db
@@ -854,7 +957,7 @@ export class RunEngine {
             id: runId,
             factoryId: factory.id,
             triggerId: input.triggerId ?? null,
-            triggerType: input.triggerType ?? "manual",
+            triggerType,
             externalRef: input.externalRef ?? null,
             prompt: input.prompt,
             status: "open",
@@ -876,7 +979,7 @@ export class RunEngine {
     this.emitRunEvent(runId, "run_queued", {
       factoryId: factory.id,
       factoryName: factory.name,
-      triggerType: input.triggerType ?? "manual",
+      triggerType,
       preferredWorkflow: input.workflow ?? null,
       prompt: input.prompt,
     });
@@ -919,6 +1022,13 @@ export class RunEngine {
     }
 
     const formatted = formatWebhookPrompt(trigger.source, input.payload, trigger.prompt_template);
+    const flatPayloadFields: Record<string, unknown> = {};
+    for (const key of ["event", "title", "url", "severity", "action"] as const) {
+      const val = input.payload[key];
+      if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+        flatPayloadFields[key] = val;
+      }
+    }
     return this.startRun({
       factoryIdOrName: factory.id,
       prompt: formatted.prompt,
@@ -926,7 +1036,9 @@ export class RunEngine {
       triggerId: trigger.id,
       externalRef: formatted.externalRef,
       workflow: trigger.workflow,
+      bindWorkflow: Boolean(trigger.workflow),
       triggerMetadata: {
+        ...flatPayloadFields,
         source: trigger.source,
         payload: input.payload,
       },
@@ -1186,6 +1298,14 @@ export class RunEngine {
         throw new Error("A clarification reply message is required to resume this Stage.");
       }
       const resumeStage = esc.resumeStage ?? esc.stageId;
+      const frozenWorkflow = run.workflowDefinitionJson
+        ? (JSON.parse(run.workflowDefinitionJson) as WorkflowYaml)
+        : null;
+      const nextStageDef = frozenWorkflow
+        ? getWorkflowStage(frozenWorkflow, resumeStage)
+        : undefined;
+      const queuedList = [...(state.queuedEscalations ?? [])];
+      const nextQueuedEsc = queuedList.shift() ?? null;
       const approval = this.deps.animusDb.sqlite
         .transaction(() => {
           const row = db
@@ -1197,13 +1317,36 @@ export class RunEngine {
           if (!row) throw new Error("This gate was already resolved.");
           const nextState: WorkflowRuntimeState = {
             ...state,
-            pendingEscalation: null,
+            pendingEscalation: nextQueuedEsc,
+            queuedEscalations: queuedList,
             pendingClarification: {
               stageId: resumeStage,
               text,
               approvalId: row.id,
             },
           };
+          db.insert(workflowStageRunsTable)
+            .values({
+              id: newId("stg"),
+              runId: run.id,
+              ordinal: sql<number>`(select coalesce(max(ordinal), 0) + 1 from workflow_stage_runs where run_id = ${run.id})`,
+              stageId: resumeStage,
+              stageName: nextStageDef?.name ?? resumeStage,
+              kind: nextStageDef?.kind ?? "agent",
+              executorRef:
+                nextStageDef?.kind === "agent"
+                  ? nextStageDef.agent
+                  : nextStageDef?.kind === "action"
+                    ? nextStageDef.action
+                    : "condition",
+              attempt: 0,
+              parentStageRunId: esc.stageRunId,
+              branchId: esc.branchId ?? "root",
+              upstreamAttemptsJson: JSON.stringify(esc.upstreamAttempts ?? {}),
+              status: "pending",
+              startedAt: now,
+            })
+            .run();
           db.update(runsTable)
             .set({
               status: "open",
@@ -1226,7 +1369,11 @@ export class RunEngine {
         resumeStage,
         reason: text,
       });
-      this.kick(run.id);
+      if (nextQueuedEsc) {
+        this.wakeOrchestratorForWorkflowEscalation(run.id, config, nextQueuedEsc);
+      } else {
+        this.kick(run.id);
+      }
       return approval;
     }
 
@@ -1309,26 +1456,30 @@ export class RunEngine {
       return approval;
     }
 
-    // Stage transition from Escalation option (enforces Factory hard fix cap!)
+    // Stage transition from Escalation option (Workflow-owned limits per ADR 0015)
     const optTransition = chosen.transition;
-    const maxFixLoops = config.factory.guardrails.max_fix_loops;
-    if (optTransition.count_as_fix_attempt && run.fixLoopCount >= maxFixLoops) {
-      this.emitRunEvent(run.id, "guardrail_exceeded", {
-        metric: "max_fix_loops",
-        max: maxFixLoops,
-        choiceId: chosen.id,
-      });
+    const frozenWorkflow = run.workflowDefinitionJson
+      ? (JSON.parse(run.workflowDefinitionJson) as WorkflowYaml)
+      : null;
+    const maxExecutions = frozenWorkflow?.limits?.max_stage_executions ?? 40;
+    const executedStages = this.listWorkflowStageRuns(run.id).filter(
+      (sr) => sr.status !== "pending" && sr.status !== "cancelled",
+    ).length;
+    if (executedStages >= maxExecutions) {
       throw new Error(
-        `Factory hard fix-loop limit (${maxFixLoops}) has been reached; cannot authorize another fix attempt.`,
+        `Workflow "${run.selectedWorkflowId}" reached max_stage_executions (${maxExecutions}); cannot authorize another Stage execution.`,
       );
     }
 
     const loopKey = optTransition.loop_key ?? `${esc.stageId}->${optTransition.stage}`;
+    const queuedList = [...(state.queuedEscalations ?? [])];
+    const nextQueuedEsc = queuedList.shift() ?? null;
     const nextState: WorkflowRuntimeState = {
       ...state,
       loopCounts: { ...state.loopCounts },
       authorizedExtraAttempts: { ...state.authorizedExtraAttempts },
-      pendingEscalation: null,
+      pendingEscalation: nextQueuedEsc,
+      queuedEscalations: queuedList,
     };
     if (typeof optTransition.extra_attempts === "number") {
       nextState.authorizedExtraAttempts[loopKey] =
@@ -1336,6 +1487,9 @@ export class RunEngine {
       nextState.loopCounts[loopKey] = (nextState.loopCounts[loopKey] ?? 0) + 1;
     }
 
+    const nextStageDef = frozenWorkflow
+      ? getWorkflowStage(frozenWorkflow, optTransition.stage)
+      : undefined;
     const approval = this.deps.animusDb.sqlite
       .transaction(() => {
         const row = db
@@ -1349,6 +1503,28 @@ export class RunEngine {
           .returning()
           .get();
         if (!row) throw new Error("This gate was already resolved.");
+        db.insert(workflowStageRunsTable)
+          .values({
+            id: newId("stg"),
+            runId: run.id,
+            ordinal: sql<number>`(select coalesce(max(ordinal), 0) + 1 from workflow_stage_runs where run_id = ${run.id})`,
+            stageId: optTransition.stage,
+            stageName: nextStageDef?.name ?? optTransition.stage,
+            kind: nextStageDef?.kind ?? "agent",
+            executorRef:
+              nextStageDef?.kind === "agent"
+                ? nextStageDef.agent
+                : nextStageDef?.kind === "action"
+                  ? nextStageDef.action
+                  : "condition",
+            attempt: 0,
+            parentStageRunId: esc.stageRunId,
+            branchId: esc.branchId ?? "root",
+            upstreamAttemptsJson: JSON.stringify(esc.upstreamAttempts ?? {}),
+            status: "pending",
+            startedAt: now,
+          })
+          .run();
         db.update(runsTable)
           .set({
             status: "open",
@@ -1375,7 +1551,11 @@ export class RunEngine {
       nextStageId: optTransition.stage,
       reason: chosen.label,
     });
-    this.kick(run.id);
+    if (nextQueuedEsc) {
+      this.wakeOrchestratorForWorkflowEscalation(run.id, config, nextQueuedEsc);
+    } else {
+      this.kick(run.id);
+    }
     return approval;
   }
 
@@ -1424,7 +1604,10 @@ export class RunEngine {
       this.emitRunEvent(runId, "run_archived", {});
     }
     this.clearIdleCheck(runId);
-    this.activeActionControllers.get(runId)?.abort();
+    for (const controller of this.activeActionControllers.get(runId)?.values() ?? []) {
+      controller.abort();
+    }
+    this.activeActionControllers.delete(runId);
     await this.sessions.stopAll(runId);
     await this.drains.get(runId);
     await this.environmentOps.get(runId);
@@ -1784,12 +1967,25 @@ export class RunEngine {
     this.activeByFactory.set(factoryId, current);
   }
 
+  private hasActiveActions(runId: string): boolean {
+    return Boolean(this.activeActionControllers.get(runId)?.size);
+  }
+
+  private abortRunActions(runId: string): void {
+    const map = this.activeActionControllers.get(runId);
+    if (!map) return;
+    for (const controller of map.values()) {
+      controller.abort();
+    }
+    this.activeActionControllers.delete(runId);
+  }
+
   private releaseRunSlotIfIdle(runId: string): void {
     const factoryId = this.reservedRunSlots.get(runId);
     if (
       factoryId &&
       !this.sessions.hasActive(runId) &&
-      !this.activeActionControllers.has(runId) &&
+      !this.hasActiveActions(runId) &&
       !this.drains.has(runId)
     ) {
       this.reservedRunSlots.delete(runId);
@@ -1826,13 +2022,20 @@ export class RunEngine {
     const hasWorkflowEscalationWake =
       run.executionMode === "workflow" &&
       pending.some((item) => item.kind === "workflow_escalation");
+    const wfStageRuns = run.executionMode === "workflow" ? this.listWorkflowStageRuns(runId) : [];
+    const wfState =
+      run.executionMode === "workflow" ? parseWorkflowState(run.workflowStateJson) : null;
+    const hasPendingStages = wfStageRuns.some((sr) => sr.status === "pending");
+    const hasLegacyStageToSeed =
+      Boolean(run.currentStageId) &&
+      !wfStageRuns.some((sr) => sr.status === "pending" || sr.status === "running");
     const shouldAdvanceWorkflow =
       run.executionMode === "workflow" &&
       !hasWorkflowEscalationWake &&
-      !this.sessions.hasActive(runId) &&
-      !this.activeActionControllers.has(runId) &&
+      !wfState?.pendingEscalation &&
+      !wfState?.terminalStatus &&
       this.getPendingApprovals(runId).length === 0 &&
-      Boolean(run.currentStageId);
+      (hasPendingStages || hasLegacyStageToSeed);
 
     if (!pending.length && !shouldAdvanceWorkflow) return;
     const context = this.getRunContext(runId);
@@ -1873,7 +2076,7 @@ export class RunEngine {
     if (this.stopping || this.getRun(runId)?.status !== "open") return;
 
     if (shouldAdvanceWorkflow) {
-      await this.startNextWorkflowStage({ ...context, worktreePath });
+      await this.dispatchWorkflowStages({ ...context, worktreePath });
       return;
     }
 
@@ -2310,7 +2513,7 @@ export class RunEngine {
     // legacy ci_failed wakes for the Orchestrator.
     const activeCiStage =
       run.executionMode === "workflow" &&
-      this.activeActionControllers.has(runId) &&
+      this.hasActiveActions(runId) &&
       this.listWorkflowStageRuns(runId).some(
         (sr) => sr.status === "running" && sr.executorRef === "wait_for_ci",
       );
@@ -2718,6 +2921,16 @@ export class RunEngine {
         latestRun.executionMode === "workflow" && type === "escalation"
           ? wfState.pendingEscalation
           : null;
+      const wfExecutions =
+        latestRun.executionMode === "workflow"
+          ? this.listWorkflowStageRuns(runId).filter(
+              (sr) => sr.status !== "pending" && sr.status !== "cancelled",
+            ).length
+          : undefined;
+      const wfMaxExecutions = latestRun.workflowDefinitionJson
+        ? ((JSON.parse(latestRun.workflowDefinitionJson) as WorkflowYaml).limits
+            ?.max_stage_executions ?? 40)
+        : undefined;
       const mergedContext = wfEsc
         ? {
             ...context,
@@ -2727,18 +2940,15 @@ export class RunEngine {
             stageId: wfEsc.stageId,
             stageName: wfEsc.stageName,
             attempt: wfEsc.attempt,
-            fixLoopCount: latestRun.fixLoopCount,
-            maxFixLoops: config.factory.guardrails.max_fix_loops,
+            stageExecutions: wfExecutions,
+            maxStageExecutions: wfMaxExecutions,
             loopCounts: wfState.loopCounts,
             options: (wfEsc.options ?? []).map((o) => o.label),
             choiceOptions: (wfEsc.options ?? []).map((o) => ({
               id: o.id,
               label: o.label,
               description: o.description,
-              blockedByGuardrail:
-                o.transition.type === "stage" &&
-                Boolean(o.transition.count_as_fix_attempt) &&
-                latestRun.fixLoopCount >= config.factory.guardrails.max_fix_loops,
+              blockedByGuardrail: false,
             })),
             recommended: wfEsc.recommended ?? context["recommended"],
             artifactIds: [
@@ -2963,20 +3173,47 @@ export class RunEngine {
             const prevState = parseWorkflowState(currentRun.workflowStateJson);
             const initialState = createInitialWorkflowState(prevState.triggerData);
             const now = new Date().toISOString();
-            this.deps.animusDb.db
-              .update(runsTable)
-              .set({
-                executionMode: "workflow",
-                selectedWorkflowId: found.id,
-                selectedWorkflowName: found.name,
-                workflowDefinitionJson: JSON.stringify(frozenDef),
-                currentStageId: found.start_stage,
-                currentStageAttempt: 0,
-                workflowStateJson: JSON.stringify(initialState),
-                lastActivityAt: now,
+            const startStage = getWorkflowStage(frozenDef, frozenDef.start_stage);
+            this.deps.animusDb.sqlite
+              .transaction(() => {
+                this.deps.animusDb.db
+                  .update(runsTable)
+                  .set({
+                    executionMode: "workflow",
+                    selectedWorkflowId: found.id,
+                    selectedWorkflowName: found.name,
+                    workflowDefinitionJson: JSON.stringify(frozenDef),
+                    currentStageId: found.start_stage,
+                    currentStageAttempt: 0,
+                    workflowStateJson: JSON.stringify(initialState),
+                    lastActivityAt: now,
+                  })
+                  .where(eq(runsTable.id, runId))
+                  .run();
+                this.deps.animusDb.db
+                  .insert(workflowStageRunsTable)
+                  .values({
+                    id: newId("stg"),
+                    runId,
+                    ordinal: 1,
+                    stageId: found.start_stage,
+                    stageName: startStage?.name ?? found.start_stage,
+                    kind: startStage?.kind ?? "agent",
+                    executorRef:
+                      startStage?.kind === "agent"
+                        ? startStage.agent
+                        : startStage?.kind === "action"
+                          ? startStage.action
+                          : "condition",
+                    attempt: 0,
+                    branchId: "root",
+                    upstreamAttemptsJson: "{}",
+                    status: "pending",
+                    startedAt: now,
+                  })
+                  .run();
               })
-              .where(eq(runsTable.id, runId))
-              .run();
+              .immediate();
             this.emitRunEvent(
               runId,
               "workflow_selected",
@@ -4057,394 +4294,635 @@ Run ID: ${params.runId}`,
 
   // ---- Deterministic Workflow Stage Execution & Recovery ----
 
-  private async startNextWorkflowStage(
+  private async dispatchWorkflowStages(
     context: RunContext & { worktreePath: string },
   ): Promise<void> {
-    const { factory, config, worktreePath } = context;
-    const run = this.requireRun(context.run.id);
+    const { config, worktreePath } = context;
+    const initialRun = this.requireRun(context.run.id);
     if (
       this.stopping ||
-      run.status !== "open" ||
-      run.executionMode !== "workflow" ||
-      !run.workflowDefinitionJson ||
-      !run.currentStageId
+      initialRun.status !== "open" ||
+      initialRun.executionMode !== "workflow" ||
+      !initialRun.workflowDefinitionJson
     ) {
       return;
     }
 
-    const workflow = JSON.parse(run.workflowDefinitionJson) as WorkflowYaml;
-    const stage = getWorkflowStage(workflow, run.currentStageId);
-    if (!stage) {
-      this.recordRunError(
-        run.id,
-        new Error(`Workflow "${workflow.id}" references unknown Stage "${run.currentStageId}".`),
-      );
-      return;
-    }
-
-    const stageRuns = this.listWorkflowStageRuns(run.id);
+    const workflow = JSON.parse(initialRun.workflowDefinitionJson) as WorkflowYaml;
     const maxExecutions = workflow.limits?.max_stage_executions ?? 40;
-    if (stageRuns.length >= maxExecutions) {
-      this.recordRunError(
-        run.id,
-        new Error(`Workflow "${workflow.id}" reached max_stage_executions (${maxExecutions}).`),
-      );
-      return;
-    }
-
     const guardrails = config.factory.guardrails;
-    const pendingUsage = this.sessions.projectedUsage(run.id);
-    if (guardrails.max_tokens && run.totalTokens + pendingUsage.tokens >= guardrails.max_tokens) {
-      this.recordRunError(
-        run.id,
-        new Error(`Guardrail budget cutoff: max_tokens (${guardrails.max_tokens}) exceeded.`),
-      );
-      return;
-    }
-    if (run.estimatedCostUsd + pendingUsage.cost >= guardrails.max_budget_usd) {
-      this.recordRunError(
-        run.id,
-        new Error(
-          `Guardrail budget cutoff: max_budget_usd ($${guardrails.max_budget_usd}) exceeded.`,
-        ),
-      );
-      return;
-    }
 
-    const state = parseWorkflowState(run.workflowStateJson);
-    const ordinal = stageRuns.length + 1;
-    const attempt = stageRuns.filter((sr) => sr.stageId === stage.id).length + 1;
-    const stageRunId = newId("stg");
-    const now = new Date().toISOString();
-    const preSnapshot = captureWorkspaceSnapshot(worktreePath, run);
-
-    if (stage.kind === "agent") {
-      const targetAgent = config.agents[stage.agent];
-      if (!targetAgent) {
+    // Legacy snapshot fallback: seed currentStageId as a pending row if none exist.
+    const existingRuns = this.listWorkflowStageRuns(initialRun.id);
+    const initialState = parseWorkflowState(initialRun.workflowStateJson);
+    if (
+      initialRun.currentStageId &&
+      !initialState.pendingEscalation &&
+      !initialState.terminalStatus &&
+      !existingRuns.some((sr) => sr.status === "pending" || sr.status === "running")
+    ) {
+      const seedStage = getWorkflowStage(workflow, initialRun.currentStageId);
+      if (!seedStage) {
         this.recordRunError(
-          run.id,
-          new Error(`Workflow Stage "${stage.id}" references missing Agent "${stage.agent}".`),
-        );
-        return;
-      }
-      const priorAgentTurns = this.sessions
-        .turns(run.id)
-        .filter((t) => t.agentId === targetAgent.id);
-      if (run.delegationCount >= guardrails.max_delegations) {
-        this.recordRunError(
-          run.id,
+          initialRun.id,
           new Error(
-            `Guardrail exceeded: max_delegations (${guardrails.max_delegations}) reached for "${targetAgent.id}".`,
+            `Workflow "${workflow.id}" references unknown Stage "${initialRun.currentStageId}".`,
           ),
         );
         return;
       }
-      const maxPerAgent = guardrails.max_invocations_per_agent[targetAgent.id];
-      if (maxPerAgent !== undefined && priorAgentTurns.length >= maxPerAgent) {
-        this.recordRunError(
-          run.id,
-          new Error(
-            `Guardrail exceeded: max_invocations_per_agent (${maxPerAgent}) reached for "${targetAgent.id}".`,
-          ),
-        );
-        return;
-      }
-      const writer = targetAgent.permission_profile === "workspace_write";
-      if (writer && this.deps.worktrees.isWriteLocked(worktreePath)) {
-        return;
-      }
-
-      const resolved = resolveAgentStagePrompt(
-        stage,
-        workflow,
-        run,
-        state,
-        this.deps.artifacts.listForRun(run.id),
-        (art) => this.deps.artifacts.readTextContent(art),
-      );
-
-      const consumedState: WorkflowRuntimeState =
-        state.pendingClarification?.stageId === stage.id
-          ? { ...state, pendingClarification: null }
-          : state;
-
-      this.deps.animusDb.sqlite
-        .transaction(() => {
-          this.deps.animusDb.db
-            .insert(workflowStageRunsTable)
-            .values({
-              id: stageRunId,
-              runId: run.id,
-              ordinal,
-              stageId: stage.id,
-              stageName: stage.name,
-              kind: "agent",
-              executorRef: targetAgent.id,
-              attempt,
-              status: "running",
-              inputsJson: JSON.stringify(resolved.resolvedInputs),
-              preSnapshotJson: JSON.stringify(preSnapshot),
-              startedAt: now,
-            })
-            .run();
-          this.deps.animusDb.db
-            .update(runsTable)
-            .set({
-              currentStageAttempt: attempt,
-              delegationCount: sql`${runsTable.delegationCount} + 1`,
-              workflowStateJson: JSON.stringify(consumedState),
-              lastActivityAt: now,
-            })
-            .where(eq(runsTable.id, run.id))
-            .run();
-        })
-        .immediate();
-
-      this.emitRunEvent(run.id, "workflow_stage_started", {
-        stageRunId,
-        stageId: stage.id,
-        stageName: stage.name,
-        kind: "agent",
-        executorRef: targetAgent.id,
-        attempt,
-        ordinal,
-      });
-
-      const started = this.sessions.start({
-        runId: run.id,
-        agent: targetAgent,
-        parentSessionId: null,
-        prompt: resolved.prompt,
-        worktreePath,
-        writer,
-        contextMode: stage.context_mode ?? targetAgent.context_mode,
-        trigger: "workflow_stage",
-        execute: (execution) =>
-          this.executeAgentSession({
-            ...context,
-            run: this.requireRun(run.id),
-            agent: targetAgent,
-            role: "worker",
-            execution,
-            prompt: resolved.prompt,
-            workflowStage: { stageRunId, stage, workflow },
-          }),
-      });
-
       this.deps.animusDb.db
-        .update(workflowStageRunsTable)
-        .set({
-          sessionId: started.turn.sessionId,
-          turnId: started.turn.id,
+        .insert(workflowStageRunsTable)
+        .values({
+          id: newId("stg"),
+          runId: initialRun.id,
+          ordinal: existingRuns.length + 1,
+          stageId: seedStage.id,
+          stageName: seedStage.name,
+          kind: seedStage.kind,
+          executorRef:
+            seedStage.kind === "agent"
+              ? seedStage.agent
+              : seedStage.kind === "action"
+                ? seedStage.action
+                : "condition",
+          attempt: 0,
+          branchId: "root",
+          upstreamAttemptsJson: "{}",
+          status: "pending",
+          startedAt: new Date().toISOString(),
         })
-        .where(eq(workflowStageRunsTable.id, stageRunId))
         .run();
+    }
 
-      void started.done.then(async (result) => {
-        try {
-          if (this.stopping || this.requireRun(run.id).status === "archived") return;
-          if (this.getPendingApprovals(run.id).length > 0) {
-            // Permission ask paused this Turn; mark interrupted so approval resolution resumes it.
+    while (!this.stopping) {
+      type ClaimResult =
+        | { kind: "none" }
+        | { kind: "limit_error"; message: string }
+        | {
+            kind: "input_failed";
+            row: WorkflowStageRunRow;
+            stage: WorkflowStage;
+            errorMessage: string;
+            fieldErrors: WorkflowFieldError[];
+          }
+        | {
+            kind: "claimed_condition";
+            row: WorkflowStageRunRow;
+            stage: Extract<WorkflowStage, { kind: "condition" }>;
+            upstreamAttempts: Record<string, string>;
+            stageRunsById: Map<string, WorkflowStageRunRow>;
+            condRes: ReturnType<typeof evaluateConditionStage>;
+          }
+        | {
+            kind: "claimed_agent";
+            row: WorkflowStageRunRow;
+            stage: AgentStage;
+            targetAgent: LoadedAgentConfig;
+            writer: boolean;
+            resolvedPrompt: string;
+          }
+        | {
+            kind: "claimed_action";
+            row: WorkflowStageRunRow;
+            stage: ActionStage;
+            writesWorkspace: boolean;
+            resolvedActionInputs: Record<string, unknown>;
+            upstreamAttempts: Record<string, string>;
+            stageRunsById: Map<string, WorkflowStageRunRow>;
+          };
+
+      const claimed = this.deps.animusDb.sqlite
+        .transaction((): ClaimResult => {
+          const run = this.requireRun(initialRun.id);
+          const state = parseWorkflowState(run.workflowStateJson);
+          if (
+            run.status !== "open" ||
+            state.pendingEscalation ||
+            state.terminalStatus ||
+            this.getPendingApprovals(run.id).length > 0
+          ) {
+            return { kind: "none" };
+          }
+
+          const allRuns = this.listWorkflowStageRuns(run.id);
+          const pendingRows = allRuns.filter((sr) => sr.status === "pending");
+          if (pendingRows.length === 0) return { kind: "none" };
+
+          const runningRows = allRuns.filter((sr) => sr.status === "running");
+          const runningWriter =
+            this.deps.worktrees.isWriteLocked(worktreePath) ||
+            runningRows.some((sr) => {
+              const st = getWorkflowStage(workflow, sr.stageId);
+              return st ? isRepoWritingStage(st, config.agents) : false;
+            });
+          if (runningWriter) return { kind: "none" };
+
+          const executedCount = allRuns.filter(
+            (sr) => sr.status !== "pending" && sr.status !== "cancelled",
+          ).length;
+          if (executedCount >= maxExecutions) {
+            this.deps.animusDb.db
+              .update(workflowStageRunsTable)
+              .set({ status: "cancelled", finishedAt: new Date().toISOString() })
+              .where(
+                and(
+                  eq(workflowStageRunsTable.runId, run.id),
+                  eq(workflowStageRunsTable.status, "pending"),
+                ),
+              )
+              .run();
+            return {
+              kind: "limit_error",
+              message: `Workflow "${workflow.id}" reached max_stage_executions (${maxExecutions}).`,
+            };
+          }
+
+          const pendingUsage = this.sessions.projectedUsage(run.id);
+          if (
+            guardrails.max_tokens &&
+            run.totalTokens + pendingUsage.tokens >= guardrails.max_tokens
+          ) {
+            return {
+              kind: "limit_error",
+              message: `Guardrail budget cutoff: max_tokens (${guardrails.max_tokens}) exceeded.`,
+            };
+          }
+          if (run.estimatedCostUsd + pendingUsage.cost >= guardrails.max_budget_usd) {
+            return {
+              kind: "limit_error",
+              message: `Guardrail budget cutoff: max_budget_usd ($${guardrails.max_budget_usd}) exceeded.`,
+            };
+          }
+
+          const stageRunsById = new Map(allRuns.map((sr) => [sr.id, sr]));
+          const runArtifacts = this.deps.artifacts.listForRun(run.id);
+          const now = new Date().toISOString();
+
+          for (const candidate of pendingRows) {
+            const stage = getWorkflowStage(workflow, candidate.stageId);
+            if (!stage) {
+              return {
+                kind: "limit_error",
+                message: `Workflow "${workflow.id}" references unknown Stage "${candidate.stageId}".`,
+              };
+            }
+
+            const writesWorkspace = isRepoWritingStage(stage, config.agents);
+            // Exclusive Run Workspace access: wait for all in-flight stages to settle before starting a writer.
+            if (writesWorkspace && runningRows.length > 0) {
+              continue;
+            }
+
+            if (stage.kind === "agent") {
+              const targetAgent = config.agents[stage.agent];
+              if (!targetAgent) {
+                return {
+                  kind: "limit_error",
+                  message: `Workflow Stage "${stage.id}" references missing Agent "${stage.agent}".`,
+                };
+              }
+              if (this.sessions.hasActive(run.id, targetAgent.id)) {
+                continue;
+              }
+              const priorAgentTurns = this.sessions
+                .turns(run.id)
+                .filter((t) => t.agentId === targetAgent.id);
+              if (run.delegationCount >= guardrails.max_delegations) {
+                return {
+                  kind: "limit_error",
+                  message: `Guardrail exceeded: max_delegations (${guardrails.max_delegations}) reached for "${targetAgent.id}".`,
+                };
+              }
+              const maxPerAgent = guardrails.max_invocations_per_agent[targetAgent.id];
+              if (maxPerAgent !== undefined && priorAgentTurns.length >= maxPerAgent) {
+                return {
+                  kind: "limit_error",
+                  message: `Guardrail exceeded: max_invocations_per_agent (${maxPerAgent}) reached for "${targetAgent.id}".`,
+                };
+              }
+            }
+
+            const attempt =
+              allRuns.filter(
+                (sr) =>
+                  sr.stageId === stage.id && sr.status !== "pending" && sr.status !== "cancelled",
+              ).length + 1;
+            const upstreamAttempts = (() => {
+              try {
+                return JSON.parse(candidate.upstreamAttemptsJson || "{}") as Record<string, string>;
+              } catch {
+                return {};
+              }
+            })();
+            const preSnapshot = captureWorkspaceSnapshot(worktreePath, run);
+
+            if (stage.kind === "condition") {
+              const valueCtx = buildWorkflowValueContext(
+                run,
+                state,
+                runArtifacts,
+                undefined,
+                upstreamAttempts,
+                stageRunsById,
+              );
+              const condRes = evaluateConditionStage(stage, valueCtx);
+              this.deps.animusDb.db
+                .update(workflowStageRunsTable)
+                .set({
+                  attempt,
+                  status: "running",
+                  inputsJson: JSON.stringify(condRes.resolvedInputs),
+                  preSnapshotJson: JSON.stringify(preSnapshot),
+                  startedAt: now,
+                })
+                .where(eq(workflowStageRunsTable.id, candidate.id))
+                .run();
+              this.deps.animusDb.db
+                .update(runsTable)
+                .set({
+                  currentStageId: stage.id,
+                  currentStageAttempt: attempt,
+                  lastActivityAt: now,
+                })
+                .where(eq(runsTable.id, run.id))
+                .run();
+              const updatedRow = this.deps.animusDb.db
+                .select()
+                .from(workflowStageRunsTable)
+                .where(eq(workflowStageRunsTable.id, candidate.id))
+                .get()!;
+              return {
+                kind: "claimed_condition",
+                row: updatedRow,
+                stage,
+                upstreamAttempts,
+                stageRunsById,
+                condRes,
+              };
+            }
+
+            if (stage.kind === "agent") {
+              const valueCtx = buildWorkflowValueContext(
+                run,
+                state,
+                runArtifacts,
+                stage.id,
+                upstreamAttempts,
+                stageRunsById,
+              );
+              const inputCheck = validateResolvedAgentInputs(stage, valueCtx, runArtifacts);
+              if (!inputCheck.ok) {
+                const errMsg = inputCheck.fieldErrors.map((e) => e.message).join(" ");
+                this.deps.animusDb.db
+                  .update(workflowStageRunsTable)
+                  .set({
+                    attempt,
+                    status: "running",
+                    preSnapshotJson: JSON.stringify(preSnapshot),
+                    startedAt: now,
+                  })
+                  .where(eq(workflowStageRunsTable.id, candidate.id))
+                  .run();
+                const updatedRow = this.deps.animusDb.db
+                  .select()
+                  .from(workflowStageRunsTable)
+                  .where(eq(workflowStageRunsTable.id, candidate.id))
+                  .get()!;
+                return {
+                  kind: "input_failed",
+                  row: updatedRow,
+                  stage,
+                  errorMessage: errMsg,
+                  fieldErrors: inputCheck.fieldErrors,
+                };
+              }
+
+              const targetAgent = config.agents[stage.agent]!;
+              const resolved = resolveAgentStagePrompt(
+                stage,
+                workflow,
+                run,
+                state,
+                runArtifacts,
+                (art) => this.deps.artifacts.readTextContent(art),
+                upstreamAttempts,
+                stageRunsById,
+              );
+              const consumedState: WorkflowRuntimeState =
+                state.pendingClarification?.stageId === stage.id
+                  ? { ...state, pendingClarification: null }
+                  : state;
+              this.deps.animusDb.db
+                .update(workflowStageRunsTable)
+                .set({
+                  attempt,
+                  status: "running",
+                  inputsJson: JSON.stringify(resolved.resolvedInputs),
+                  preSnapshotJson: JSON.stringify(preSnapshot),
+                  startedAt: now,
+                })
+                .where(eq(workflowStageRunsTable.id, candidate.id))
+                .run();
+              this.deps.animusDb.db
+                .update(runsTable)
+                .set({
+                  currentStageId: stage.id,
+                  currentStageAttempt: attempt,
+                  delegationCount: sql`${runsTable.delegationCount} + 1`,
+                  workflowStateJson: JSON.stringify(consumedState),
+                  lastActivityAt: now,
+                })
+                .where(eq(runsTable.id, run.id))
+                .run();
+              const updatedRow = this.deps.animusDb.db
+                .select()
+                .from(workflowStageRunsTable)
+                .where(eq(workflowStageRunsTable.id, candidate.id))
+                .get()!;
+              return {
+                kind: "claimed_agent",
+                row: updatedRow,
+                stage,
+                targetAgent,
+                writer: writesWorkspace,
+                resolvedPrompt: resolved.prompt,
+              };
+            }
+
+            // Action Stage
+            const resolvedActionInputs = resolveActionStageInputs(
+              stage,
+              run,
+              state,
+              this.deps.artifacts,
+              runArtifacts,
+              upstreamAttempts,
+              stageRunsById,
+            );
+            const actionCheck = validateResolvedActionInputs(
+              stage,
+              resolvedActionInputs,
+              runArtifacts,
+            );
             this.deps.animusDb.db
               .update(workflowStageRunsTable)
               .set({
-                status: "interrupted",
-                errorMessage: "Paused for operator permission grant.",
-                finishedAt: new Date().toISOString(),
+                attempt,
+                status: "running",
+                inputsJson: JSON.stringify(resolvedActionInputs),
+                preSnapshotJson: JSON.stringify(preSnapshot),
+                startedAt: now,
               })
-              .where(eq(workflowStageRunsTable.id, stageRunId))
+              .where(eq(workflowStageRunsTable.id, candidate.id))
               .run();
-            return;
+            this.deps.animusDb.db
+              .update(runsTable)
+              .set({
+                currentStageId: stage.id,
+                currentStageAttempt: attempt,
+                lastActivityAt: now,
+              })
+              .where(eq(runsTable.id, run.id))
+              .run();
+            const updatedRow = this.deps.animusDb.db
+              .select()
+              .from(workflowStageRunsTable)
+              .where(eq(workflowStageRunsTable.id, candidate.id))
+              .get()!;
+            if (!actionCheck.ok) {
+              return {
+                kind: "input_failed",
+                row: updatedRow,
+                stage,
+                errorMessage: actionCheck.fieldErrors.map((e) => e.message).join(" "),
+                fieldErrors: actionCheck.fieldErrors,
+              };
+            }
+            return {
+              kind: "claimed_action",
+              row: updatedRow,
+              stage,
+              writesWorkspace,
+              resolvedActionInputs,
+              upstreamAttempts,
+              stageRunsById,
+            };
           }
-          if (result.stageOutcome && !result.errorMessage) {
-            await this.finalizeStageSuccess(run.id, stageRunId, {
-              outcome: result.stageOutcome.outcome,
-              output: { summary: result.stageOutcome.summary, ...result.stageOutcome.data },
-              evidence: {
-                summary: result.stageOutcome.summary,
-                artifactIds: result.stageOutcome.artifactIds,
-              },
-              artifactIds: result.stageOutcome.artifactIds,
-            });
-          } else {
-            const errMsg =
-              result.errorMessage ??
-              `Agent "${targetAgent.id}" ended Turn without calling \`report_stage_outcome\`.`;
-            await this.finalizeStageFailure(run.id, stageRunId, errMsg);
-          }
-        } catch (error) {
-          this.recordRunError(run.id, error);
-        } finally {
-          this.releaseRunSlotIfIdle(run.id);
-          this.kick(run.id);
-        }
-      });
-      return;
-    }
 
-    if (stage.kind === "condition") {
-      const runArtifacts = this.deps.artifacts.listForRun(run.id);
-      const valueCtx = buildWorkflowValueContext(run, state, runArtifacts);
-      const condRes = evaluateConditionStage(stage, valueCtx);
-
-      this.deps.animusDb.sqlite
-        .transaction(() => {
-          this.deps.animusDb.db
-            .insert(workflowStageRunsTable)
-            .values({
-              id: stageRunId,
-              runId: run.id,
-              ordinal,
-              stageId: stage.id,
-              stageName: stage.name,
-              kind: "condition",
-              executorRef: "condition",
-              attempt,
-              status: "running",
-              inputsJson: JSON.stringify(condRes.resolvedInputs),
-              preSnapshotJson: JSON.stringify(preSnapshot),
-              startedAt: now,
-            })
-            .run();
-          this.deps.animusDb.db
-            .update(runsTable)
-            .set({ currentStageAttempt: attempt, lastActivityAt: now })
-            .where(eq(runsTable.id, run.id))
-            .run();
+          return { kind: "none" };
         })
         .immediate();
 
-      this.emitRunEvent(run.id, "workflow_stage_started", {
-        stageRunId,
-        stageId: stage.id,
-        stageName: stage.name,
-        kind: "condition",
-        executorRef: "condition",
-        attempt,
-        ordinal,
-      });
+      if (claimed.kind === "none") return;
 
-      const stageRunRow = this.deps.animusDb.db
-        .select()
-        .from(workflowStageRunsTable)
-        .where(eq(workflowStageRunsTable.id, stageRunId))
-        .get()!;
-
-      if (condRes.kind === "error") {
-        await this.finalizeStageFailure(run.id, stageRunId, condRes.errorMessage);
-        this.kick(run.id);
+      if (claimed.kind === "limit_error") {
+        this.abortRunActions(initialRun.id);
+        void this.sessions.stopAll(initialRun.id);
+        this.recordRunError(initialRun.id, new Error(claimed.message));
         return;
       }
 
-      const condOutput = {
-        branch: condRes.branchId,
-        branchLabel: condRes.branchLabel,
-        evaluatedBranches: condRes.evaluatedBranches,
-      };
-      state.stageOutputs[stage.id] = {
-        outcome: condRes.branchId,
-        output: condOutput,
-        evidence: { resolvedInputs: condRes.resolvedInputs },
-        attempt,
-      };
-
-      await this.applyTransitionDirective({
-        context,
-        stage,
-        stageRun: stageRunRow,
-        outcome: condRes.branchId,
-        output: condOutput,
-        evidence: { resolvedInputs: condRes.resolvedInputs },
-        artifactIds: [],
-        transition: condRes.transition,
-        state,
-        stageStatus: "completed",
-      });
-      this.kick(run.id);
-      return;
-    }
-
-    // Action Stage
-    const actionStage: ActionStage = stage;
-    const runArtifacts = this.deps.artifacts.listForRun(run.id);
-    const resolvedActionInputs = resolveActionStageInputs(
-      actionStage,
-      run,
-      state,
-      this.deps.artifacts,
-      runArtifacts,
-    );
-    this.deps.animusDb.sqlite
-      .transaction(() => {
-        this.deps.animusDb.db
-          .insert(workflowStageRunsTable)
-          .values({
-            id: stageRunId,
-            runId: run.id,
-            ordinal,
-            stageId: actionStage.id,
-            stageName: actionStage.name,
-            kind: "action",
-            executorRef: actionStage.action,
-            attempt,
-            status: "running",
-            inputsJson: JSON.stringify(resolvedActionInputs),
-            preSnapshotJson: JSON.stringify(preSnapshot),
-            startedAt: now,
-          })
-          .run();
-        this.deps.animusDb.db
-          .update(runsTable)
-          .set({ currentStageAttempt: attempt, lastActivityAt: now })
-          .where(eq(runsTable.id, run.id))
-          .run();
-      })
-      .immediate();
-
-    this.emitRunEvent(run.id, "workflow_stage_started", {
-      stageRunId,
-      stageId: actionStage.id,
-      stageName: actionStage.name,
-      kind: "action",
-      executorRef: actionStage.action,
-      attempt,
-      ordinal,
-    });
-
-    const controller = new AbortController();
-    this.activeActionControllers.set(run.id, controller);
-
-    void (async () => {
-      try {
-        const latestRun = this.requireRun(run.id);
-        const res = await executeBuiltinAction({
-          stage: actionStage,
-          stageRunId,
-          attempt,
-          context: { run: latestRun, config },
-          worktreePath,
-          state: parseWorkflowState(latestRun.workflowStateJson),
-          artifacts: this.deps.artifacts,
-          delivery: this.delivery,
-          resolvedInputs: resolvedActionInputs,
-          ciPollIntervalMs: this.deps.ciPollIntervalMs,
-          abortSignal: controller.signal,
+      if (claimed.kind === "input_failed") {
+        this.emitRunEvent(initialRun.id, "workflow_stage_started", {
+          stageRunId: claimed.row.id,
+          stageId: claimed.stage.id,
+          stageName: claimed.stage.name,
+          kind: claimed.stage.kind,
+          executorRef: claimed.row.executorRef,
+          attempt: claimed.row.attempt,
+          ordinal: claimed.row.ordinal,
+          branchId: claimed.row.branchId,
         });
-        if (!this.stopping && !controller.signal.aborted) {
-          await this.finalizeStageSuccess(run.id, stageRunId, res);
-        }
-      } catch (error) {
-        if (!this.stopping && !controller.signal.aborted) {
-          await this.finalizeStageFailure(run.id, stageRunId, formatErrorMessage(error));
-        }
-      } finally {
-        this.activeActionControllers.delete(run.id);
-        this.releaseRunSlotIfIdle(run.id);
-        this.kick(run.id);
+        await this.finalizeStageFailure(initialRun.id, claimed.row.id, claimed.errorMessage, {
+          fieldErrors: claimed.fieldErrors,
+        });
+        continue;
       }
-    })();
 
-    void factory;
+      if (claimed.kind === "claimed_condition") {
+        const { row, stage, condRes, upstreamAttempts, stageRunsById } = claimed;
+        this.emitRunEvent(initialRun.id, "workflow_stage_started", {
+          stageRunId: row.id,
+          stageId: stage.id,
+          stageName: stage.name,
+          kind: "condition",
+          executorRef: "condition",
+          attempt: row.attempt,
+          ordinal: row.ordinal,
+          branchId: row.branchId,
+        });
+        if (condRes.kind === "error") {
+          await this.finalizeStageFailure(initialRun.id, row.id, condRes.errorMessage, {
+            fieldErrors: condRes.fieldErrors,
+          });
+          continue;
+        }
+        const condOutput = {
+          outcome: condRes.branchId,
+          branch: condRes.branchId,
+          branchLabel: condRes.branchLabel,
+          evaluatedBranches: condRes.evaluatedBranches,
+        };
+        await this.applyTransitionDirectives({
+          context,
+          stage,
+          stageRun: row,
+          outcome: condRes.branchId,
+          output: condOutput,
+          evidence: { resolvedInputs: condRes.resolvedInputs },
+          artifactIds: [],
+          transitions: condRes.transitions,
+          stageStatus: "completed",
+          upstreamAttempts,
+          stageRunsById,
+        });
+        continue;
+      }
+
+      if (claimed.kind === "claimed_agent") {
+        const { row, stage, targetAgent, writer, resolvedPrompt } = claimed;
+        this.emitRunEvent(initialRun.id, "workflow_stage_started", {
+          stageRunId: row.id,
+          stageId: stage.id,
+          stageName: stage.name,
+          kind: "agent",
+          executorRef: targetAgent.id,
+          attempt: row.attempt,
+          ordinal: row.ordinal,
+          branchId: row.branchId,
+        });
+
+        const started = this.sessions.start({
+          runId: initialRun.id,
+          agent: targetAgent,
+          parentSessionId: null,
+          prompt: resolvedPrompt,
+          worktreePath,
+          writer,
+          contextMode: stage.context_mode ?? targetAgent.context_mode,
+          trigger: "workflow_stage",
+          execute: (execution) =>
+            this.executeAgentSession({
+              ...context,
+              run: this.requireRun(initialRun.id),
+              agent: targetAgent,
+              role: "worker",
+              execution,
+              prompt: resolvedPrompt,
+              workflowStage: { stageRunId: row.id, stage, workflow },
+            }),
+        });
+
+        this.deps.animusDb.db
+          .update(workflowStageRunsTable)
+          .set({
+            sessionId: started.turn.sessionId,
+            turnId: started.turn.id,
+          })
+          .where(eq(workflowStageRunsTable.id, row.id))
+          .run();
+
+        void started.done.then(async (result) => {
+          try {
+            if (this.stopping || this.requireRun(initialRun.id).status === "archived") return;
+            if (this.getPendingApprovals(initialRun.id).length > 0) {
+              this.deps.animusDb.db
+                .update(workflowStageRunsTable)
+                .set({
+                  status: "interrupted",
+                  errorMessage: "Paused for operator permission grant.",
+                  finishedAt: new Date().toISOString(),
+                })
+                .where(eq(workflowStageRunsTable.id, row.id))
+                .run();
+              return;
+            }
+            if (result.stageOutcome && !result.errorMessage) {
+              await this.finalizeStageSuccess(initialRun.id, row.id, {
+                outcome: result.stageOutcome.outcome,
+                output: {
+                  summary: result.stageOutcome.summary,
+                  ...result.stageOutcome.data,
+                  outcome: result.stageOutcome.outcome,
+                },
+                evidence: {
+                  summary: result.stageOutcome.summary,
+                  artifactIds: result.stageOutcome.artifactIds,
+                },
+                artifactIds: result.stageOutcome.artifactIds,
+              });
+            } else {
+              const errMsg =
+                result.errorMessage ??
+                `Agent "${targetAgent.id}" ended Turn without calling \`report_stage_outcome\`.`;
+              await this.finalizeStageFailure(initialRun.id, row.id, errMsg);
+            }
+          } catch (error) {
+            this.recordRunError(initialRun.id, error);
+          } finally {
+            this.releaseRunSlotIfIdle(initialRun.id);
+            this.kick(initialRun.id);
+          }
+        });
+        continue;
+      }
+
+      // claimed_action
+      const { row, stage, resolvedActionInputs, upstreamAttempts, stageRunsById } = claimed;
+      this.emitRunEvent(initialRun.id, "workflow_stage_started", {
+        stageRunId: row.id,
+        stageId: stage.id,
+        stageName: stage.name,
+        kind: "action",
+        executorRef: stage.action,
+        attempt: row.attempt,
+        ordinal: row.ordinal,
+        branchId: row.branchId,
+      });
+
+      const controller = new AbortController();
+      let controllers = this.activeActionControllers.get(initialRun.id);
+      if (!controllers) {
+        controllers = new Map();
+        this.activeActionControllers.set(initialRun.id, controllers);
+      }
+      controllers.set(row.id, controller);
+
+      void (async () => {
+        try {
+          const latestRun = this.requireRun(initialRun.id);
+          const res = await executeBuiltinAction({
+            stage,
+            stageRunId: row.id,
+            attempt: row.attempt,
+            context: { run: latestRun, config },
+            worktreePath,
+            state: parseWorkflowState(latestRun.workflowStateJson),
+            artifacts: this.deps.artifacts,
+            delivery: this.delivery,
+            resolvedInputs: resolvedActionInputs,
+            upstreamAttempts,
+            stageRunsById,
+            ciPollIntervalMs: this.deps.ciPollIntervalMs,
+            abortSignal: controller.signal,
+          });
+          if (!this.stopping && !controller.signal.aborted) {
+            await this.finalizeStageSuccess(initialRun.id, row.id, res);
+          }
+        } catch (error) {
+          if (!this.stopping && !controller.signal.aborted) {
+            await this.finalizeStageFailure(initialRun.id, row.id, formatErrorMessage(error));
+          }
+        } finally {
+          const map = this.activeActionControllers.get(initialRun.id);
+          map?.delete(row.id);
+          if (map && map.size === 0) this.activeActionControllers.delete(initialRun.id);
+          this.releaseRunSlotIfIdle(initialRun.id);
+          this.kick(initialRun.id);
+        }
+      })();
+    }
   }
 
   private async finalizeStageSuccess(
@@ -4460,35 +4938,72 @@ Run ID: ${params.runId}`,
     const context = this.getRunContext(runId);
     const { run } = context;
     if (!run.workflowDefinitionJson) return;
-    const workflow = JSON.parse(run.workflowDefinitionJson) as WorkflowYaml;
+    const currentState = parseWorkflowState(run.workflowStateJson);
     const stageRun = this.deps.animusDb.db
       .select()
       .from(workflowStageRunsTable)
       .where(eq(workflowStageRunsTable.id, stageRunId))
       .get();
     if (!stageRun) return;
+    if (currentState.terminalStatus === "failed") {
+      this.deps.animusDb.db
+        .update(workflowStageRunsTable)
+        .set({
+          status: "cancelled",
+          outcome: result.outcome,
+          finishedAt: new Date().toISOString(),
+        })
+        .where(eq(workflowStageRunsTable.id, stageRunId))
+        .run();
+      return;
+    }
+
+    const workflow = JSON.parse(run.workflowDefinitionJson) as WorkflowYaml;
     const stage = getWorkflowStage(workflow, stageRun.stageId);
-    if (!stage) return;
+    if (!stage || stage.kind === "condition") return;
 
-    if (stage.kind === "condition") {
-      return;
+    const continuation = getStageContinuationTargets(stage);
+    let transitions: WorkflowTransitionTarget[];
+    if (continuation) {
+      if (stage.kind === "agent" && !stage.outcomes[result.outcome]) {
+        await this.finalizeStageFailure(
+          runId,
+          stageRunId,
+          `Stage "${stage.id}" produced undeclared outcome "${result.outcome}".`,
+        );
+        return;
+      }
+      transitions = continuation;
+    } else {
+      const outcomeSpec = stage.outcomes[result.outcome];
+      if (!outcomeSpec || !outcomeSpec.transition) {
+        await this.finalizeStageFailure(
+          runId,
+          stageRunId,
+          `Stage "${stage.id}" produced undeclared outcome "${result.outcome}".`,
+        );
+        return;
+      }
+      transitions = [outcomeSpec.transition];
     }
 
-    const outcomeSpec = stage.outcomes[result.outcome];
-    if (!outcomeSpec) {
-      await this.finalizeStageFailure(
-        runId,
-        stageRunId,
-        `Stage "${stage.id}" produced undeclared outcome "${result.outcome}".`,
-      );
-      return;
-    }
-
+    const runArtifacts = this.deps.artifacts.listForRun(runId);
     if (stage.kind === "agent" && stage.outputs && stage.outputs.length > 0) {
       const outputErrors = validateStructuredAgentOutput(
         stage.outputs,
         result.output,
-        this.deps.artifacts.listForRun(runId),
+        runArtifacts,
+      );
+      if (outputErrors.length > 0) {
+        await this.finalizeStageFailure(runId, stageRunId, outputErrors.join(" "));
+        return;
+      }
+    } else if (stage.kind === "action") {
+      const outputErrors = validateActionOutput(
+        stage.action,
+        result.outcome,
+        result.output,
+        runArtifacts,
       );
       if (outputErrors.length > 0) {
         await this.finalizeStageFailure(runId, stageRunId, outputErrors.join(" "));
@@ -4496,25 +5011,28 @@ Run ID: ${params.runId}`,
       }
     }
 
-    const state = parseWorkflowState(run.workflowStateJson);
-    state.stageOutputs[stage.id] = {
-      outcome: result.outcome,
-      output: result.output,
-      evidence: result.evidence,
-      attempt: stageRun.attempt,
-    };
+    const allRuns = this.listWorkflowStageRuns(runId);
+    const stageRunsById = new Map(allRuns.map((sr) => [sr.id, sr]));
+    const upstreamAttempts = (() => {
+      try {
+        return JSON.parse(stageRun.upstreamAttemptsJson || "{}") as Record<string, string>;
+      } catch {
+        return {};
+      }
+    })();
 
-    await this.applyTransitionDirective({
+    await this.applyTransitionDirectives({
       context,
       stage,
       stageRun,
       outcome: result.outcome,
-      output: result.output,
+      output: { ...result.output, outcome: result.outcome },
       evidence: result.evidence,
       artifactIds: result.artifactIds,
-      transition: outcomeSpec.transition,
-      state,
+      transitions,
       stageStatus: "completed",
+      upstreamAttempts,
+      stageRunsById,
     });
   }
 
@@ -4522,9 +5040,10 @@ Run ID: ${params.runId}`,
     runId: string,
     stageRunId: string,
     errorMessage: string,
+    extraEvidence: Record<string, unknown> = {},
   ): Promise<void> {
     const context = this.getRunContext(runId);
-    const { run } = context;
+    const { run, config } = context;
     const now = new Date().toISOString();
     const stageRun = this.deps.animusDb.db
       .select()
@@ -4535,24 +5054,60 @@ Run ID: ${params.runId}`,
       this.recordRunError(runId, errorMessage);
       return;
     }
+
+    const currentState = parseWorkflowState(run.workflowStateJson);
+    if (currentState.terminalStatus === "failed") {
+      this.deps.animusDb.db
+        .update(workflowStageRunsTable)
+        .set({
+          status: "cancelled",
+          errorMessage,
+          finishedAt: now,
+        })
+        .where(eq(workflowStageRunsTable.id, stageRunId))
+        .run();
+      return;
+    }
+
     const workflow = JSON.parse(run.workflowDefinitionJson) as WorkflowYaml;
     const stage = getWorkflowStage(workflow, stageRun.stageId);
+    const evidence = { error: errorMessage, ...extraEvidence };
+
     if (!stage?.on_error) {
+      const failedState: WorkflowRuntimeState = {
+        ...currentState,
+        terminalStatus: "failed",
+        terminalSummary: errorMessage,
+        pendingEscalation: null,
+        queuedEscalations: [],
+      };
       this.deps.animusDb.sqlite
         .transaction(() => {
           this.deps.animusDb.db
             .update(workflowStageRunsTable)
             .set({
               status: "failed",
+              evidenceJson: JSON.stringify(evidence),
               errorMessage,
               finishedAt: now,
             })
             .where(eq(workflowStageRunsTable.id, stageRunId))
             .run();
           this.deps.animusDb.db
+            .update(workflowStageRunsTable)
+            .set({ status: "cancelled", finishedAt: now })
+            .where(
+              and(
+                eq(workflowStageRunsTable.runId, runId),
+                eq(workflowStageRunsTable.status, "pending"),
+              ),
+            )
+            .run();
+          this.deps.animusDb.db
             .update(runsTable)
             .set({
               currentStageId: null,
+              workflowStateJson: JSON.stringify(failedState),
               errorMessage,
               needsAttentionReason: errorMessage,
               finishedAt: now,
@@ -4562,34 +5117,48 @@ Run ID: ${params.runId}`,
             .run();
         })
         .immediate();
+      this.abortRunActions(runId);
+      void this.sessions.stopAll(runId);
       this.emitRunEvent(runId, "workflow_stage_failed", {
         stageRunId,
         stageId: stageRun.stageId,
         stageName: stageRun.stageName,
         error: errorMessage,
+        ...extraEvidence,
       });
       this.emitRunEvent(runId, "workflow_failed", { summary: errorMessage });
       this.emitRunEvent(runId, "run_failed", { error: errorMessage });
+      void config;
       return;
     }
 
-    const state = parseWorkflowState(run.workflowStateJson);
-    await this.applyTransitionDirective({
+    const allRuns = this.listWorkflowStageRuns(runId);
+    const stageRunsById = new Map(allRuns.map((sr) => [sr.id, sr]));
+    const upstreamAttempts = (() => {
+      try {
+        return JSON.parse(stageRun.upstreamAttemptsJson || "{}") as Record<string, string>;
+      } catch {
+        return {};
+      }
+    })();
+
+    await this.applyTransitionDirectives({
       context,
       stage,
       stageRun,
       outcome: "error",
-      output: { error: errorMessage },
-      evidence: { error: errorMessage },
+      output: { outcome: "error", error: errorMessage },
+      evidence,
       artifactIds: [],
-      transition: stage.on_error.transition,
-      state,
+      transitions: [stage.on_error.transition],
       stageStatus: "failed",
       errorMessage,
+      upstreamAttempts,
+      stageRunsById,
     });
   }
 
-  private async applyTransitionDirective(params: {
+  private async applyTransitionDirectives(params: {
     context: RunContext;
     stage: WorkflowStage;
     stageRun: WorkflowStageRunRow;
@@ -4597,10 +5166,11 @@ Run ID: ${params.runId}`,
     output: Record<string, unknown>;
     evidence: Record<string, unknown>;
     artifactIds: string[];
-    transition: WorkflowTransitionTarget;
-    state: WorkflowRuntimeState;
+    transitions: WorkflowTransitionTarget[];
     stageStatus: "completed" | "failed";
     errorMessage?: string;
+    upstreamAttempts: Record<string, string>;
+    stageRunsById: Map<string, WorkflowStageRunRow>;
   }): Promise<void> {
     const {
       context,
@@ -4610,70 +5180,176 @@ Run ID: ${params.runId}`,
       output,
       evidence,
       artifactIds,
-      transition,
-      state,
+      transitions,
       stageStatus,
       errorMessage,
+      upstreamAttempts,
+      stageRunsById,
     } = params;
-    const { run, config } = context;
+    const { config } = context;
+    const runId = context.run.id;
     const now = new Date().toISOString();
 
-    let evaluation = evaluateWorkflowTransition({
-      stage,
-      stageRun,
-      transition,
-      state,
-      run,
-      guardrails: config.factory.guardrails,
-      artifactIds,
-      artifacts: this.deps.artifacts.listForRun(run.id),
-    });
-
-    if (evaluation.kind === "terminal" && evaluation.status === "completed" && run.worktreePath) {
-      const check = this.checkCompletionGuardrails(config, run.id, run.worktreePath);
-      if (!check.ok) {
-        this.emitRunEvent(run.id, "workflow_guardrail_blocked", {
-          stageId: stage.id,
-          reason: check.reason,
-        });
-        const escalation: PendingWorkflowEscalation = {
-          stageRunId: stageRun.id,
-          stageId: stage.id,
-          stageName: stage.name,
-          attempt: stageRun.attempt,
-          reason: check.reason ?? "Completion Guardrail check failed.",
-          mode: "choice",
-          category: "guardrail_cap",
-          recommended: "fail_run",
-          options: [
-            {
-              id: "fail_run",
-              label: "Stop Run (Guardrail blocked completion)",
-              transition: {
-                type: "terminal",
-                status: "failed",
-                summary: check.reason ?? "Blocked by completion Guardrail.",
-              },
-            },
-          ],
-          artifactIds,
-        };
-        evaluation = {
-          kind: "escalate",
-          escalation,
-          state: {
-            ...evaluation.state,
-            terminalStatus: null,
-            terminalSummary: null,
-            pendingEscalation: escalation,
-          },
-          selectedTransition: { type: "escalation", reason: escalation.reason, guardrail: true },
-        };
-      }
-    }
-
-    this.deps.animusDb.sqlite
+    const outcomeResult = this.deps.animusDb.sqlite
       .transaction(() => {
+        const latestRun = this.requireRun(runId);
+        const state = parseWorkflowState(latestRun.workflowStateJson);
+        if (state.terminalStatus === "failed") {
+          this.deps.animusDb.db
+            .update(workflowStageRunsTable)
+            .set({ status: "cancelled", finishedAt: now })
+            .where(eq(workflowStageRunsTable.id, stageRun.id))
+            .run();
+          return {
+            aborted: true as const,
+            directives: [],
+            nextState: state,
+            runningCount: 0,
+            pendingCount: 0,
+            selectedSummary: { type: "cancelled" },
+          };
+        }
+
+        const childUpstream = { ...upstreamAttempts, [stage.id]: stageRun.id };
+        const updatedStageRunRow: WorkflowStageRunRow = {
+          ...stageRun,
+          status: stageStatus,
+          outcome,
+          outputJson: JSON.stringify(output),
+          evidenceJson: JSON.stringify(evidence),
+        };
+        const updatedRunsById = new Map(stageRunsById);
+        updatedRunsById.set(stageRun.id, updatedStageRunRow);
+
+        state.stageOutputs[stage.id] = {
+          outcome,
+          output,
+          evidence,
+          attempt: stageRun.attempt,
+        };
+
+        const runArtifacts = this.deps.artifacts.listForRun(runId);
+        const evalRes = evaluateWorkflowTransitions({
+          stage,
+          stageRun: updatedStageRunRow,
+          transitions,
+          state,
+          run: latestRun,
+          guardrails: config.factory.guardrails,
+          artifactIds,
+          artifacts: runArtifacts,
+          upstreamAttempts: childUpstream,
+          stageRunsById: updatedRunsById,
+        });
+
+        const nextState: WorkflowRuntimeState = {
+          ...evalRes.state,
+          completedPaths: [...(state.completedPaths ?? [])],
+          queuedEscalations: [...(state.queuedEscalations ?? [])],
+          pendingEscalation: state.pendingEscalation ?? null,
+          terminalStatus: null,
+          terminalSummary: null,
+          terminalOutputs: state.terminalOutputs ?? null,
+        };
+
+        const frozenWorkflow = latestRun.workflowDefinitionJson
+          ? (JSON.parse(latestRun.workflowDefinitionJson) as WorkflowYaml)
+          : null;
+
+        let totalFixIncrement = 0;
+        let lastNextStageId: string | null = null;
+        let failedSummary: string | null = null;
+        let newEscalation: PendingWorkflowEscalation | null = null;
+        const selectedTransitions: Array<Record<string, unknown>> = [];
+
+        const allExistingRuns = this.listWorkflowStageRuns(runId);
+        let nextOrdinal = allExistingRuns.reduce((max, r) => Math.max(max, r.ordinal), 0) + 1;
+
+        for (let idx = 0; idx < evalRes.directives.length; idx += 1) {
+          const directive = evalRes.directives[idx]!;
+          selectedTransitions.push(directive.selectedTransition);
+
+          if (directive.kind === "advance") {
+            totalFixIncrement += directive.fixLoopIncrement;
+            lastNextStageId = directive.nextStageId;
+            const targetStageDef = frozenWorkflow
+              ? getWorkflowStage(frozenWorkflow, directive.nextStageId)
+              : undefined;
+            const branchId =
+              evalRes.directives.length > 1 ? `${stageRun.branchId}.${idx + 1}` : stageRun.branchId;
+            this.deps.animusDb.db
+              .insert(workflowStageRunsTable)
+              .values({
+                id: newId("stg"),
+                runId,
+                ordinal: nextOrdinal++,
+                stageId: directive.nextStageId,
+                stageName: targetStageDef?.name ?? directive.nextStageId,
+                kind: targetStageDef?.kind ?? "agent",
+                executorRef:
+                  targetStageDef?.kind === "agent"
+                    ? targetStageDef.agent
+                    : targetStageDef?.kind === "action"
+                      ? targetStageDef.action
+                      : "condition",
+                attempt: 0,
+                parentStageRunId: stageRun.id,
+                branchId,
+                upstreamAttemptsJson: JSON.stringify(childUpstream),
+                status: "pending",
+                startedAt: now,
+              })
+              .run();
+          } else if (directive.kind === "escalate") {
+            const escWithUpstream: PendingWorkflowEscalation = {
+              ...directive.escalation,
+              branchId: stageRun.branchId,
+              upstreamAttempts: childUpstream,
+            };
+            if (!nextState.pendingEscalation) {
+              nextState.pendingEscalation = escWithUpstream;
+              newEscalation = escWithUpstream;
+            } else {
+              nextState.queuedEscalations = [
+                ...(nextState.queuedEscalations ?? []),
+                escWithUpstream,
+              ];
+            }
+          } else if (directive.kind === "terminal") {
+            if (directive.status === "failed") {
+              failedSummary = directive.summary;
+              nextState.terminalStatus = "failed";
+              nextState.terminalSummary = directive.summary;
+              nextState.terminalOutputs =
+                directive.state.terminalOutputs ?? nextState.terminalOutputs;
+              break;
+            }
+            const termOutputs = directive.state.terminalOutputs ?? undefined;
+            nextState.completedPaths = [
+              ...(nextState.completedPaths ?? []),
+              {
+                stageRunId: stageRun.id,
+                stageId: stage.id,
+                branchId: stageRun.branchId,
+                summary: directive.summary,
+                ...(termOutputs ? { outputs: termOutputs } : {}),
+              },
+            ];
+            if (termOutputs) {
+              nextState.terminalOutputs = {
+                ...(nextState.terminalOutputs ?? {}),
+                ...termOutputs,
+              };
+            }
+            nextState.terminalSummary = directive.summary;
+          }
+        }
+
+        const selectedSummary =
+          selectedTransitions.length === 1
+            ? selectedTransitions[0]!
+            : { type: "fan_out", targets: selectedTransitions };
+
         this.deps.animusDb.db
           .update(workflowStageRunsTable)
           .set({
@@ -4681,99 +5357,205 @@ Run ID: ${params.runId}`,
             outcome,
             outputJson: JSON.stringify(output),
             evidenceJson: JSON.stringify(evidence),
-            selectedTransitionJson: JSON.stringify(evaluation.selectedTransition),
+            selectedTransitionJson: JSON.stringify(selectedSummary),
             errorMessage: errorMessage ?? null,
             finishedAt: now,
           })
           .where(eq(workflowStageRunsTable.id, stageRun.id))
           .run();
 
-        if (evaluation.kind === "advance") {
+        if (failedSummary !== null) {
           this.deps.animusDb.db
-            .update(runsTable)
-            .set({
-              currentStageId: evaluation.nextStageId,
-              workflowStateJson: JSON.stringify(evaluation.state),
-              fixLoopCount: evaluation.fixLoopIncrement
-                ? sql`${runsTable.fixLoopCount} + ${evaluation.fixLoopIncrement}`
-                : run.fixLoopCount,
-              lastActivityAt: now,
-            })
-            .where(eq(runsTable.id, run.id))
+            .update(workflowStageRunsTable)
+            .set({ status: "cancelled", finishedAt: now })
+            .where(
+              and(
+                eq(workflowStageRunsTable.runId, runId),
+                eq(workflowStageRunsTable.status, "pending"),
+              ),
+            )
             .run();
-        } else if (evaluation.kind === "escalate") {
-          this.deps.animusDb.db
-            .update(runsTable)
-            .set({
-              currentStageId: null,
-              workflowStateJson: JSON.stringify(evaluation.state),
-              lastActivityAt: now,
-            })
-            .where(eq(runsTable.id, run.id))
-            .run();
-        } else {
           this.deps.animusDb.db
             .update(runsTable)
             .set({
               currentStageId: null,
-              workflowStateJson: JSON.stringify(evaluation.state),
-              ...(evaluation.status === "failed"
-                ? {
-                    errorMessage: evaluation.summary,
-                    needsAttentionReason: evaluation.summary,
-                    finishedAt: now,
-                  }
-                : {}),
+              workflowStateJson: JSON.stringify(nextState),
+              errorMessage: failedSummary,
+              needsAttentionReason: failedSummary,
+              finishedAt: now,
               lastActivityAt: now,
             })
-            .where(eq(runsTable.id, run.id))
+            .where(eq(runsTable.id, runId))
             .run();
+          return {
+            aborted: false as const,
+            failedSummary,
+            newEscalation: null,
+            nextState,
+            runningCount: 0,
+            pendingCount: 0,
+            selectedSummary,
+            shouldSettle: false,
+            guardrailBlockedCompletion: false,
+            guardrailReason: undefined as string | undefined,
+          };
         }
+
+        const postRuns = this.listWorkflowStageRuns(runId);
+        const runningCount = postRuns.filter((r) => r.status === "running").length;
+        const pendingCount = postRuns.filter((r) => r.status === "pending").length;
+
+        const allPathsDone =
+          runningCount === 0 &&
+          pendingCount === 0 &&
+          !nextState.pendingEscalation &&
+          (nextState.completedPaths?.length ?? 0) > 0;
+
+        let guardrailBlockedCompletion = false;
+        let guardrailReason: string | undefined;
+        if (allPathsDone && latestRun.worktreePath) {
+          const check = this.checkCompletionGuardrails(config, runId, latestRun.worktreePath);
+          if (!check.ok) {
+            guardrailBlockedCompletion = true;
+            guardrailReason = check.reason ?? "Completion Guardrail check failed.";
+            const esc: PendingWorkflowEscalation = {
+              stageRunId: stageRun.id,
+              stageId: stage.id,
+              stageName: stage.name,
+              attempt: stageRun.attempt,
+              branchId: stageRun.branchId,
+              upstreamAttempts: childUpstream,
+              reason: guardrailReason,
+              mode: "choice",
+              category: "guardrail_cap",
+              recommended: "fail_run",
+              options: [
+                {
+                  id: "fail_run",
+                  label: "Stop Run (Guardrail blocked completion)",
+                  transition: {
+                    type: "terminal",
+                    status: "failed",
+                    summary: guardrailReason,
+                  },
+                },
+              ],
+              artifactIds,
+            };
+            nextState.pendingEscalation = esc;
+            newEscalation = esc;
+          }
+        }
+
+        if (allPathsDone && !guardrailBlockedCompletion) {
+          nextState.terminalStatus = "completed";
+        }
+
+        this.deps.animusDb.db
+          .update(runsTable)
+          .set({
+            currentStageId:
+              lastNextStageId ?? (runningCount === 0 ? null : latestRun.currentStageId),
+            workflowStateJson: JSON.stringify(nextState),
+            fixLoopCount: totalFixIncrement
+              ? sql`${runsTable.fixLoopCount} + ${totalFixIncrement}`
+              : latestRun.fixLoopCount,
+            lastActivityAt: now,
+          })
+          .where(eq(runsTable.id, runId))
+          .run();
+
+        return {
+          aborted: false as const,
+          failedSummary: null,
+          newEscalation,
+          nextState,
+          runningCount,
+          pendingCount,
+          selectedSummary,
+          shouldSettle: allPathsDone && !guardrailBlockedCompletion,
+          guardrailBlockedCompletion,
+          guardrailReason,
+        };
       })
       .immediate();
 
+    if (outcomeResult.aborted) return;
+
     this.emitRunEvent(
-      run.id,
+      runId,
       stageStatus === "failed" ? "workflow_stage_failed" : "workflow_stage_completed",
       {
         stageRunId: stageRun.id,
         stageId: stage.id,
         stageName: stage.name,
         attempt: stageRun.attempt,
+        branchId: stageRun.branchId,
         outcome,
         evidence,
-        selectedTransition: evaluation.selectedTransition,
+        selectedTransition: outcomeResult.selectedSummary,
         ...(errorMessage ? { error: errorMessage } : {}),
       },
     );
 
-    if (evaluation.kind === "escalate") {
-      this.emitRunEvent(run.id, "workflow_escalation_requested", {
+    if (outcomeResult.guardrailBlockedCompletion) {
+      this.emitRunEvent(runId, "workflow_guardrail_blocked", {
         stageId: stage.id,
-        stageName: stage.name,
-        mode: evaluation.escalation.mode,
-        reason: evaluation.escalation.reason,
-        options: (evaluation.escalation.options ?? []).map((o) => ({ id: o.id, label: o.label })),
+        reason: outcomeResult.guardrailReason,
       });
-      this.wakeOrchestratorForWorkflowEscalation(run.id, config, evaluation.escalation);
-    } else if (evaluation.kind === "terminal") {
-      if (evaluation.status === "completed") {
-        this.recordSettlement(run.id, config, evaluation.summary, "verified");
-        this.emitRunEvent(run.id, "workflow_completed", {
-          summary: evaluation.summary,
-          ...(evaluation.state.terminalOutputs
-            ? { outputs: evaluation.state.terminalOutputs }
-            : {}),
-        });
-      } else {
-        this.emitRunEvent(run.id, "workflow_failed", {
-          summary: evaluation.summary,
-          ...(evaluation.state.terminalOutputs
-            ? { outputs: evaluation.state.terminalOutputs }
-            : {}),
-        });
-        this.emitRunEvent(run.id, "run_failed", { error: evaluation.summary });
-      }
+    }
+
+    if (outcomeResult.failedSummary !== null) {
+      this.abortRunActions(runId);
+      void this.sessions.stopAll(runId);
+      this.emitRunEvent(runId, "workflow_failed", {
+        summary: outcomeResult.failedSummary,
+        ...(outcomeResult.nextState.terminalOutputs
+          ? { outputs: outcomeResult.nextState.terminalOutputs }
+          : {}),
+      });
+      this.emitRunEvent(runId, "run_failed", { error: outcomeResult.failedSummary });
+      return;
+    }
+
+    if (outcomeResult.newEscalation) {
+      this.emitRunEvent(runId, "workflow_escalation_requested", {
+        stageId: outcomeResult.newEscalation.stageId,
+        stageName: outcomeResult.newEscalation.stageName,
+        mode: outcomeResult.newEscalation.mode,
+        reason: outcomeResult.newEscalation.reason,
+        options: (outcomeResult.newEscalation.options ?? []).map((o) => ({
+          id: o.id,
+          label: o.label,
+        })),
+      });
+    }
+
+    if (
+      outcomeResult.nextState.pendingEscalation &&
+      outcomeResult.runningCount === 0 &&
+      !this.sessions.pending(runId).some((w) => w.kind === "workflow_escalation") &&
+      this.getPendingApprovals(runId).length === 0
+    ) {
+      this.wakeOrchestratorForWorkflowEscalation(
+        runId,
+        config,
+        outcomeResult.nextState.pendingEscalation,
+      );
+      return;
+    }
+
+    if (outcomeResult.shouldSettle) {
+      const summary =
+        outcomeResult.nextState.terminalSummary ??
+        `Workflow completed (${outcomeResult.nextState.completedPaths?.length ?? 1} path(s)).`;
+      this.recordSettlement(runId, config, summary, "verified");
+      this.emitRunEvent(runId, "workflow_completed", {
+        summary,
+        ...(outcomeResult.nextState.terminalOutputs
+          ? { outputs: outcomeResult.nextState.terminalOutputs }
+          : {}),
+      });
     }
   }
 
@@ -4783,6 +5565,13 @@ Run ID: ${params.runId}`,
     esc: PendingWorkflowEscalation,
   ): void {
     const run = this.requireRun(runId);
+    const frozenWorkflow = run.workflowDefinitionJson
+      ? (JSON.parse(run.workflowDefinitionJson) as WorkflowYaml)
+      : null;
+    const maxExecutions = frozenWorkflow?.limits?.max_stage_executions ?? 40;
+    const executedStages = this.listWorkflowStageRuns(runId).filter(
+      (sr) => sr.status !== "pending" && sr.status !== "cancelled",
+    ).length;
     const optionsText =
       esc.mode === "choice" && esc.options?.length
         ? `Available choices:\n${esc.options.map((o) => `- ${o.id}: ${o.label}`).join("\n")}`
@@ -4791,7 +5580,7 @@ Run ID: ${params.runId}`,
       `# Workflow Escalation Required`,
       `Workflow: ${run.selectedWorkflowName ?? run.selectedWorkflowId} (${run.selectedWorkflowId})`,
       `Stage: ${esc.stageName} (${esc.stageId}), attempt ${esc.attempt}`,
-      `Fix loops used: ${run.fixLoopCount} / ${config.factory.guardrails.max_fix_loops}`,
+      `Stage executions used: ${executedStages} / ${maxExecutions}`,
       `Reason: ${esc.reason}`,
       esc.artifactIds.length > 0 ? `Relevant Artifacts: ${esc.artifactIds.join(", ")}` : "",
       optionsText,
@@ -4815,6 +5604,14 @@ Run ID: ${params.runId}`,
     const esc = state.pendingEscalation;
     if (!esc) return;
 
+    const frozenWorkflow = run.workflowDefinitionJson
+      ? (JSON.parse(run.workflowDefinitionJson) as WorkflowYaml)
+      : null;
+    const maxStageExecutions = frozenWorkflow?.limits?.max_stage_executions ?? 40;
+    const stageExecutions = this.listWorkflowStageRuns(runId).filter(
+      (sr) => sr.status !== "pending" && sr.status !== "cancelled",
+    ).length;
+
     const gate = this.createOperatorGate({
       factory,
       config,
@@ -4832,8 +5629,8 @@ Run ID: ${params.runId}`,
         stageId: esc.stageId,
         stageName: esc.stageName,
         attempt: esc.attempt,
-        fixLoopCount: run.fixLoopCount,
-        maxFixLoops: config.factory.guardrails.max_fix_loops,
+        stageExecutions,
+        maxStageExecutions,
         loopCounts: state.loopCounts,
         options: (esc.options ?? []).map((o) => o.label),
         choiceOptions: (esc.options ?? []).map((o) => ({
@@ -4841,9 +5638,7 @@ Run ID: ${params.runId}`,
           label: o.label,
           description: o.description,
           blockedByGuardrail:
-            o.transition.type === "stage" &&
-            Boolean(o.transition.count_as_fix_attempt) &&
-            run.fixLoopCount >= config.factory.guardrails.max_fix_loops,
+            o.transition.type === "stage" && stageExecutions >= maxStageExecutions,
         })),
         recommended: esc.recommended,
         artifactIds: esc.artifactIds,
@@ -4891,110 +5686,179 @@ Run ID: ${params.runId}`,
       return;
     }
 
-    const latestStage = this.listWorkflowStageRuns(runId).at(-1);
-    if (latestStage && latestStage.status === "interrupted") {
-      const workflow = JSON.parse(run.workflowDefinitionJson) as WorkflowYaml;
-      const stage = getWorkflowStage(workflow, latestStage.stageId);
-      if (!stage) {
-        this.recordRunError(runId, `Interrupted Stage "${latestStage.stageId}" not found.`);
-        return;
-      }
-      const worktreePath = await this.ensureWorkspace(context);
-      const reconciliation = await reconcileInterruptedStage({
-        stage,
-        stageRun: latestStage,
-        config,
-        context: { run: this.requireRun(runId), config },
-        worktreePath,
-        artifacts: this.deps.artifacts.listForRun(runId),
-        delivery: this.delivery,
-      });
+    const allStageRuns = this.listWorkflowStageRuns(runId);
+    const interruptedStages = allStageRuns.filter(
+      (sr) => sr.status === "interrupted" && !sr.selectedTransitionJson,
+    );
 
-      if (reconciliation.action === "continue") {
-        this.kick(runId);
-        return;
-      }
-      if (reconciliation.action === "apply_committed_outcome") {
-        await this.finalizeStageSuccess(runId, latestStage.id, {
-          outcome: latestStage.outcome!,
-          output: JSON.parse(latestStage.outputJson) as Record<string, unknown>,
-          evidence: JSON.parse(latestStage.evidenceJson) as Record<string, unknown>,
-          artifactIds: [],
+    if (interruptedStages.length > 0) {
+      const workflow = JSON.parse(run.workflowDefinitionJson) as WorkflowYaml;
+      const worktreePath = await this.ensureWorkspace(context);
+
+      for (const interruptedStage of interruptedStages) {
+        const stage = getWorkflowStage(workflow, interruptedStage.stageId);
+        if (!stage) {
+          this.recordRunError(runId, `Interrupted Stage "${interruptedStage.stageId}" not found.`);
+          return;
+        }
+        const reconciliation = await reconcileInterruptedStage({
+          stage,
+          stageRun: interruptedStage,
+          config,
+          context: { run: this.requireRun(runId), config },
+          worktreePath,
+          artifacts: this.deps.artifacts.listForRun(runId),
+          delivery: this.delivery,
         });
-        this.kick(runId);
-        return;
-      }
-      if (reconciliation.action === "recover_outcome") {
-        await this.finalizeStageSuccess(runId, latestStage.id, {
-          outcome: reconciliation.outcome,
-          output: reconciliation.output,
-          evidence: reconciliation.evidence,
-          artifactIds: [],
-        });
-        this.kick(runId);
-        return;
-      }
-      if (reconciliation.action === "retry_stage") {
+
+        if (reconciliation.action === "continue") {
+          continue;
+        }
+        if (reconciliation.action === "apply_committed_outcome") {
+          await this.finalizeStageSuccess(runId, interruptedStage.id, {
+            outcome: interruptedStage.outcome!,
+            output: JSON.parse(interruptedStage.outputJson) as Record<string, unknown>,
+            evidence: JSON.parse(interruptedStage.evidenceJson) as Record<string, unknown>,
+            artifactIds: [],
+          });
+          continue;
+        }
+        if (reconciliation.action === "recover_outcome") {
+          await this.finalizeStageSuccess(runId, interruptedStage.id, {
+            outcome: reconciliation.outcome,
+            output: reconciliation.output,
+            evidence: reconciliation.evidence,
+            artifactIds: [],
+          });
+          continue;
+        }
+        if (reconciliation.action === "retry_stage") {
+          const now = new Date().toISOString();
+          this.deps.animusDb.sqlite
+            .transaction(() => {
+              // Mark the interrupted attempt as handled before inserting a single pending retry
+              // so repeated daemon restarts never duplicate queued work.
+              const nextOrdinal =
+                this.listWorkflowStageRuns(runId).reduce((m, r) => Math.max(m, r.ordinal), 0) + 1;
+              this.deps.animusDb.db
+                .update(workflowStageRunsTable)
+                .set({
+                  selectedTransitionJson: JSON.stringify({ type: "recovered_retry" }),
+                })
+                .where(eq(workflowStageRunsTable.id, interruptedStage.id))
+                .run();
+              this.deps.animusDb.db
+                .insert(workflowStageRunsTable)
+                .values({
+                  id: newId("stg"),
+                  runId,
+                  ordinal: nextOrdinal,
+                  stageId: stage.id,
+                  stageName: stage.name,
+                  kind: stage.kind,
+                  executorRef: interruptedStage.executorRef,
+                  attempt: 0,
+                  parentStageRunId: interruptedStage.parentStageRunId,
+                  branchId: interruptedStage.branchId,
+                  upstreamAttemptsJson: interruptedStage.upstreamAttemptsJson,
+                  status: "pending",
+                  startedAt: now,
+                })
+                .run();
+              this.deps.animusDb.db
+                .update(runsTable)
+                .set({ currentStageId: stage.id, lastActivityAt: now })
+                .where(eq(runsTable.id, runId))
+                .run();
+            })
+            .immediate();
+          continue;
+        }
+
+        // escalate_ambiguous
+        const upstreamAttempts = (() => {
+          try {
+            return JSON.parse(interruptedStage.upstreamAttemptsJson || "{}") as Record<
+              string,
+              string
+            >;
+          } catch {
+            return {};
+          }
+        })();
+        const escalation: PendingWorkflowEscalation = {
+          stageRunId: interruptedStage.id,
+          stageId: stage.id,
+          stageName: stage.name,
+          attempt: interruptedStage.attempt,
+          branchId: interruptedStage.branchId,
+          upstreamAttempts,
+          reason: reconciliation.reason,
+          mode: "choice",
+          category: "blocker",
+          recommended: "retry_stage",
+          options: [
+            {
+              id: "retry_stage",
+              label: `Retry Stage "${stage.name}"`,
+              description: "Re-run this Stage after reviewing the recorded workspace/PR state.",
+              transition: { type: "stage", stage: stage.id, extra_attempts: 1 },
+            },
+            {
+              id: "fail_run",
+              label: "Stop Run",
+              transition: {
+                type: "terminal",
+                status: "failed",
+                summary: reconciliation.reason,
+              },
+            },
+          ],
+          artifactIds: Array.isArray(reconciliation.evidence["createdArtifactIds"])
+            ? (reconciliation.evidence["createdArtifactIds"] as string[])
+            : [],
+        };
+        const latestState = parseWorkflowState(this.requireRun(runId).workflowStateJson);
+        const nextState: WorkflowRuntimeState = latestState.pendingEscalation
+          ? {
+              ...latestState,
+              queuedEscalations: [...(latestState.queuedEscalations ?? []), escalation],
+            }
+          : { ...latestState, pendingEscalation: escalation };
+        this.deps.animusDb.db
+          .update(workflowStageRunsTable)
+          .set({
+            selectedTransitionJson: JSON.stringify({
+              type: "escalation",
+              ambiguousRecovery: true,
+            }),
+          })
+          .where(eq(workflowStageRunsTable.id, interruptedStage.id))
+          .run();
         this.deps.animusDb.db
           .update(runsTable)
-          .set({ currentStageId: stage.id, lastActivityAt: new Date().toISOString() })
+          .set({
+            currentStageId: null,
+            workflowStateJson: JSON.stringify(nextState),
+            lastActivityAt: new Date().toISOString(),
+          })
           .where(eq(runsTable.id, runId))
           .run();
-        this.kick(runId);
-        return;
+        this.emitRunEvent(runId, "workflow_escalation_requested", {
+          stageId: stage.id,
+          stageName: stage.name,
+          mode: escalation.mode,
+          reason: escalation.reason,
+          ambiguousRecovery: true,
+          evidence: reconciliation.evidence,
+        });
       }
 
-      // escalate_ambiguous
-      const escalation: PendingWorkflowEscalation = {
-        stageRunId: latestStage.id,
-        stageId: stage.id,
-        stageName: stage.name,
-        attempt: latestStage.attempt,
-        reason: reconciliation.reason,
-        mode: "choice",
-        category: "blocker",
-        recommended: "retry_stage",
-        options: [
-          {
-            id: "retry_stage",
-            label: `Retry Stage "${stage.name}"`,
-            description: "Re-run this Stage after reviewing the recorded workspace/PR state.",
-            transition: { type: "stage", stage: stage.id, extra_attempts: 1 },
-          },
-          {
-            id: "fail_run",
-            label: "Stop Run",
-            transition: {
-              type: "terminal",
-              status: "failed",
-              summary: reconciliation.reason,
-            },
-          },
-        ],
-        artifactIds: Array.isArray(reconciliation.evidence["createdArtifactIds"])
-          ? (reconciliation.evidence["createdArtifactIds"] as string[])
-          : [],
-      };
-      const nextState: WorkflowRuntimeState = { ...state, pendingEscalation: escalation };
-      this.deps.animusDb.db
-        .update(runsTable)
-        .set({
-          currentStageId: null,
-          workflowStateJson: JSON.stringify(nextState),
-          lastActivityAt: new Date().toISOString(),
-        })
-        .where(eq(runsTable.id, runId))
-        .run();
-      this.emitRunEvent(runId, "workflow_escalation_requested", {
-        stageId: stage.id,
-        stageName: stage.name,
-        mode: escalation.mode,
-        reason: escalation.reason,
-        ambiguousRecovery: true,
-        evidence: reconciliation.evidence,
-      });
-      this.wakeOrchestratorForWorkflowEscalation(runId, config, escalation);
-      return;
+      const finalState = parseWorkflowState(this.requireRun(runId).workflowStateJson);
+      if (finalState.pendingEscalation) {
+        this.wakeOrchestratorForWorkflowEscalation(runId, config, finalState.pendingEscalation);
+        return;
+      }
     }
 
     this.kick(runId);

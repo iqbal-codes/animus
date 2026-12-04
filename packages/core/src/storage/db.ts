@@ -244,6 +244,9 @@ CREATE TABLE IF NOT EXISTS workflow_stage_runs (
   kind TEXT NOT NULL,
   executor_ref TEXT NOT NULL,
   attempt INTEGER NOT NULL DEFAULT 1,
+  parent_stage_run_id TEXT,
+  branch_id TEXT NOT NULL DEFAULT 'root',
+  upstream_attempts_json TEXT NOT NULL DEFAULT '{}',
   status TEXT NOT NULL,
   inputs_json TEXT NOT NULL DEFAULT '{}',
   outcome TEXT,
@@ -328,6 +331,9 @@ const SCHEMA_MIGRATIONS = [
   "ALTER TABLE runs ADD COLUMN current_stage_id TEXT",
   "ALTER TABLE runs ADD COLUMN current_stage_attempt INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE runs ADD COLUMN workflow_state_json TEXT NOT NULL DEFAULT '{}'",
+  "ALTER TABLE workflow_stage_runs ADD COLUMN parent_stage_run_id TEXT",
+  "ALTER TABLE workflow_stage_runs ADD COLUMN branch_id TEXT NOT NULL DEFAULT 'root'",
+  "ALTER TABLE workflow_stage_runs ADD COLUMN upstream_attempts_json TEXT NOT NULL DEFAULT '{}'",
 ];
 
 const MIGRATE_RUN_LIFECYCLE = `
