@@ -10,8 +10,10 @@ import {
 import { basename, join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml, YAMLParseError } from "yaml";
 import {
+  normalizeWorkflowVersion,
   parseWorkflowYaml,
   stringifyWorkflowYaml,
+  usesWorkflowV2Features,
   workflowYamlSchema,
   type LoadedWorkflow,
   type WorkflowYaml,
@@ -103,10 +105,19 @@ export function saveWorkflowConfig(
 
   const targetId = input.id ?? parsed.id;
   assertSafeSlug(targetId, "workflow");
-  const normalized: WorkflowYaml = { ...parsed, id: targetId };
+
+  const current = loadFactoryConfig(repoPath);
+  const existingWorkflow = current.workflows[targetId];
+  const usesV2 = usesWorkflowV2Features(parsed);
+  if (existingWorkflow?.version === 2 && parsed.version === 1 && !usesV2) {
+    throw new FactoryConfigError(`Workflow "${targetId}" version downgrade rejected`, [
+      `Cannot overwrite version 2 Workflow "${targetId}" with version 1.`,
+    ]);
+  }
+
+  const normalized: WorkflowYaml = normalizeWorkflowVersion({ ...parsed, id: targetId });
 
   // Validate against current Factory agents/guardrails BEFORE writing to disk.
-  const current = loadFactoryConfig(repoPath);
   const validation = validateWorkflow(normalized, {
     agents: current.agents,
     artifactKinds: current.factory.artifacts,
@@ -123,7 +134,9 @@ export function saveWorkflowConfig(
   const workflowsDir = join(repoPath, ".animus", "workflows");
   mkdirSync(workflowsDir, { recursive: true });
   const yamlText =
-    typeof input.yaml === "string" && parsed.id === targetId
+    typeof input.yaml === "string" &&
+    parsed.id === targetId &&
+    parsed.version === normalized.version
       ? `${input.yaml.trimEnd()}\n`
       : stringifyWorkflowYaml(normalized);
   writeFileSync(join(workflowsDir, `${targetId}.yaml`), yamlText, "utf8");

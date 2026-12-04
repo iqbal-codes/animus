@@ -277,6 +277,329 @@ stages:
     }
   });
 
+  test("validates typed bindings, skippable sources, Condition branches, and version 2 compatibility", () => {
+    const dir = mkdtempSync(join(tmpdir(), "animus-wf-v2-"));
+    try {
+      initFactoryScaffold({ repoPath: dir, preset: "full-sdlc", name: "demo" });
+      const cfg = loadFactoryConfig(dir);
+
+      // 1. Built-in Actions expose typed outputFields
+      const publishAction = listBuiltinActions().find((a) => a.id === "publish_or_sync_pr")!;
+      expect(publishAction.outputFields.map((f) => f.name)).toContain("headSha");
+
+      // 2. Unsupported version errors cleanly
+      expect(() =>
+        parseWorkflowYaml(`
+version: 3
+id: future-wf
+name: Future Workflow
+start_stage: implement
+stages:
+  - id: implement
+    name: Implement
+    kind: agent
+    agent: fullstack
+    instructions: Do work
+    outcomes:
+      done:
+        transition:
+          type: terminal
+          status: completed
+`),
+      ).toThrow(/Unsupported Workflow version/);
+
+      // 3. Valid v2 workflow with Agent structured outputs, typed Action binding, Condition, and terminal outputs
+      const v2Yaml = stringifyWorkflowYaml({
+        version: 1, // Should auto-upgrade to 2 on stringify because it uses Condition + typed contracts!
+        id: "typed-cond",
+        name: "Typed & Conditional",
+        description: "Uses structured outputs, typed PR->CI binding, and Condition branching.",
+        when_to_use: "Testing v2 features",
+        start_stage: "score_task",
+        stages: [
+          {
+            id: "score_task",
+            name: "Score Task",
+            kind: "agent",
+            agent: "fullstack",
+            instructions: "Score risk and publish.",
+            inputs: [{ source: "run_input" }],
+            outputs: [
+              { name: "risk_score", type: "number", required: true },
+              { name: "severity", type: "enum", options: ["low", "high"], required: true },
+              { name: "optional_note", type: "text", required: false },
+            ],
+            required_evidence: [],
+            outcomes: {
+              done: { transition: { type: "stage", stage: "route_risk" } },
+            },
+          },
+          {
+            id: "route_risk",
+            name: "Route Risk",
+            kind: "condition",
+            inputs: {
+              score: {
+                type: "number",
+                required: true,
+                value: {
+                  kind: "ref",
+                  source: "stage_output",
+                  stage: "score_task",
+                  field: "risk_score",
+                },
+              },
+              severity: {
+                type: "enum",
+                options: ["low", "high"],
+                required: true,
+                value: {
+                  kind: "ref",
+                  source: "stage_output",
+                  stage: "score_task",
+                  field: "severity",
+                },
+              },
+              note: {
+                type: "text",
+                required: false,
+                value: {
+                  kind: "ref",
+                  source: "stage_output",
+                  stage: "score_task",
+                  field: "optional_note",
+                  optional: true,
+                },
+              },
+            },
+            branches: [
+              {
+                id: "high_risk",
+                label: "High Risk",
+                match: "any",
+                rules: [
+                  { input: "score", operator: "gte", value: 80 },
+                  { input: "severity", operator: "eq", value: "high" },
+                ],
+                transition: { type: "stage", stage: "publish_pr" },
+              },
+              {
+                id: "has_note",
+                label: "Has Specific Note",
+                match: "all",
+                rules: [{ input: "note", operator: "eq", value: "override" }],
+                transition: {
+                  type: "terminal",
+                  status: "completed",
+                  summary: "Matched optional note override.",
+                },
+              },
+            ],
+            otherwise: {
+              label: "Otherwise",
+              transition: {
+                type: "terminal",
+                status: "completed",
+                summary: "Low risk fast path.",
+              },
+            },
+          },
+          {
+            id: "publish_pr",
+            name: "Publish PR",
+            kind: "action",
+            action: "publish_or_sync_pr",
+            inputs: { mode: "draft" },
+            outcomes: {
+              published: { transition: { type: "stage", stage: "wait_ci" } },
+            },
+          },
+          {
+            id: "wait_ci",
+            name: "Wait for CI",
+            kind: "action",
+            action: "wait_for_ci",
+            inputs: {
+              commit_sha: {
+                kind: "ref",
+                source: "stage_output",
+                stage: "publish_pr",
+                field: "headSha",
+              },
+            },
+            outcomes: {
+              passed: {
+                transition: {
+                  type: "terminal",
+                  status: "completed",
+                  summary: "High risk PR passed CI.",
+                  outputs: [
+                    {
+                      name: "published_sha",
+                      value: {
+                        kind: "ref",
+                        source: "stage_output",
+                        stage: "publish_pr",
+                        field: "headSha",
+                      },
+                    },
+                  ],
+                },
+              },
+              failed: { transition: { type: "terminal", status: "failed" } },
+            },
+          },
+        ],
+      });
+
+      const parsedV2 = parseWorkflowYaml(v2Yaml);
+      expect(parsedV2.version).toBe(2);
+
+      const savedV2 = saveWorkflowConfig(dir, { id: "typed-cond", yaml: v2Yaml });
+      expect(savedV2.workflow.version).toBe(2);
+
+      // 4. Rejects saving version 1 over existing version 2 Workflow
+      expect(() =>
+        saveWorkflowConfig(dir, {
+          id: "typed-cond",
+          yaml: `
+version: 1
+id: typed-cond
+name: Downgraded
+start_stage: only
+stages:
+  - id: only
+    name: Only
+    kind: agent
+    agent: fullstack
+    instructions: Work
+    outcomes:
+      done:
+        transition:
+          type: terminal
+          status: completed
+`,
+        }),
+      ).toThrow(/version 2/i);
+
+      // 5. Condition simulation: absent optional note evaluates false, multi-rule 'any' wins first
+      const simHigh = simulateWorkflow(
+        parsedV2,
+        { agents: cfg.agents, guardrails: cfg.factory.guardrails },
+        {
+          stageOutputs: {
+            score_task: { risk_score: 90, severity: "low" },
+          },
+        },
+      );
+      expect(simHigh.valid).toBe(true);
+      expect(simHigh.completed).toBe(true);
+      expect(simHigh.steps.map((s) => `${s.stageId}:${s.outcome}`)).toEqual([
+        "score_task:done",
+        "route_risk:high_risk",
+        "publish_pr:published",
+        "wait_ci:passed",
+      ]);
+      expect(simHigh.terminalOutputs?.["published_sha"]).toBe("simulated-head-sha");
+
+      const simOtherwise = simulateWorkflow(
+        parsedV2,
+        { agents: cfg.agents, guardrails: cfg.factory.guardrails },
+        {
+          stageOutputs: {
+            score_task: { risk_score: 10, severity: "low" },
+          },
+        },
+      );
+      expect(simOtherwise.steps.map((s) => `${s.stageId}:${s.outcome}`)).toEqual([
+        "score_task:done",
+        "route_risk:otherwise",
+      ]);
+      expect(simOtherwise.terminalSummary).toBe("Low risk fast path.");
+
+      // 6. Rejects unknown reference, incompatible type, and skippable source without optional/fallback
+      const badBindings = parseWorkflowYaml(`
+version: 2
+id: bad-bindings
+name: Bad Bindings
+start_stage: entry
+stages:
+  - id: entry
+    name: Entry
+    kind: agent
+    agent: fullstack
+    instructions: Entry
+    outputs:
+      - name: count
+        type: number
+        required: true
+    outcomes:
+      fast:
+        transition:
+          type: stage
+          stage: consumer
+      via_mid:
+        transition:
+          type: stage
+          stage: mid
+  - id: mid
+    name: Mid
+    kind: action
+    action: publish_or_sync_pr
+    inputs:
+      mode: draft
+    outcomes:
+      published:
+        transition:
+          type: stage
+          stage: consumer
+  - id: consumer
+    name: Consumer
+    kind: condition
+    inputs:
+      pr_sha:
+        type: text
+        required: true
+        value:
+          kind: ref
+          source: stage_output
+          stage: mid
+          field: headSha
+      bad_num:
+        type: boolean
+        required: true
+        value:
+          kind: ref
+          source: stage_output
+          stage: entry
+          field: count
+      missing_field:
+        type: text
+        required: true
+        value:
+          kind: ref
+          source: stage_output
+          stage: entry
+          field: does_not_exist
+    branches: []
+    otherwise:
+      transition:
+        type: terminal
+        status: completed
+`);
+      const badVal = validateWorkflow(badBindings, {
+        agents: cfg.agents,
+        guardrails: cfg.factory.guardrails,
+      });
+      expect(badVal.valid).toBe(false);
+      expect(badVal.errors.some((e) => e.code === "skippable_binding_source")).toBe(true);
+      expect(badVal.errors.some((e) => e.code === "incompatible_binding_type")).toBe(true);
+      expect(badVal.errors.some((e) => e.code === "unknown_output_field")).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("migrates built-in Playbooks and Trigger references and blocks cutover with active Playbook Runs", () => {
     const dir = mkdtempSync(join(tmpdir(), "animus-wf-migrate-"));
     try {

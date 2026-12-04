@@ -576,6 +576,8 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         workflowId?: string;
         stageOutcomes?: Record<string, string | string[]>;
         escalationChoices?: Record<string, string | string[]>;
+        stageOutputs?: Record<string, Record<string, unknown>>;
+        triggerData?: Record<string, unknown>;
         maxSteps?: number;
       };
       const { definition } = parseWorkflowPayload(body, config);
@@ -590,6 +592,8 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         {
           stageOutcomes: body.stageOutcomes,
           escalationChoices: body.escalationChoices,
+          stageOutputs: body.stageOutputs,
+          triggerData: body.triggerData,
           maxSteps: body.maxSteps,
         },
       );
@@ -779,15 +783,19 @@ export async function startAnimusDaemon(options: StartDaemonOptions = {}): Promi
         factory: string;
         prompt: string;
         workflow?: string;
-        triggerType?: "manual" | "github_poll" | "cron";
+        triggerType?: "manual" | "github_poll" | "cron" | "webhook";
+        triggerId?: string;
         externalRef?: string;
+        triggerMetadata?: Record<string, unknown>;
       };
       const run = engine.startRun({
         factoryIdOrName: body.factory,
         prompt: body.prompt,
         workflow: body.workflow,
         triggerType: body.triggerType ?? "manual",
+        triggerId: body.triggerId,
         externalRef: body.externalRef,
+        triggerMetadata: body.triggerMetadata,
       });
       return c.json({ run }, 201);
     } catch (error) {

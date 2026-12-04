@@ -1183,6 +1183,8 @@ export function createCliProgram(): Command {
     .option("-f, --factory <factory>", "Factory id, name, or path")
     .option("--outcomes <json>", "JSON map of stageId -> outcome or outcome[]")
     .option("--choices <json>", "JSON map of stageId -> escalation choiceId")
+    .option("--outputs <json>", "JSON map of stageId -> simulated stage output object")
+    .option("--trigger <json>", "JSON object of initial trigger data")
     .action(async (workflowId: string, opts) => {
       const factoryArg = detectCurrentFactoryArg(opts.factory);
       const { client } = await ensureDaemon();
@@ -1193,6 +1195,12 @@ export function createCliProgram(): Command {
           : undefined,
         escalationChoices: opts.choices
           ? (JSON.parse(opts.choices) as Record<string, string | string[]>)
+          : undefined,
+        stageOutputs: opts.outputs
+          ? (JSON.parse(opts.outputs) as Record<string, Record<string, unknown>>)
+          : undefined,
+        triggerData: opts.trigger
+          ? (JSON.parse(opts.trigger) as Record<string, unknown>)
           : undefined,
       });
       for (const step of res.steps) {

@@ -75,6 +75,13 @@ export class TriggerScheduler {
                     triggerId: trigger.id,
                     externalRef,
                     workflow: trigger.workflow,
+                    triggerMetadata: {
+                      repo: trigger.repo,
+                      issue_number: issue.number,
+                      issue_title: issue.title,
+                      issue_url: issue.htmlUrl,
+                      labels: issue.labels.join(", "),
+                    },
                   });
                 },
                 onMergeComment: (comment, externalRef) => {
@@ -91,6 +98,12 @@ export class TriggerScheduler {
                     triggerType: "github_poll",
                     triggerId: trigger.id,
                     externalRef,
+                    triggerMetadata: {
+                      repo: trigger.repo,
+                      pr_number: comment.prNumber,
+                      pr_url: comment.prHtmlUrl,
+                      author: comment.authorLogin,
+                    },
                   });
                 },
               })
@@ -113,6 +126,9 @@ export class TriggerScheduler {
                 triggerType: "cron",
                 triggerId: trigger.id,
                 workflow: trigger.workflow,
+                triggerMetadata: {
+                  schedule: trigger.schedule,
+                },
               });
             }
           });

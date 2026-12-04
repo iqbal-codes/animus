@@ -57,9 +57,11 @@ import {
   type ActionStage,
   type AgentStage,
   type WorkflowStage,
+  type WorkflowTransitionTarget,
   type WorkflowYaml,
 } from "../workflows/schema.ts";
 import {
+  buildWorkflowValueContext,
   captureWorkspaceSnapshot,
   createInitialWorkflowState,
   evaluateWorkflowTransition,
@@ -67,10 +69,12 @@ import {
   getWorkflowStage,
   parseWorkflowState,
   reconcileInterruptedStage,
+  resolveActionStageInputs,
   resolveAgentStagePrompt,
   type PendingWorkflowEscalation,
   type WorkflowRuntimeState,
 } from "../workflows/runner.ts";
+import { evaluateConditionStage, validateStructuredAgentOutput } from "../workflows/condition.ts";
 import type { WorkspaceHookSupervisor } from "../workspace/hooks.ts";
 import type { GitWorktreeManager } from "../workspace/worktree.ts";
 
@@ -97,6 +101,7 @@ export interface StartRunInput {
   triggerId?: string;
   externalRef?: string;
   workflow?: string;
+  triggerMetadata?: Record<string, unknown>;
 }
 
 export interface WebhookTriggerInput {
@@ -168,6 +173,7 @@ export interface RunInspection {
   envState: RunRow["envState"];
   artifacts: ArtifactRow[];
   pendingApprovals: ApprovalRow[];
+  approvals: ApprovalRow[];
   telemetry: RunTelemetryRow | null;
   guardrails: GuardrailsConfig | null;
   workflow: {
@@ -784,6 +790,12 @@ export class RunEngine {
       prState: run.prState,
       envState: run.envState,
       pendingApprovals: this.getPendingApprovals(runId),
+      approvals: this.deps.animusDb.db
+        .select()
+        .from(approvalsTable)
+        .where(eq(approvalsTable.runId, runId))
+        .orderBy(asc(approvalsTable.createdAt))
+        .all(),
       telemetry: this.getRunTelemetry(runId),
       guardrails: config?.factory.guardrails ?? null,
       workflow: {
@@ -826,6 +838,13 @@ export class RunEngine {
 
     const runId = `run_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const now = new Date().toISOString();
+    const triggerData: Record<string, unknown> = {
+      prompt: input.prompt,
+      trigger_type: input.triggerType ?? "manual",
+      ...(input.triggerId ? { trigger_id: input.triggerId } : {}),
+      ...(input.externalRef ? { external_ref: input.externalRef } : {}),
+      ...(input.triggerMetadata ?? {}),
+    };
 
     this.deps.animusDb.sqlite
       .transaction(() => {
@@ -842,7 +861,7 @@ export class RunEngine {
             envState: "torn_down",
             executionMode: "intake",
             preferredWorkflow: input.workflow ?? null,
-            workflowStateJson: JSON.stringify(createInitialWorkflowState()),
+            workflowStateJson: JSON.stringify(createInitialWorkflowState(triggerData)),
             createdAt: now,
             lastActivityAt: now,
           })
@@ -907,6 +926,10 @@ export class RunEngine {
       triggerId: trigger.id,
       externalRef: formatted.externalRef,
       workflow: trigger.workflow,
+      triggerMetadata: {
+        source: trigger.source,
+        payload: input.payload,
+      },
     });
   }
 
@@ -2637,6 +2660,7 @@ export class RunEngine {
     let outcome: TurnOutcome | undefined;
     let workflowStarted = false;
     let acceptedStageOutcome: TurnResult["stageOutcome"] | undefined;
+    let stageOutcomeValidationError: string | undefined;
     let permissionDenial: string | undefined;
     let completionBlocker: string | undefined;
     let budgetExceeded: string | undefined;
@@ -2936,7 +2960,8 @@ export class RunEngine {
               };
             }
             const { sourceFile: _sf, yaml: _yml, ...frozenDef } = found;
-            const initialState = createInitialWorkflowState();
+            const prevState = parseWorkflowState(currentRun.workflowStateJson);
+            const initialState = createInitialWorkflowState(prevState.triggerData);
             const now = new Date().toISOString();
             this.deps.animusDb.db
               .update(runsTable)
@@ -3013,6 +3038,22 @@ export class RunEngine {
                   };
                 }
               }
+              if (wfStage.outputs && wfStage.outputs.length > 0) {
+                const outputErrors = validateStructuredAgentOutput(
+                  wfStage.outputs,
+                  args.data,
+                  this.deps.artifacts.listForRun(runId),
+                );
+                if (outputErrors.length > 0) {
+                  stageOutcomeValidationError = outputErrors.join(" ");
+                  return {
+                    accepted: false,
+                    outcome: args.outcome,
+                    reason: stageOutcomeValidationError,
+                  };
+                }
+              }
+              stageOutcomeValidationError = undefined;
               acceptedStageOutcome = {
                 outcome: args.outcome,
                 summary: args.summary,
@@ -3395,7 +3436,9 @@ export class RunEngine {
     return {
       outputText,
       createdArtifactIds: [...createdArtifactIds],
-      errorMessage: workflowStarted ? undefined : errorMessage,
+      errorMessage: workflowStarted
+        ? undefined
+        : (errorMessage ?? (!acceptedStageOutcome ? stageOutcomeValidationError : undefined)),
       workflowStarted,
       stageOutcome: acceptedStageOutcome,
       settlementSummary:
@@ -4239,8 +4282,98 @@ Run ID: ${params.runId}`,
       return;
     }
 
+    if (stage.kind === "condition") {
+      const runArtifacts = this.deps.artifacts.listForRun(run.id);
+      const valueCtx = buildWorkflowValueContext(run, state, runArtifacts);
+      const condRes = evaluateConditionStage(stage, valueCtx);
+
+      this.deps.animusDb.sqlite
+        .transaction(() => {
+          this.deps.animusDb.db
+            .insert(workflowStageRunsTable)
+            .values({
+              id: stageRunId,
+              runId: run.id,
+              ordinal,
+              stageId: stage.id,
+              stageName: stage.name,
+              kind: "condition",
+              executorRef: "condition",
+              attempt,
+              status: "running",
+              inputsJson: JSON.stringify(condRes.resolvedInputs),
+              preSnapshotJson: JSON.stringify(preSnapshot),
+              startedAt: now,
+            })
+            .run();
+          this.deps.animusDb.db
+            .update(runsTable)
+            .set({ currentStageAttempt: attempt, lastActivityAt: now })
+            .where(eq(runsTable.id, run.id))
+            .run();
+        })
+        .immediate();
+
+      this.emitRunEvent(run.id, "workflow_stage_started", {
+        stageRunId,
+        stageId: stage.id,
+        stageName: stage.name,
+        kind: "condition",
+        executorRef: "condition",
+        attempt,
+        ordinal,
+      });
+
+      const stageRunRow = this.deps.animusDb.db
+        .select()
+        .from(workflowStageRunsTable)
+        .where(eq(workflowStageRunsTable.id, stageRunId))
+        .get()!;
+
+      if (condRes.kind === "error") {
+        await this.finalizeStageFailure(run.id, stageRunId, condRes.errorMessage);
+        this.kick(run.id);
+        return;
+      }
+
+      const condOutput = {
+        branch: condRes.branchId,
+        branchLabel: condRes.branchLabel,
+        evaluatedBranches: condRes.evaluatedBranches,
+      };
+      state.stageOutputs[stage.id] = {
+        outcome: condRes.branchId,
+        output: condOutput,
+        evidence: { resolvedInputs: condRes.resolvedInputs },
+        attempt,
+      };
+
+      await this.applyTransitionDirective({
+        context,
+        stage,
+        stageRun: stageRunRow,
+        outcome: condRes.branchId,
+        output: condOutput,
+        evidence: { resolvedInputs: condRes.resolvedInputs },
+        artifactIds: [],
+        transition: condRes.transition,
+        state,
+        stageStatus: "completed",
+      });
+      this.kick(run.id);
+      return;
+    }
+
     // Action Stage
     const actionStage: ActionStage = stage;
+    const runArtifacts = this.deps.artifacts.listForRun(run.id);
+    const resolvedActionInputs = resolveActionStageInputs(
+      actionStage,
+      run,
+      state,
+      this.deps.artifacts,
+      runArtifacts,
+    );
     this.deps.animusDb.sqlite
       .transaction(() => {
         this.deps.animusDb.db
@@ -4255,7 +4388,7 @@ Run ID: ${params.runId}`,
             executorRef: actionStage.action,
             attempt,
             status: "running",
-            inputsJson: JSON.stringify(actionStage.inputs),
+            inputsJson: JSON.stringify(resolvedActionInputs),
             preSnapshotJson: JSON.stringify(preSnapshot),
             startedAt: now,
           })
@@ -4293,6 +4426,7 @@ Run ID: ${params.runId}`,
           state: parseWorkflowState(latestRun.workflowStateJson),
           artifacts: this.deps.artifacts,
           delivery: this.delivery,
+          resolvedInputs: resolvedActionInputs,
           ciPollIntervalMs: this.deps.ciPollIntervalMs,
           abortSignal: controller.signal,
         });
@@ -4336,6 +4470,10 @@ Run ID: ${params.runId}`,
     const stage = getWorkflowStage(workflow, stageRun.stageId);
     if (!stage) return;
 
+    if (stage.kind === "condition") {
+      return;
+    }
+
     const outcomeSpec = stage.outcomes[result.outcome];
     if (!outcomeSpec) {
       await this.finalizeStageFailure(
@@ -4344,6 +4482,18 @@ Run ID: ${params.runId}`,
         `Stage "${stage.id}" produced undeclared outcome "${result.outcome}".`,
       );
       return;
+    }
+
+    if (stage.kind === "agent" && stage.outputs && stage.outputs.length > 0) {
+      const outputErrors = validateStructuredAgentOutput(
+        stage.outputs,
+        result.output,
+        this.deps.artifacts.listForRun(runId),
+      );
+      if (outputErrors.length > 0) {
+        await this.finalizeStageFailure(runId, stageRunId, outputErrors.join(" "));
+        return;
+      }
     }
 
     const state = parseWorkflowState(run.workflowStateJson);
@@ -4447,7 +4597,7 @@ Run ID: ${params.runId}`,
     output: Record<string, unknown>;
     evidence: Record<string, unknown>;
     artifactIds: string[];
-    transition: WorkflowStage["outcomes"][string]["transition"];
+    transition: WorkflowTransitionTarget;
     state: WorkflowRuntimeState;
     stageStatus: "completed" | "failed";
     errorMessage?: string;
@@ -4476,6 +4626,7 @@ Run ID: ${params.runId}`,
       run,
       guardrails: config.factory.guardrails,
       artifactIds,
+      artifacts: this.deps.artifacts.listForRun(run.id),
     });
 
     if (evaluation.kind === "terminal" && evaluation.status === "completed" && run.worktreePath) {
@@ -4608,9 +4759,19 @@ Run ID: ${params.runId}`,
     } else if (evaluation.kind === "terminal") {
       if (evaluation.status === "completed") {
         this.recordSettlement(run.id, config, evaluation.summary, "verified");
-        this.emitRunEvent(run.id, "workflow_completed", { summary: evaluation.summary });
+        this.emitRunEvent(run.id, "workflow_completed", {
+          summary: evaluation.summary,
+          ...(evaluation.state.terminalOutputs
+            ? { outputs: evaluation.state.terminalOutputs }
+            : {}),
+        });
       } else {
-        this.emitRunEvent(run.id, "workflow_failed", { summary: evaluation.summary });
+        this.emitRunEvent(run.id, "workflow_failed", {
+          summary: evaluation.summary,
+          ...(evaluation.state.terminalOutputs
+            ? { outputs: evaluation.state.terminalOutputs }
+            : {}),
+        });
         this.emitRunEvent(run.id, "run_failed", { error: evaluation.summary });
       }
     }

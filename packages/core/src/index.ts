@@ -5,6 +5,7 @@ export * from "./config/writer.ts";
 export * from "./config/presets.ts";
 export * from "./workflows/schema.ts";
 export * from "./workflows/actions.ts";
+export * from "./workflows/condition.ts";
 export * from "./workflows/validator.ts";
 export * from "./workflows/simulator.ts";
 export * from "./workflows/templates.ts";

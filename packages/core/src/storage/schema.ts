@@ -316,7 +316,7 @@ export const workflowStageRunsTable = sqliteTable(
     ordinal: integer("ordinal").notNull(),
     stageId: text("stage_id").notNull(),
     stageName: text("stage_name").notNull(),
-    kind: text("kind", { enum: ["agent", "action"] }).notNull(),
+    kind: text("kind", { enum: ["agent", "action", "condition"] }).notNull(),
     executorRef: text("executor_ref").notNull(),
     attempt: integer("attempt").notNull().default(1),
     status: text("status", {

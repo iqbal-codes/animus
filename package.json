@@ -49,6 +49,7 @@
     "test:core": "bun test ./packages/core/tests ./apps/cli/tests",
     "test:integration": "bun scripts/test-integration.ts",
     "test:browser:customers": "bun scripts/test-browser-customers.ts",
+    "test:browser:workflows": "bun scripts/test-browser-workflows.ts",
     "test:xlsx:interop": "bun scripts/test-xlsx-interop.ts",
     "lint": "vp lint",
     "format": "vp fmt",

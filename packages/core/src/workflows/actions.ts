@@ -1,14 +1,32 @@
 import { z } from "zod";
 import { artifactKindSchema } from "../config/schema.ts";
-import { BUILTIN_ACTION_IDS, type BuiltinActionId } from "./schema.ts";
+import {
+  BUILTIN_ACTION_IDS,
+  isWorkflowValueRef,
+  workflowValueRefSchema,
+  type BuiltinActionId,
+  type WorkflowValueType,
+} from "./schema.ts";
 
 export interface BuiltinActionFieldDescriptor {
   name: string;
   label: string;
   type: "string" | "enum" | "number" | "boolean" | "textarea";
+  valueType: WorkflowValueType;
+  artifactKind?: string;
   required?: boolean;
   options?: string[];
   defaultValue?: unknown;
+  description: string;
+}
+
+export interface BuiltinActionOutputFieldDescriptor {
+  name: string;
+  label: string;
+  type: WorkflowValueType;
+  options?: string[];
+  artifactKind?: string;
+  required?: boolean;
   description: string;
 }
 
@@ -23,43 +41,75 @@ export interface BuiltinActionDescriptor {
   name: string;
   description: string;
   inputFields: BuiltinActionFieldDescriptor[];
+  outputFields: BuiltinActionOutputFieldDescriptor[];
   outcomes: BuiltinActionOutcomeDescriptor[];
   validateInputs: (inputs: Record<string, unknown>) => string[];
 }
 
+function literalOrRef<T extends z.ZodTypeAny>(schema: T) {
+  return z.union([schema, workflowValueRefSchema]);
+}
+
 const publishOrSyncPrInputsSchema = z.object({
-  mode: z.enum(["draft", "sync", "ready"]).default("draft"),
-  upload_evidence: z.boolean().default(false),
+  mode: literalOrRef(z.enum(["draft", "sync", "ready"])).default("draft"),
+  upload_evidence: literalOrRef(z.boolean()).default(false),
 });
 
 const waitForCiInputsSchema = z.object({
-  pr_number: z.union([z.number().int().positive(), z.string().min(1)]).optional(),
-  commit_sha: z.string().min(1).optional(),
-  timeout_seconds: z.number().int().positive().default(900),
-  poll_interval_seconds: z.number().positive().default(15),
+  pr_number: literalOrRef(z.union([z.number().int().positive(), z.string().min(1)])).optional(),
+  commit_sha: literalOrRef(z.string().min(1)).optional(),
+  timeout_seconds: literalOrRef(z.number().int().positive()).default(900),
+  poll_interval_seconds: literalOrRef(z.number().positive()).default(15),
 });
 
 const postPrCommentInputsSchema = z
   .object({
-    pr_number: z.union([z.number().int().positive(), z.string().min(1)]).optional(),
-    template: z.string().min(1).optional(),
-    artifact_kind: artifactKindSchema.optional(),
-    artifact_id: z.string().min(1).optional(),
+    pr_number: literalOrRef(z.union([z.number().int().positive(), z.string().min(1)])).optional(),
+    template: literalOrRef(z.string().min(1)).optional(),
+    artifact_kind: literalOrRef(artifactKindSchema).optional(),
+    artifact_id: literalOrRef(z.string().min(1)).optional(),
   })
-  .refine((val) => Boolean(val.template || val.artifact_kind || val.artifact_id), {
-    message: "Provide at least one of template, artifact_kind, or artifact_id.",
-  });
+  .refine(
+    (val) =>
+      Boolean(
+        val.template !== undefined ||
+        val.artifact_kind !== undefined ||
+        val.artifact_id !== undefined,
+      ),
+    {
+      message: "Provide at least one of template, artifact_kind, or artifact_id.",
+    },
+  );
 
 const submitPrReviewInputsSchema = z.object({
-  pr_number: z.union([z.number().int().positive(), z.string().min(1)]).optional(),
-  artifact_kind: artifactKindSchema.default("review_handoff"),
-  artifact_id: z.string().min(1).optional(),
+  pr_number: literalOrRef(z.union([z.number().int().positive(), z.string().min(1)])).optional(),
+  artifact_kind: literalOrRef(artifactKindSchema).default("review_handoff"),
+  artifact_id: literalOrRef(z.string().min(1)).optional(),
 });
 
 function formatZodIssues(error: z.ZodError): string[] {
   return error.issues.map((issue) =>
     issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message,
   );
+}
+
+function validateWithSchema(
+  schema: z.ZodType<Record<string, unknown>>,
+  inputs: Record<string, unknown>,
+): string[] {
+  const res = schema.safeParse(inputs);
+  if (!res.success) return formatZodIssues(res.error);
+  for (const [key, val] of Object.entries(inputs)) {
+    if (
+      isWorkflowValueRef(val) &&
+      val.kind === "ref" &&
+      val.source === "stage_output" &&
+      !val.stage
+    ) {
+      return [`${key}: stage_output reference requires a stage ID.`];
+    }
+  }
+  return [];
 }
 
 export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> = {
@@ -73,6 +123,7 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
         name: "mode",
         label: "Publish Mode",
         type: "enum",
+        valueType: "enum",
         options: ["draft", "sync", "ready"],
         defaultValue: "draft",
         description: "Create a draft PR, sync updates/body, or promote an existing draft PR ready.",
@@ -81,8 +132,54 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
         name: "upload_evidence",
         label: "Upload Evidence Artifacts",
         type: "boolean",
+        valueType: "boolean",
         defaultValue: false,
         description: "Upload binary screencapture Artifacts to the configured evidence branch.",
+      },
+    ],
+    outputFields: [
+      {
+        name: "prNumber",
+        label: "PR Number",
+        type: "number",
+        required: true,
+        description: "Published or synced pull request number.",
+      },
+      {
+        name: "prUrl",
+        label: "PR URL",
+        type: "text",
+        required: true,
+        description: "GitHub URL for the pull request.",
+      },
+      {
+        name: "prState",
+        label: "PR State",
+        type: "enum",
+        options: ["draft", "open"],
+        required: true,
+        description: "Pull request draft/open state.",
+      },
+      {
+        name: "isDraft",
+        label: "Is Draft",
+        type: "boolean",
+        required: true,
+        description: "Whether the pull request is currently a draft.",
+      },
+      {
+        name: "headSha",
+        label: "Head Commit SHA",
+        type: "text",
+        required: true,
+        description: "Commit SHA published to the pull request head.",
+      },
+      {
+        name: "uploadedEvidence",
+        label: "Uploaded Evidence Count",
+        type: "number",
+        required: true,
+        description: "Count of screencapture evidence files uploaded.",
       },
     ],
     outcomes: [
@@ -92,10 +189,7 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
         required: true,
       },
     ],
-    validateInputs: (inputs) => {
-      const res = publishOrSyncPrInputsSchema.safeParse(inputs);
-      return res.success ? [] : formatZodIssues(res.error);
-    },
+    validateInputs: (inputs) => validateWithSchema(publishOrSyncPrInputsSchema, inputs),
   },
   wait_for_ci: {
     id: "wait_for_ci",
@@ -107,19 +201,22 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
         name: "commit_sha",
         label: "Commit SHA",
         type: "string",
+        valueType: "text",
         description:
-          "Commit SHA (or template like {{stages.publish_pr.output.headSha}}) to verify. Defaults to the latest published PR head.",
+          "Commit SHA (or binding to Publish PR.headSha) to verify. Defaults to the latest published PR head.",
       },
       {
         name: "pr_number",
         label: "PR Number",
         type: "string",
+        valueType: "number",
         description: "Optional PR number override; defaults to the Run's PR.",
       },
       {
         name: "timeout_seconds",
         label: "Timeout (seconds)",
         type: "number",
+        valueType: "number",
         defaultValue: 900,
         description: "Maximum seconds to wait before returning timed_out.",
       },
@@ -127,8 +224,40 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
         name: "poll_interval_seconds",
         label: "Poll Interval (seconds)",
         type: "number",
+        valueType: "number",
         defaultValue: 15,
         description: "Polling cadence for GitHub check rollup inspection.",
+      },
+    ],
+    outputFields: [
+      {
+        name: "commitSha",
+        label: "Verified Commit SHA",
+        type: "text",
+        required: true,
+        description: "Expected commit SHA checked against GitHub.",
+      },
+      {
+        name: "headSha",
+        label: "Observed Head SHA",
+        type: "text",
+        required: true,
+        description: "Observed PR head SHA when checks concluded.",
+      },
+      {
+        name: "summary",
+        label: "CI Summary",
+        type: "text",
+        required: true,
+        description: "Human-readable CI verification summary.",
+      },
+      {
+        name: "artifactId",
+        label: "CI Report Artifact",
+        type: "artifact",
+        artifactKind: "ci_report",
+        required: true,
+        description: "Generated ci_report Artifact ID.",
       },
     ],
     outcomes: [
@@ -151,10 +280,7 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
         description: "The PR head commit changed away from the supplied commit SHA.",
       },
     ],
-    validateInputs: (inputs) => {
-      const res = waitForCiInputsSchema.safeParse(inputs);
-      return res.success ? [] : formatZodIssues(res.error);
-    },
+    validateInputs: (inputs) => validateWithSchema(waitForCiInputsSchema, inputs),
   },
   post_pr_comment: {
     id: "post_pr_comment",
@@ -166,6 +292,7 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
         name: "template",
         label: "Comment Template",
         type: "textarea",
+        valueType: "text",
         description:
           "Markdown comment template supporting {{stages.<id>.output.<field>}}, {{run.id}}, and {{artifacts.<kind>.content}}.",
       },
@@ -173,19 +300,52 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
         name: "artifact_kind",
         label: "Artifact Kind",
         type: "string",
+        valueType: "text",
         description: "Optional Artifact kind whose latest text content is posted as the comment.",
       },
       {
         name: "artifact_id",
         label: "Artifact ID",
         type: "string",
-        description: "Optional specific Artifact ID (or template) to post.",
+        valueType: "artifact",
+        description: "Optional specific Artifact ID (or binding) to post.",
       },
       {
         name: "pr_number",
         label: "PR Number",
         type: "string",
+        valueType: "number",
         description: "Optional PR number override; defaults to the Run's PR.",
+      },
+    ],
+    outputFields: [
+      {
+        name: "commentId",
+        label: "Comment ID",
+        type: "number",
+        required: true,
+        description: "GitHub comment identifier.",
+      },
+      {
+        name: "commentUrl",
+        label: "Comment URL",
+        type: "text",
+        required: true,
+        description: "GitHub URL for the posted comment.",
+      },
+      {
+        name: "prNumber",
+        label: "PR Number",
+        type: "number",
+        required: true,
+        description: "Pull request number commented on.",
+      },
+      {
+        name: "deduplicated",
+        label: "Deduplicated",
+        type: "boolean",
+        required: true,
+        description: "Whether an existing marker comment was reused.",
       },
     ],
     outcomes: [
@@ -195,10 +355,7 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
         required: true,
       },
     ],
-    validateInputs: (inputs) => {
-      const res = postPrCommentInputsSchema.safeParse(inputs);
-      return res.success ? [] : formatZodIssues(res.error);
-    },
+    validateInputs: (inputs) => validateWithSchema(postPrCommentInputsSchema, inputs),
   },
   submit_pr_review: {
     id: "submit_pr_review",
@@ -210,6 +367,7 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
         name: "artifact_kind",
         label: "Review Artifact Kind",
         type: "string",
+        valueType: "text",
         defaultValue: "review_handoff",
         description: "Artifact kind carrying the review verdict and inline comments.",
       },
@@ -217,13 +375,54 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
         name: "artifact_id",
         label: "Review Artifact ID",
         type: "string",
+        valueType: "artifact",
+        artifactKind: "review_handoff",
         description: "Optional specific review Artifact ID override.",
       },
       {
         name: "pr_number",
         label: "PR Number",
         type: "string",
+        valueType: "number",
         description: "Optional PR number override; defaults to the Run's PR.",
+      },
+    ],
+    outputFields: [
+      {
+        name: "reviewId",
+        label: "Review ID",
+        type: "number",
+        required: false,
+        description: "Submitted GitHub PR review ID.",
+      },
+      {
+        name: "reviewUrl",
+        label: "Review URL",
+        type: "text",
+        required: false,
+        description: "GitHub URL for the submitted PR review.",
+      },
+      {
+        name: "verdict",
+        label: "Review Verdict",
+        type: "text",
+        required: false,
+        description: "Review verdict from review_handoff metadata.",
+      },
+      {
+        name: "reviewedCommit",
+        label: "Reviewed Commit",
+        type: "text",
+        required: false,
+        description: "Commit SHA covered by the submitted review.",
+      },
+      {
+        name: "artifactId",
+        label: "Artifact ID",
+        type: "artifact",
+        artifactKind: "review_handoff",
+        required: false,
+        description: "Source review Artifact ID.",
       },
     ],
     outcomes: [
@@ -237,10 +436,7 @@ export const BUILTIN_ACTIONS: Record<BuiltinActionId, BuiltinActionDescriptor> =
         description: "PR head moved since the review Artifact's reviewed_commit.",
       },
     ],
-    validateInputs: (inputs) => {
-      const res = submitPrReviewInputsSchema.safeParse(inputs);
-      return res.success ? [] : formatZodIssues(res.error);
-    },
+    validateInputs: (inputs) => validateWithSchema(submitPrReviewInputsSchema, inputs),
   },
 };
 

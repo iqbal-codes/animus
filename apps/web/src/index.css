@@ -1,1 +1,38 @@
 @import "@animus/ui/globals.css";
+@import "@xyflow/react/dist/style.css";
+
+.react-flow {
+  --xy-background-color-default: transparent;
+  --xy-node-color-default: var(--foreground);
+  --xy-node-border-default: 1px solid var(--border);
+  --xy-node-background-color-default: var(--card);
+  --xy-edge-stroke-default: var(--muted-foreground);
+  --xy-edge-label-color-default: var(--foreground);
+  --xy-edge-label-background-color-default: var(--popover);
+  --xy-controls-button-background-color-default: var(--card);
+  --xy-controls-button-color-default: var(--foreground);
+  --xy-controls-button-border-color-default: var(--border);
+  --xy-minimap-background-color-default: var(--card);
+}
+
+.react-flow__node-input,
+.react-flow__node-output,
+.react-flow__node-default {
+  width: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+}
+
+[data-workflow-space-panning]
+  :is(
+    .react-flow__node,
+    .react-flow__node *,
+    .react-flow__edge,
+    .react-flow__edge *,
+    .react-flow__nodesselection-rect
+  ) {
+  pointer-events: none !important;
+}

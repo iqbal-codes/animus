@@ -126,11 +126,13 @@ const newRunSchema = z.object({
 export function NewRunDialogForm({
   factories,
   defaultFactoryId,
+  defaultWorkflowId,
   onClose,
   onLaunched,
 }: {
   factories: AnimusFactory[];
   defaultFactoryId: string;
+  defaultWorkflowId?: string;
   onClose: () => void;
   onLaunched: (runId: string) => void;
 }) {
@@ -140,7 +142,7 @@ export function NewRunDialogForm({
     defaultValues: {
       factoryId:
         factories.find((factory) => factory.id === defaultFactoryId)?.id ?? factories[0]?.id ?? "",
-      workflowId: "",
+      workflowId: defaultWorkflowId ?? "",
       prompt: "",
     },
     validators: { onSubmit: newRunSchema },

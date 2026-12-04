@@ -252,6 +252,7 @@ export interface AnimusRunInspection {
   envState: AnimusEnvironmentState;
   artifacts: AnimusArtifact[];
   pendingApprovals: AnimusApproval[];
+  approvals?: AnimusApproval[];
   telemetry: AnimusTelemetry | null;
   guardrails: AnimusGuardrails | null;
   workflow: AnimusRunWorkflowInspection;
@@ -466,16 +467,77 @@ export interface AnimusArtifactAssertion {
   metadata_equals?: Record<string, unknown>;
 }
 
+export type AnimusWorkflowValueType = "text" | "number" | "boolean" | "enum" | "artifact";
+export type AnimusConditionOperator = "eq" | "neq" | "gt" | "gte" | "lt" | "lte";
+export type AnimusWorkflowLiteralValue = string | number | boolean;
+
+export type AnimusWorkflowValueRef =
+  | { kind: "literal"; value: AnimusWorkflowLiteralValue }
+  | {
+      kind: "ref";
+      source: "run_input" | "trigger" | "stage_output" | "artifact" | "clarification";
+      stage?: string;
+      field?: string;
+      artifact_kind?: string;
+      optional?: boolean;
+      fallback?: AnimusWorkflowLiteralValue;
+    };
+
 export type AnimusWorkflowInputBinding =
-  | { source: "run_input"; as?: string }
-  | { source: "stage_output"; stage: string; field?: string; as?: string; optional?: boolean }
+  | {
+      source: "run_input";
+      field?: "prompt" | "trigger_type" | "trigger_id" | "external_ref";
+      as?: string;
+      type?: AnimusWorkflowValueType;
+      fallback?: AnimusWorkflowLiteralValue;
+    }
+  | {
+      source: "trigger";
+      field?: string;
+      as?: string;
+      type?: AnimusWorkflowValueType;
+      optional?: boolean;
+      fallback?: AnimusWorkflowLiteralValue;
+    }
+  | {
+      source: "stage_output";
+      stage: string;
+      field?: string;
+      as?: string;
+      type?: AnimusWorkflowValueType;
+      optional?: boolean;
+      fallback?: AnimusWorkflowLiteralValue;
+    }
   | { source: "artifact"; kind: string; as?: string; optional?: boolean }
-  | { source: "clarification"; as?: string; optional?: boolean };
+  | { source: "clarification"; as?: string; optional?: boolean; fallback?: string }
+  | {
+      source: "literal";
+      value: AnimusWorkflowLiteralValue;
+      as?: string;
+      type?: AnimusWorkflowValueType;
+    };
+
+export interface AnimusAgentOutputField {
+  name: string;
+  label?: string;
+  type: AnimusWorkflowValueType;
+  options?: string[];
+  artifact_kind?: string;
+  required?: boolean;
+  description?: string;
+}
+
+export interface AnimusTerminalOutputBinding {
+  name: string;
+  label?: string;
+  value: AnimusWorkflowValueRef;
+}
 
 export interface AnimusTerminalTransition {
   type: "terminal";
   status: "completed" | "failed";
   summary?: string;
+  outputs?: AnimusTerminalOutputBinding[];
 }
 
 export interface AnimusEscalationOption {
@@ -538,6 +600,7 @@ export interface AnimusWorkflowAgentStage {
   instructions: string;
   context_mode?: "resume" | "fresh";
   inputs: AnimusWorkflowInputBinding[];
+  outputs?: AnimusAgentOutputField[];
   required_evidence: AnimusArtifactAssertion[];
   outcomes: Record<string, AnimusWorkflowAgentOutcome>;
   on_error?: { transition: AnimusWorkflowTransitionTarget };
@@ -553,10 +616,48 @@ export interface AnimusWorkflowActionStage {
   on_error?: { transition: AnimusWorkflowTransitionTarget };
 }
 
-export type AnimusWorkflowStage = AnimusWorkflowAgentStage | AnimusWorkflowActionStage;
+export interface AnimusConditionInputSpec {
+  type: AnimusWorkflowValueType;
+  options?: string[];
+  artifact_kind?: string;
+  required?: boolean;
+  value: AnimusWorkflowValueRef;
+}
+
+export interface AnimusConditionRule {
+  input: string;
+  operator: AnimusConditionOperator;
+  value: AnimusWorkflowLiteralValue;
+}
+
+export interface AnimusConditionBranch {
+  id: string;
+  label?: string;
+  match: "all" | "any";
+  rules: AnimusConditionRule[];
+  transition: AnimusWorkflowTransitionTarget;
+}
+
+export interface AnimusWorkflowConditionStage {
+  id: string;
+  name: string;
+  kind: "condition";
+  inputs: Record<string, AnimusConditionInputSpec>;
+  branches: AnimusConditionBranch[];
+  otherwise: {
+    label?: string;
+    transition: AnimusWorkflowTransitionTarget;
+  };
+  on_error?: { transition: AnimusWorkflowTransitionTarget };
+}
+
+export type AnimusWorkflowStage =
+  | AnimusWorkflowAgentStage
+  | AnimusWorkflowActionStage
+  | AnimusWorkflowConditionStage;
 
 export interface AnimusWorkflowDefinition {
-  version: 1;
+  version: 1 | 2;
   id: string;
   name: string;
   description: string;
@@ -592,9 +693,21 @@ export interface AnimusBuiltinActionFieldDescriptor {
   name: string;
   label: string;
   type: "string" | "enum" | "number" | "boolean" | "textarea";
+  valueType?: AnimusWorkflowValueType;
+  artifactKind?: string;
   required?: boolean;
   options?: string[];
   defaultValue?: unknown;
+  description: string;
+}
+
+export interface AnimusBuiltinActionOutputFieldDescriptor {
+  name: string;
+  label: string;
+  type: AnimusWorkflowValueType;
+  options?: string[];
+  artifactKind?: string;
+  required?: boolean;
   description: string;
 }
 
@@ -609,6 +722,7 @@ export interface AnimusBuiltinActionDescriptor {
   name: string;
   description: string;
   inputFields: AnimusBuiltinActionFieldDescriptor[];
+  outputFields?: AnimusBuiltinActionOutputFieldDescriptor[];
   outcomes: AnimusBuiltinActionOutcomeDescriptor[];
 }
 
@@ -638,7 +752,7 @@ export interface AnimusWorkflowSimulationStep {
   step: number;
   stageId: string;
   stageName: string;
-  kind: "agent" | "action";
+  kind: "agent" | "action" | "condition";
   executor: string;
   attempt: number;
   outcome: string;
@@ -648,6 +762,8 @@ export interface AnimusWorkflowSimulationStep {
   loopCount?: number;
   maxAttempts?: number;
   note?: string;
+  evaluatedInputs?: Record<string, unknown>;
+  selectedBranch?: string;
 }
 
 export interface AnimusWorkflowSimulationEscalation {
@@ -666,6 +782,7 @@ export interface AnimusWorkflowSimulationResult {
   completed: boolean;
   terminalStatus?: "completed" | "failed";
   terminalSummary?: string;
+  terminalOutputs?: Record<string, unknown>;
   pausedAtEscalation?: AnimusWorkflowSimulationEscalation;
   blockedByGuardrail: boolean;
   steps: AnimusWorkflowSimulationStep[];
@@ -676,9 +793,12 @@ export interface AnimusWorkflowSimulationResult {
 
 export interface AnimusWorkflowRuntimeState {
   loopCounts: Record<string, number>;
-  extraAttempts: Record<string, number>;
-  stageExecutions: number;
-  clarifications: Array<{
+  authorizedExtraAttempts?: Record<string, number>;
+  extraAttempts?: Record<string, number>;
+  stageExecutions?: number;
+  triggerData?: Record<string, unknown>;
+  terminalOutputs?: Record<string, unknown> | null;
+  clarifications?: Array<{
     stageId: string;
     prompt: string;
     reply: string;
@@ -701,7 +821,7 @@ export interface AnimusWorkflowStageRun {
   ordinal: number;
   stageId: string;
   stageName: string;
-  kind: "agent" | "action";
+  kind: "agent" | "action" | "condition";
   executorRef: string;
   attempt: number;
   status: "running" | "completed" | "failed" | "interrupted";
@@ -1058,6 +1178,8 @@ export const animusClient = {
       workflowId?: string;
       stageOutcomes?: Record<string, string | string[]>;
       escalationChoices?: Record<string, string | string[]>;
+      stageOutputs?: Record<string, Record<string, unknown>>;
+      triggerData?: Record<string, unknown>;
       maxSteps?: number;
     },
   ) =>
